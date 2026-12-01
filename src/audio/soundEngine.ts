@@ -13,6 +13,12 @@ export interface PauseTrack {
   tempo: number; // BPM
 }
 
+export interface SpeechNotice {
+  type: 'quota' | 'key' | 'error';
+  retryAfterSec?: number;
+  message: string;
+}
+
 export const RIL_PAUSE_TRACKS: PauseTrack[] = [
   {
     id: 'ril_fanfare',
@@ -79,6 +85,14 @@ class SoundEngine {
   private lastSpokenBallKey: string = '';
   private lastSpokenBallAt: number = 0;
 
+  // Server-side neural TTS cache & active audio playback state
+  private serverTtsCache: Map<string, string> = new Map();
+  private serverTtsAbort: AbortController | null = null;
+  private currentTtsAudio: HTMLAudioElement | null = null;
+  private serverTtsCooldownUntil: number = 0;
+  private speechNoticeListeners: Set<(notice: SpeechNotice | null) => void> = new Set();
+  private lastSpeechNotice: SpeechNotice | null = null;
+
   constructor() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const refreshVoices = () => {
@@ -104,6 +118,28 @@ class SoundEngine {
     }
   }
 
+  private stopServerTtsPlayback() {
+    if (this.serverTtsAbort) {
+      try {
+        this.serverTtsAbort.abort();
+      } catch {
+        // ignore
+      }
+      this.serverTtsAbort = null;
+    }
+    if (this.currentTtsAudio) {
+      try {
+        this.currentTtsAudio.pause();
+        this.currentTtsAudio.currentTime = 0;
+        this.currentTtsAudio.removeAttribute('src');
+        this.currentTtsAudio.load();
+      } catch {
+        // ignore
+      }
+      this.currentTtsAudio = null;
+    }
+  }
+
   public cancelSpeech() {
     this.lastSpokenBallKey = '';
     this.lastSpokenBallAt = 0;
@@ -112,6 +148,7 @@ class SoundEngine {
       window.clearTimeout(this.speechDispatchTimer);
       this.speechDispatchTimer = null;
     }
+    this.stopServerTtsPlayback();
     this.currentUtterance = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -136,14 +173,17 @@ class SoundEngine {
 
   public setMuted(muted: boolean) {
     this.isMuted = muted;
-    if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (muted && typeof window !== 'undefined') {
       try {
         if (this.speechDispatchTimer !== null) {
           window.clearTimeout(this.speechDispatchTimer);
           this.speechDispatchTimer = null;
         }
         this.speechSequence++;
-        window.speechSynthesis.cancel();
+        this.stopServerTtsPlayback();
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
         this.currentUtterance = null;
       } catch {
         // ignore
@@ -781,87 +821,286 @@ class SoundEngine {
     return { voice: nameMatch || null, voicesLoaded: true };
   }
 
+  private cacheServerTtsUrl(cacheKey: string, url: string) {
+    if (this.serverTtsCache.has(cacheKey)) {
+      this.serverTtsCache.delete(cacheKey);
+    }
+    this.serverTtsCache.set(cacheKey, url);
+    if (this.serverTtsCache.size > 250) {
+      const oldestKey = this.serverTtsCache.keys().next().value;
+      if (oldestKey) {
+        const oldUrl = this.serverTtsCache.get(oldestKey);
+        this.serverTtsCache.delete(oldestKey);
+        if (oldUrl) {
+          try {
+            URL.revokeObjectURL(oldUrl);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
+
+  public subscribeSpeechNotice(listener: (notice: SpeechNotice | null) => void): () => void {
+    this.speechNoticeListeners.add(listener);
+    if (this.lastSpeechNotice) {
+      listener(this.lastSpeechNotice);
+    }
+    return () => {
+      this.speechNoticeListeners.delete(listener);
+    };
+  }
+
+  public clearSpeechNotice() {
+    this.emitSpeechNotice(null);
+  }
+
+  private emitSpeechNotice(notice: SpeechNotice | null) {
+    this.lastSpeechNotice = notice;
+    this.speechNoticeListeners.forEach((cb) => {
+      try {
+        cb(notice);
+      } catch {
+        // ignore listener errors
+      }
+    });
+  }
+
+  private trySpeakWithBrowserVoice(
+    text: string,
+    lang: SupportedLanguage,
+    voice: SpeechSynthesisVoice,
+    seq: number,
+    opts?: { rate?: number; pitch?: number },
+    allowServerFallback = true
+  ): boolean {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+    try {
+      const synth = window.speechSynthesis;
+      const speechLocale = this.getSpeechLocale(lang);
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = voice.lang || speechLocale;
+      u.voice = voice;
+      u.rate = opts?.rate ?? this.speechRate;
+      u.pitch = opts?.pitch ?? 1.04;
+      u.volume = this.speechVol * this.masterVol;
+      u.onend = () => {
+        if (this.currentUtterance === u) {
+          this.currentUtterance = null;
+        }
+      };
+      u.onerror = () => {
+        if (voice.voiceURI) {
+          this.failedVoiceURIs.add(voice.voiceURI);
+        }
+        if (this.currentUtterance === u) {
+          this.currentUtterance = null;
+        }
+        if (
+          allowServerFallback &&
+          seq === this.speechSequence &&
+          !this.isMuted &&
+          this.isSpeechEnabled &&
+          this.getActiveLanguage() === lang
+        ) {
+          void this.speakViaServerTts(text, lang, seq, opts);
+        }
+      };
+
+      if (synth.paused) {
+        synth.resume();
+      }
+
+      if (synth.speaking || synth.pending) {
+        synth.cancel();
+        this.speechDispatchTimer = window.setTimeout(() => {
+          this.speechDispatchTimer = null;
+          if (seq !== this.speechSequence || this.isMuted || !this.isSpeechEnabled) return;
+          if (this.getActiveLanguage() !== lang) return;
+          try {
+            if (synth.paused) synth.resume();
+            this.currentUtterance = u;
+            synth.speak(u);
+          } catch {
+            if (allowServerFallback) {
+              void this.speakViaServerTts(text, lang, seq, opts);
+            }
+          }
+        }, 65);
+      } else {
+        this.currentUtterance = u;
+        synth.speak(u);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async speakViaServerTts(
+    text: string,
+    lang: SupportedLanguage,
+    seq: number,
+    opts?: { rate?: number; pitch?: number },
+    fallbackVoice?: SpeechSynthesisVoice | null
+  ) {
+    if (typeof window === 'undefined' || this.isMuted || !this.isSpeechEnabled) return;
+    if (seq !== this.speechSequence || this.getActiveLanguage() !== lang) return;
+
+    this.stopServerTtsPlayback();
+    const cacheKey = `${lang}:${text}`;
+    let objectUrl = this.serverTtsCache.get(cacheKey);
+
+    if (!objectUrl) {
+      if (Date.now() < this.serverTtsCooldownUntil) {
+        if (fallbackVoice) {
+          this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
+        }
+        return;
+      }
+
+      const controller = new AbortController();
+      this.serverTtsAbort = controller;
+      try {
+        const resp = await fetch('/api/tts/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, lang }),
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          let errBody: { code?: string; retryAfterSec?: number; error?: string } | null = null;
+          try {
+            errBody = await resp.json();
+          } catch {
+            errBody = null;
+          }
+
+          if (resp.status === 429) {
+            const headerRetry = Number(resp.headers.get('Retry-After') || 0);
+            const retrySec = Math.max(
+              2,
+              Math.min(120, Number(errBody?.retryAfterSec || headerRetry || 15))
+            );
+            this.serverTtsCooldownUntil = Date.now() + retrySec * 1000;
+            this.emitSpeechNotice({
+              type: 'quota',
+              retryAfterSec: retrySec,
+              message:
+                errBody?.error ||
+                `Kvoten for servertale (3/min) er midlertidig nådd. Prøv igjen om ${retrySec}s eller oppgrader API-nøkkel i Settings > Secrets.`,
+            });
+          } else if (resp.status === 403 || resp.status === 503) {
+            this.serverTtsCooldownUntil = Date.now() + 30000;
+            this.emitSpeechNotice({
+              type: 'key',
+              message:
+                errBody?.error ||
+                'Servertale krever en gyldig Gemini API-nøkkel i Settings > Secrets.',
+            });
+          }
+
+          if (fallbackVoice && seq === this.speechSequence && this.getActiveLanguage() === lang) {
+            this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
+          }
+          return;
+        }
+
+        const blob = await resp.blob();
+        if (!blob || blob.size === 0) return;
+        objectUrl = URL.createObjectURL(blob);
+        this.cacheServerTtsUrl(cacheKey, objectUrl);
+        if (this.lastSpeechNotice) {
+          this.emitSpeechNotice(null);
+        }
+      } catch {
+        return;
+      } finally {
+        if (this.serverTtsAbort === controller) {
+          this.serverTtsAbort = null;
+        }
+      }
+    } else {
+      // Refresh LRU entry
+      this.cacheServerTtsUrl(cacheKey, objectUrl);
+    }
+
+    if (seq !== this.speechSequence || this.isMuted || !this.isSpeechEnabled) return;
+    if (this.getActiveLanguage() !== lang) return;
+
+    try {
+      const audio = new Audio(objectUrl);
+      audio.volume = Math.max(0, Math.min(1, this.speechVol * this.masterVol));
+      audio.playbackRate = Math.max(0.75, Math.min(1.35, opts?.rate ?? this.speechRate));
+      audio.onended = () => {
+        if (this.currentTtsAudio === audio) {
+          this.currentTtsAudio = null;
+        }
+      };
+      audio.onerror = () => {
+        if (this.currentTtsAudio === audio) {
+          this.currentTtsAudio = null;
+        }
+      };
+      this.currentTtsAudio = audio;
+      await audio.play();
+    } catch {
+      // playback blocked or aborted
+    }
+  }
+
   private dispatchSpeech(
     text: string,
     lang: SupportedLanguage,
     opts?: { rate?: number; pitch?: number }
   ) {
     if (this.isMuted || !this.isSpeechEnabled) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined') return;
 
     const seq = ++this.speechSequence;
     if (this.speechDispatchTimer !== null) {
       window.clearTimeout(this.speechDispatchTimer);
       this.speechDispatchTimer = null;
     }
+    this.stopServerTtsPlayback();
 
     const executeSpeak = () => {
       if (seq !== this.speechSequence || this.isMuted || !this.isSpeechEnabled) return;
       // Always re-verify the active language right before speaking
       if (this.getActiveLanguage() !== lang) return;
 
+      if (!('speechSynthesis' in window)) {
+        void this.speakViaServerTts(text, lang, seq, opts);
+        return;
+      }
+
       try {
         const synth = window.speechSynthesis;
         const speechLocale = this.getSpeechLocale(lang);
-        const { voice: matchedVoice, voicesLoaded } = this.selectVoiceForLanguage(lang, speechLocale);
+        const { voice: matchedVoice } = this.selectVoiceForLanguage(lang, speechLocale);
+        const isDedicatedVoice = Boolean(matchedVoice && !/multilingual/i.test(matchedVoice.name || ''));
 
-        // STRICT GUARD: If the device has loaded voices and NONE match the selected menu language,
-        // NEVER let the browser fall back to a voice of a different language (e.g. English).
-        if (voicesLoaded && !matchedVoice) {
+        // If the browser lacks a dedicated single-language voice for the selected menu language
+        // (e.g. nb, ti, ar, sv on desktop Chrome), synthesize authentic speech via server TTS.
+        if (!isDedicatedVoice || !matchedVoice) {
+          if (synth.speaking || synth.pending) {
+            synth.cancel();
+          }
+          void this.speakViaServerTts(text, lang, seq, opts, matchedVoice);
           return;
         }
 
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = matchedVoice?.lang || speechLocale;
-        if (matchedVoice) {
-          u.voice = matchedVoice;
-        }
-        u.rate = opts?.rate ?? this.speechRate;
-        u.pitch = opts?.pitch ?? 1.04;
-        u.volume = this.speechVol * this.masterVol;
-        u.onend = () => {
-          if (this.currentUtterance === u) {
-            this.currentUtterance = null;
-          }
-        };
-        u.onerror = () => {
-          if (matchedVoice?.voiceURI) {
-            this.failedVoiceURIs.add(matchedVoice.voiceURI);
-          }
-          if (this.currentUtterance === u) {
-            this.currentUtterance = null;
-          }
-        };
-
-        if (synth.paused) {
-          synth.resume();
-        }
-
-        if (synth.speaking || synth.pending) {
-          synth.cancel();
-          this.speechDispatchTimer = window.setTimeout(() => {
-            this.speechDispatchTimer = null;
-            if (seq !== this.speechSequence || this.isMuted || !this.isSpeechEnabled) return;
-            if (this.getActiveLanguage() !== lang) return;
-            try {
-              if (synth.paused) synth.resume();
-              this.currentUtterance = u;
-              synth.speak(u);
-            } catch {
-              // fail silent
-            }
-          }, 65);
-        } else {
-          this.currentUtterance = u;
-          synth.speak(u);
+        const started = this.trySpeakWithBrowserVoice(text, lang, matchedVoice, seq, opts, true);
+        if (!started) {
+          void this.speakViaServerTts(text, lang, seq, opts, matchedVoice);
         }
       } catch {
-        // speech fail silent
+        void this.speakViaServerTts(text, lang, seq, opts);
       }
     };
 
-    const initialVoices = this.getAvailableVoices();
-    if (initialVoices.length === 0) {
+    if ('speechSynthesis' in window && this.getAvailableVoices().length === 0) {
       // Wait briefly once for Chromium async voice list hydration before deciding
       this.speechDispatchTimer = window.setTimeout(() => {
         this.speechDispatchTimer = null;
@@ -875,11 +1114,11 @@ class SoundEngine {
 
   /**
    * Speak ball announcement strictly in the currently selected menu language.
-   * Uses full localized number words + exact voice binding so drawn numbers are NEVER spoken in another language.
+   * Uses full localized number words + exact voice binding (or server neural TTS) so drawn numbers are NEVER spoken in another language.
    */
   public speakBall(letter: string, number: number, _affirmation?: string) {
     if (this.isMuted || !this.isSpeechEnabled) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined') return;
 
     const currentLang = this.getActiveLanguage();
     const dedupKey = `${currentLang}:${letter}-${number}`;
@@ -899,7 +1138,7 @@ class SoundEngine {
    */
   public speakWin(isBingo: boolean) {
     if (this.isMuted || !this.isSpeechEnabled) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined') return;
 
     const currentLang = this.getActiveLanguage();
     const winPhrases: Record<SupportedLanguage, { bingo: string; line: string }> = {
@@ -910,7 +1149,7 @@ class SoundEngine {
       es: { bingo: 'BINGO! Felicidades!', line: 'Línea completa!' },
       fr: { bingo: 'BINGO! Félicitations!', line: 'Ligne complète!' },
       ar: { bingo: 'بينجو! مبروك الفوز!', line: 'تم إكمال الصف!' },
-      ti: { bingo: 'BINGO!', line: '1 Line!' },
+      ti: { bingo: 'ቢንጎ! እንቋዕ ሓጎሰኩም!', line: 'ሓደ መስመር ተዛዚሙ!' },
     };
 
     const phrase = winPhrases[currentLang] || winPhrases.nb;

@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GameScreen, GameMode, BingoTheme, BingoCell, Player, CalledBall, CardDisplayMode, BingoMilestone } from './types/bingo';
 import { THEMES, JOYFUL_BALLS_MAP, shuffleArray } from './data/prompts';
-import { sounds } from './audio/soundEngine';
+import { sounds, SpeechNotice } from './audio/soundEngine';
 import { MixerConsoleModal } from './components/MixerConsoleModal';
 import { AudienceDisplayModal } from './components/AudienceDisplayModal';
 import { DailyQuestsModal } from './components/DailyQuestsModal';
@@ -374,6 +374,7 @@ export default function App() {
   const [bingoProgressionBanner, setBingoProgressionBanner] = useState<string | null>(null);
   const [roundResetNotice, setRoundResetNotice] = useState<string | null>(null);
   const [cardActionNotice, setCardActionNotice] = useState<{ text: string; tone: 'warn' | 'ready' } | null>(null);
+  const [speechNotice, setSpeechNotice] = useState<SpeechNotice | null>(null);
   const cardNoticeTimerRef = useRef<number | null>(null);
   const [bingoRoundNumber, setBingoRoundNumber] = useState<number>(() => remoteBingo.getRoundNumber());
   const [roomClaimedMilestones, setRoomClaimedMilestones] = useState<BingoMilestone[]>(() =>
@@ -398,6 +399,27 @@ export default function App() {
     game: 'bingo' | 'quiz' | 'auto';
     code: string;
   } | null>(null);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const unsub = sounds.subscribeSpeechNotice((notice) => {
+      setSpeechNotice(notice);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (notice) {
+        const ttl = Math.max(7000, ((notice.retryAfterSec || 10) + 2) * 1000);
+        timer = window.setTimeout(() => {
+          sounds.clearSpeechNotice();
+        }, ttl);
+      }
+    });
+    return () => {
+      unsub();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
 
   const handleOpenPaymentGuarded = useCallback(() => {
     const user = authService.getCurrentUser();
@@ -2805,6 +2827,22 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setCardActionNotice(null)}
+                        className="text-xs font-black px-1.5 py-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+                        aria-label={ui.close}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+                  {speechNotice && (
+                    <div
+                      role="status"
+                      className="w-full px-3 py-2 rounded-xl border border-amber-400/70 bg-amber-950/95 text-amber-100 shadow-lg flex items-center justify-between gap-2 text-xs font-semibold"
+                    >
+                      <span>🔊 {speechNotice.message}</span>
+                      <button
+                        type="button"
+                        onClick={() => sounds.clearSpeechNotice()}
                         className="text-xs font-black px-1.5 py-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
                         aria-label={ui.close}
                       >

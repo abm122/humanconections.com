@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -11,6 +12,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import Stripe from 'stripe';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4627,6 +4629,321 @@ app.get('/api/music-preview', async (req, res) => {
     expiresAt: Date.now() + 6 * 60 * 60 * 1000,
   });
   return res.json({ ok: true, previewUrl });
+});
+
+const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = {
+  nb: {
+    style: 'Speak strictly in clear, warm Norwegian Bokmål (nb-NO) as a Bingo caller reading the letter and Norwegian number words aloud.',
+    voice: 'Kore',
+  },
+  en: {
+    style: 'Speak strictly in clear, warm English (en-US) as a Bingo caller reading the letter and number aloud.',
+    voice: 'Kore',
+  },
+  ti: {
+    style: 'Speak strictly in natural Tigrinya (ትግርኛ, ti-ER) as a warm Bingo caller reading the Ge’ez letter and Tigrinya number words aloud. Do NOT speak English or Amharic.',
+    voice: 'Kore',
+  },
+  sv: {
+    style: 'Speak strictly in clear, warm Swedish (sv-SE) as a Bingo caller reading the letter and Swedish number words aloud.',
+    voice: 'Kore',
+  },
+  de: {
+    style: 'Speak strictly in clear, warm German (de-DE) as a Bingo caller reading the letter and German number words aloud.',
+    voice: 'Kore',
+  },
+  es: {
+    style: 'Speak strictly in clear, warm Spanish (es-ES) as a Bingo caller reading the letter and Spanish number words aloud.',
+    voice: 'Kore',
+  },
+  fr: {
+    style: 'Speak strictly in clear, warm French (fr-FR) as a Bingo caller reading the letter and French number words aloud.',
+    voice: 'Kore',
+  },
+  ar: {
+    style: 'Speak strictly in clear Modern Standard Arabic (ar-SA) as a warm Bingo caller reading the Arabic letter and number words aloud.',
+    voice: 'Kore',
+  },
+};
+
+const TTS_CACHE_MAX_ENTRIES = 1000;
+const TTS_DISK_CACHE_DIR = path.join(ROOM_DATA_DIR, 'tts-cache');
+const ttsAudioCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+const ttsInFlight = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
+let cachedTtsGenAi: { apiKey: string; client: GoogleGenAI } | null = null;
+let ttsQuotaCooldownUntil = 0;
+let ttsLastQuotaLogAt = 0;
+
+function getTtsDiskCachePath(lang: string, cacheKey: string): string {
+  const hash = crypto.createHash('sha1').update(cacheKey).digest('hex');
+  return path.join(TTS_DISK_CACHE_DIR, `${lang}_${hash}.wav`);
+}
+
+function readTtsDiskCache(lang: string, cacheKey: string): { buffer: Buffer; mimeType: string } | null {
+  try {
+    const filePath = getTtsDiskCachePath(lang, cacheKey);
+    if (!fs.existsSync(filePath)) return null;
+    const buffer = fs.readFileSync(filePath);
+    if (!buffer || buffer.length < 44) return null;
+    return { buffer, mimeType: 'audio/wav' };
+  } catch {
+    return null;
+  }
+}
+
+function writeTtsDiskCache(lang: string, cacheKey: string, buffer: Buffer) {
+  try {
+    if (!fs.existsSync(TTS_DISK_CACHE_DIR)) {
+      fs.mkdirSync(TTS_DISK_CACHE_DIR, { recursive: true });
+    }
+    const filePath = getTtsDiskCachePath(lang, cacheKey);
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // non-fatal disk cache write failure
+  }
+}
+
+function getGeminiTtsClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  if (!cachedTtsGenAi || cachedTtsGenAi.apiKey !== apiKey) {
+    cachedTtsGenAi = {
+      apiKey,
+      client: new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      }),
+    };
+  }
+  return cachedTtsGenAi.client;
+}
+
+function wrapPcm16MonoAsWav(pcm: Buffer, sampleRate = 24000): Buffer {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+function cacheTtsAudio(key: string, entry: { buffer: Buffer; mimeType: string }) {
+  if (ttsAudioCache.has(key)) {
+    ttsAudioCache.delete(key);
+  }
+  ttsAudioCache.set(key, entry);
+  if (ttsAudioCache.size > TTS_CACHE_MAX_ENTRIES) {
+    const oldestKey = ttsAudioCache.keys().next().value;
+    if (oldestKey) {
+      ttsAudioCache.delete(oldestKey);
+    }
+  }
+}
+
+function parseGeminiTtsError(err: unknown): {
+  status: number;
+  isQuota: boolean;
+  isAuth: boolean;
+  retryDelayMs: number;
+  summary: string;
+} {
+  const errObj = err as { status?: number; code?: number; message?: string };
+  const rawMsg = typeof errObj?.message === 'string' ? errObj.message : String(err || '');
+  const numericStatus = Number(errObj?.status || errObj?.code || 0);
+  const isQuota =
+    numericStatus === 429 ||
+    /RESOURCE_EXHAUSTED|"code":\s*429|quota exceeded/i.test(rawMsg);
+  const isAuth =
+    numericStatus === 401 ||
+    numericStatus === 403 ||
+    /PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(rawMsg);
+
+  let retryDelayMs = 15000;
+  const retryJsonMatch = rawMsg.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
+  const retryTextMatch = rawMsg.match(/retry in\s*([\d.]+)s/i);
+  const matchedSec = retryJsonMatch?.[1] || retryTextMatch?.[1];
+  if (matchedSec) {
+    const parsed = Math.ceil(Number(matchedSec) * 1000);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      retryDelayMs = Math.min(parsed, 65000);
+    }
+  }
+
+  return {
+    status: isQuota ? 429 : isAuth ? 403 : 502,
+    isQuota,
+    isAuth,
+    retryDelayMs,
+    summary: isQuota
+      ? 'Gemini TTS quota limit reached.'
+      : isAuth
+      ? 'Gemini API key rejected.'
+      : 'TTS upstream failure.',
+  };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+app.post('/api/tts/speak', async (req, res) => {
+  const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'nb';
+  const lang = Object.prototype.hasOwnProperty.call(TTS_LANGUAGE_PROFILES, rawLang) ? rawLang : 'nb';
+
+  if (!rawText || rawText.length > 220) {
+    return res.status(400).json({ error: 'Invalid TTS text.' });
+  }
+
+  const cacheKey = `${lang}:${rawText}`;
+  const cached = ttsAudioCache.get(cacheKey) || readTtsDiskCache(lang, cacheKey);
+  if (cached) {
+    cacheTtsAudio(cacheKey, cached);
+    res.setHeader('Content-Type', cached.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(cached.buffer);
+  }
+
+  const now = Date.now();
+  if (now < ttsQuotaCooldownUntil) {
+    const retryAfterSec = Math.max(1, Math.ceil((ttsQuotaCooldownUntil - now) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    return res.status(429).json({
+      code: 'TTS_QUOTA_EXCEEDED',
+      retryAfterSec,
+      error: `Kvote for servertale er midlertidig nådd. Prøv igjen om ${retryAfterSec}s, eller bruk en oppgradert Gemini API-nøkkel i Settings > Secrets.`,
+    });
+  }
+
+  const ai = getGeminiTtsClient();
+  if (!ai) {
+    return res.status(503).json({
+      code: 'TTS_NOT_CONFIGURED',
+      error: 'Server TTS is not configured in Settings > Secrets.',
+    });
+  }
+
+  const profile = TTS_LANGUAGE_PROFILES[lang];
+
+  const runGenerateAudio = async () => {
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: rawText,
+              speechMetadata: {
+                style: profile.style,
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: profile.voice },
+          },
+        },
+      },
+    });
+
+    const part = response.candidates?.[0]?.content?.parts?.[0];
+    const base64Audio = part?.inlineData?.data;
+    const rawMime = part?.inlineData?.mimeType || 'audio/wav';
+    if (!base64Audio) {
+      throw new Error('No audio returned from TTS model.');
+    }
+
+    const rawBuffer = Buffer.from(base64Audio, 'base64');
+    const hasRiffHeader = rawBuffer.length >= 4 && rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF';
+    const isRawPcm = !hasRiffHeader && /audio\/l16|audio\/pcm/i.test(rawMime);
+    const finalBuffer = isRawPcm ? wrapPcm16MonoAsWav(rawBuffer, 24000) : rawBuffer;
+    const finalMime = hasRiffHeader || isRawPcm ? 'audio/wav' : rawMime;
+
+    const entry = { buffer: finalBuffer, mimeType: finalMime };
+    cacheTtsAudio(cacheKey, entry);
+    if (finalMime === 'audio/wav') {
+      writeTtsDiskCache(lang, cacheKey, finalBuffer);
+    }
+    return entry;
+  };
+
+  try {
+    let pending = ttsInFlight.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          return await runGenerateAudio();
+        } catch (firstErr) {
+          const parsed = parseGeminiTtsError(firstErr);
+          if (parsed.isQuota && parsed.retryDelayMs > 0 && parsed.retryDelayMs <= 4500) {
+            await sleepMs(parsed.retryDelayMs + 300);
+            return await runGenerateAudio();
+          }
+          throw firstErr;
+        }
+      })();
+
+      ttsInFlight.set(cacheKey, pending);
+      pending.finally(() => {
+        ttsInFlight.delete(cacheKey);
+      });
+    }
+
+    const result = await pending;
+    res.setHeader('Content-Type', result.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(result.buffer);
+  } catch (err) {
+    const parsed = parseGeminiTtsError(err);
+    if (parsed.isQuota) {
+      const cooldownMs = Math.max(8000, Math.min(parsed.retryDelayMs + 500, 65000));
+      ttsQuotaCooldownUntil = Date.now() + cooldownMs;
+      const retryAfterSec = Math.max(1, Math.ceil(cooldownMs / 1000));
+      if (Date.now() - ttsLastQuotaLogAt > 15000) {
+        ttsLastQuotaLogAt = Date.now();
+        console.warn(`TTS quota cooldown active (${retryAfterSec}s): free tier request limit reached.`);
+      }
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        code: 'TTS_QUOTA_EXCEEDED',
+        retryAfterSec,
+        error: `Kvote for servertale er midlertidig nådd. Prøv igjen om ${retryAfterSec}s, eller bruk en oppgradert Gemini API-nøkkel i Settings > Secrets.`,
+      });
+    }
+    if (parsed.isAuth) {
+      ttsQuotaCooldownUntil = Date.now() + 30000;
+      console.warn('TTS API key rejected; verify GEMINI_API_KEY in Settings > Secrets.');
+      return res.status(403).json({
+        code: 'TTS_API_KEY_ERROR',
+        error: 'Gemini API-nøkkelen ble avvist. Kontroller nøkkelen i Settings > Secrets.',
+      });
+    }
+    console.warn('TTS synthesis fallback notice:', parsed.summary);
+    return res.status(502).json({
+      code: 'TTS_UPSTREAM_ERROR',
+      error: 'Kunne ikke generere tale akkurat nå.',
+    });
+  }
 });
 
 app.get(['/api/health', '/healthz'], (_req, res) => {
