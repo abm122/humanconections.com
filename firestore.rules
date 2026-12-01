@@ -14,6 +14,10 @@ service cloud.firestore {
       return code is string && code.size() >= 3 && code.size() <= 16 && code.matches('^[A-Z0-9]+$');
     }
 
+    function isValidPassCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 24 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -234,6 +238,55 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidTrialPass(data, passCode) {
+      return data.keys().hasAll([
+        'code', 'ownerUid', 'label', 'durationMinutes', 'maxUses',
+        'usedCount', 'isRevoked', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'code', 'ownerUid', 'label', 'eventTitle', 'organizerName',
+        'durationMinutes', 'maxUses', 'usedCount', 'isRevoked',
+        'expiresAtMs', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidPassCode(data.code) &&
+      data.code == passCode &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == request.auth.uid &&
+      data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+      (!('eventTitle' in data) || (data.eventTitle is string && data.eventTitle.size() <= 120)) &&
+      (!('organizerName' in data) || (data.organizerName is string && data.organizerName.size() <= 80)) &&
+      (data.durationMinutes is int || data.durationMinutes is float) &&
+      data.durationMinutes >= 15 && data.durationMinutes <= 1440 &&
+      data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 50 &&
+      data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 50 &&
+      data.isRevoked is bool &&
+      isNonNegNumber(data.expiresAtMs) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidOrganizerFeedback(data, feedbackId) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'passCode', 'organizerName', 'rating', 'comment', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerUid', 'passCode', 'eventTitle', 'organizerName',
+        'rating', 'favoriteGame', 'comment', 'wouldRecommend', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == feedbackId &&
+      isValidId(data.ownerUid) &&
+      data.ownerUid == request.auth.uid &&
+      isValidPassCode(data.passCode) &&
+      (!('eventTitle' in data) || (data.eventTitle is string && data.eventTitle.size() <= 120)) &&
+      data.organizerName is string && data.organizerName.size() >= 1 && data.organizerName.size() <= 80 &&
+      (data.rating is int || data.rating is float) && data.rating >= 1 && data.rating <= 5 &&
+      (!('favoriteGame' in data) || (data.favoriteGame is string && data.favoriteGame.size() <= 60)) &&
+      data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 2000 &&
+      (!('wouldRecommend' in data) || data.wouldRecommend is bool) &&
+      data.createdAt is timestamp;
+    }
+
     // Public app configuration & prices (readable by anyone, writable only by verified admin)
     match /publicConfig/{configId} {
       allow get: if isValidId(configId);
@@ -299,6 +352,37 @@ service cloud.firestore {
       allow list: if isOwnerEmail() && resource.data.ownerUid == request.auth.uid;
       allow create: if isAdmin() && isValidId(txId) &&
         isValidCommissionTransaction(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Owner-only invited organizer trial passes
+    match /trialPasses/{passCode} {
+      allow get: if isAdmin() && isValidPassCode(passCode);
+      allow list: if isOwnerEmail() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidPassCode(passCode) &&
+        isValidTrialPass(incoming(), passCode) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidPassCode(passCode) &&
+        isValidTrialPass(incoming(), passCode) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'eventTitle', 'organizerName', 'durationMinutes',
+          'maxUses', 'usedCount', 'isRevoked', 'expiresAtMs', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidPassCode(passCode) && existing().ownerUid == request.auth.uid;
+    }
+
+    // Owner-only immutable organizer feedback records
+    match /organizerFeedback/{feedbackId} {
+      allow get: if isAdmin() && isValidId(feedbackId);
+      allow list: if isOwnerEmail() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(feedbackId) &&
+        isValidOrganizerFeedback(incoming(), feedbackId) &&
         incoming().createdAt == request.time;
       allow update, delete: if false;
     }

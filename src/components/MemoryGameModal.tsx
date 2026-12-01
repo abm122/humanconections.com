@@ -262,6 +262,22 @@ export const MemoryGameModal: React.FC<MemoryGameModalProps> = ({
           setIsLocked(false);
           winnerTimerRef.current = window.setTimeout(() => {
             setShowWinnerSummary(true);
+            const updatedTeams = teams.map((t, idx) =>
+              idx === activeTeamIdx
+                ? { ...t, score: t.score + pointsPerMatch, pairsFound: t.pairsFound + 1 }
+                : t
+            );
+            const topScore = Math.max(...updatedTeams.map((t) => t.score));
+            const topWinners = updatedTeams.filter((t) => t.score === topScore);
+            if (!isMuted) {
+              const speechMsg =
+                topWinners.length > 1
+                  ? mt.tieTitle
+                  : `${topWinners[0]?.name || ''} ${mt.leadsMemorySuffix}`;
+              window.setTimeout(() => {
+                sounds.speakText(speechMsg);
+              }, 700);
+            }
           }, 450);
         } else {
           sounds.playLineComplete();

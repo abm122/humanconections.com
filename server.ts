@@ -4163,6 +4163,419 @@ app.post('/api/owner/update-config', (req, res) => {
   });
 });
 
+// ==================== INVITED ORGANIZER FREE PASSES & FEEDBACK ====================
+
+interface ServerFreePassRecord {
+  code: string;
+  label: string;
+  eventTitle: string;
+  organizerName: string;
+  durationMinutes: number;
+  maxUses: number;
+  usedCount: number;
+  isRevoked: boolean;
+  createdAt: number;
+  updatedAt: number;
+  expiresAtMs: number;
+  deviceIds: string[];
+  redemptions: {
+    organizerName: string;
+    redeemedAt: number;
+  }[];
+}
+
+interface ServerOrganizerFeedbackRecord {
+  id: string;
+  passCode: string;
+  eventTitle: string;
+  organizerName: string;
+  rating: number;
+  favoriteGame: string;
+  comment: string;
+  wouldRecommend: boolean;
+  createdAt: number;
+}
+
+interface PersistedTrialPassesStore {
+  passes: ServerFreePassRecord[];
+  feedback: ServerOrganizerFeedbackRecord[];
+}
+
+const TRIAL_PASSES_PATH = path.join(DATA_DIR, 'trial-passes.json');
+
+function loadTrialPassesStore(): PersistedTrialPassesStore {
+  try {
+    if (fs.existsSync(TRIAL_PASSES_PATH)) {
+      const raw = fs.readFileSync(TRIAL_PASSES_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      return {
+        passes: Array.isArray(parsed?.passes) ? parsed.passes : [],
+        feedback: Array.isArray(parsed?.feedback) ? parsed.feedback : [],
+      };
+    }
+  } catch (err) {
+    console.warn('Failed to load trial-passes.json:', err);
+  }
+  return { passes: [], feedback: [] };
+}
+
+function saveTrialPassesStore(store: PersistedTrialPassesStore): boolean {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(TRIAL_PASSES_PATH, JSON.stringify(store, null, 2), 'utf8');
+    return true;
+  } catch (err) {
+    console.error('Failed to save trial-passes.json:', err);
+    return false;
+  }
+}
+
+const trialPassesStore: PersistedTrialPassesStore = loadTrialPassesStore();
+
+function sanitizeFreePassCode(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 24);
+}
+
+function generateFreePassCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  const candidate = `PROVE-${suffix}`;
+  if (trialPassesStore.passes.some((p) => p.code === candidate)) {
+    return generateFreePassCode();
+  }
+  return candidate;
+}
+
+function getPublicPassView(p: ServerFreePassRecord) {
+  return {
+    code: p.code,
+    label: p.label,
+    eventTitle: p.eventTitle,
+    organizerName: p.organizerName,
+    durationMinutes: p.durationMinutes,
+    maxUses: p.maxUses,
+    usedCount: p.usedCount,
+    isRevoked: p.isRevoked,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    expiresAtMs: p.expiresAtMs,
+    redemptions: p.redemptions || [],
+  };
+}
+
+function isAuthorizedOwnerRequest(body: Record<string, unknown> | undefined): boolean {
+  const token = body?.ownerToken;
+  const pin = body?.pin;
+  const activePin = persistedOwnerConfig.pin || '2026';
+  return isValidOwnerToken(token) || (typeof pin === 'string' && pin.trim() === activePin);
+}
+
+app.post('/api/owner/free-passes/list', (req, res) => {
+  if (!isAuthorizedOwnerRequest(req.body)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Eiertilgang kreves for å se utstedte prøvepass og tilbakemeldinger.',
+    });
+  }
+  const passes = [...trialPassesStore.passes]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(getPublicPassView);
+  const feedback = [...trialPassesStore.feedback].sort((a, b) => b.createdAt - a.createdAt);
+  return res.json({ success: true, passes, feedback });
+});
+
+app.post('/api/owner/free-passes/create', (req, res) => {
+  if (!isAuthorizedOwnerRequest(req.body)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Eiertilgang kreves for å opprette gratis prøvepass.',
+    });
+  }
+
+  const rawMinutes = Number(req.body?.durationMinutes);
+  const durationMinutes = Number.isFinite(rawMinutes)
+    ? Math.max(15, Math.min(1440, Math.round(rawMinutes)))
+    : 60;
+  const defaultLabel =
+    durationMinutes === 60
+      ? '1 time gratis prøvepass'
+      : durationMinutes === 120
+      ? '2 timer gratis prøvepass'
+      : durationMinutes === 240
+      ? 'En kveld (4 timer gratis)'
+      : durationMinutes === 360
+      ? 'Hel kveld (6 timer gratis)'
+      : `${durationMinutes} min gratis prøvepass`;
+
+  const label = String(req.body?.label || defaultLabel).trim().slice(0, 80) || defaultLabel;
+  const eventTitle = String(req.body?.eventTitle || '').trim().slice(0, 120);
+  const organizerName = String(req.body?.organizerName || '').trim().slice(0, 80);
+  const maxUsesRaw = Number(req.body?.maxUses);
+  const maxUses = Number.isFinite(maxUsesRaw) ? Math.max(1, Math.min(50, Math.round(maxUsesRaw))) : 1;
+  const validDaysRaw = Number(req.body?.validDays);
+  const validDays = Number.isFinite(validDaysRaw) ? Math.max(1, Math.min(90, Math.round(validDaysRaw))) : 14;
+
+  let code = sanitizeFreePassCode(req.body?.customCode);
+  if (code && code.length < 4) {
+    return res.status(400).json({
+      success: false,
+      error: 'Egendefinert kode må være minst 4 tegn (bokstaver/tall).',
+    });
+  }
+  if (!code) {
+    code = generateFreePassCode();
+  } else if (trialPassesStore.passes.some((p) => p.code === code)) {
+    return res.status(409).json({
+      success: false,
+      error: `Prøvepass-koden "${code}" finnes allerede. Velg et annet ord eller la appen lage en ny kode.`,
+    });
+  }
+
+  const now = Date.now();
+  const createdPass: ServerFreePassRecord = {
+    code,
+    label,
+    eventTitle,
+    organizerName,
+    durationMinutes,
+    maxUses,
+    usedCount: 0,
+    isRevoked: false,
+    createdAt: now,
+    updatedAt: now,
+    expiresAtMs: now + validDays * 24 * 60 * 60 * 1000,
+    deviceIds: [],
+    redemptions: [],
+  };
+
+  trialPassesStore.passes.unshift(createdPass);
+  saveTrialPassesStore(trialPassesStore);
+
+  return res.json({
+    success: true,
+    pass: getPublicPassView(createdPass),
+    passes: trialPassesStore.passes.map(getPublicPassView),
+  });
+});
+
+app.post('/api/owner/free-passes/revoke', (req, res) => {
+  if (!isAuthorizedOwnerRequest(req.body)) {
+    return res.status(403).json({ success: false, error: 'Eiertilgang kreves.' });
+  }
+  const code = sanitizeFreePassCode(req.body?.code);
+  const pass = trialPassesStore.passes.find((p) => p.code === code);
+  if (!pass) {
+    return res.status(404).json({ success: false, error: 'Fant ikke prøvepass-koden.' });
+  }
+  pass.isRevoked = typeof req.body?.isRevoked === 'boolean' ? req.body.isRevoked : !pass.isRevoked;
+  pass.updatedAt = Date.now();
+  saveTrialPassesStore(trialPassesStore);
+
+  return res.json({
+    success: true,
+    pass: getPublicPassView(pass),
+    passes: trialPassesStore.passes.map(getPublicPassView),
+  });
+});
+
+app.post('/api/owner/free-passes/delete', (req, res) => {
+  if (!isAuthorizedOwnerRequest(req.body)) {
+    return res.status(403).json({ success: false, error: 'Eiertilgang kreves.' });
+  }
+  const code = sanitizeFreePassCode(req.body?.code);
+  const before = trialPassesStore.passes.length;
+  trialPassesStore.passes = trialPassesStore.passes.filter((p) => p.code !== code);
+  if (trialPassesStore.passes.length === before) {
+    return res.status(404).json({ success: false, error: 'Fant ikke prøvepass-koden.' });
+  }
+  saveTrialPassesStore(trialPassesStore);
+  return res.json({
+    success: true,
+    passes: trialPassesStore.passes.map(getPublicPassView),
+  });
+});
+
+app.post('/api/owner/free-passes/sync-from-firebase', (req, res) => {
+  if (!isAuthorizedOwnerRequest(req.body)) {
+    return res.status(403).json({ success: false, error: 'Eiertilgang kreves.' });
+  }
+  const cloudPasses = Array.isArray(req.body?.passes) ? req.body.passes : [];
+  const cloudFeedback = Array.isArray(req.body?.feedback) ? req.body.feedback : [];
+
+  let changed = false;
+  for (const cp of cloudPasses) {
+    const code = sanitizeFreePassCode(cp?.code);
+    if (!code || code.length < 4) continue;
+    const existing = trialPassesStore.passes.find((p) => p.code === code);
+    if (!existing) {
+      trialPassesStore.passes.push({
+        code,
+        label: String(cp.label || 'Gratis prøvepass').slice(0, 80),
+        eventTitle: String(cp.eventTitle || '').slice(0, 120),
+        organizerName: String(cp.organizerName || '').slice(0, 80),
+        durationMinutes: Math.max(15, Math.min(1440, Number(cp.durationMinutes) || 60)),
+        maxUses: Math.max(1, Math.min(50, Number(cp.maxUses) || 1)),
+        usedCount: Math.max(0, Math.min(50, Number(cp.usedCount) || 0)),
+        isRevoked: Boolean(cp.isRevoked),
+        createdAt: Number(cp.createdAt) || Date.now(),
+        updatedAt: Number(cp.updatedAt) || Date.now(),
+        expiresAtMs: Number(cp.expiresAtMs) || Date.now() + 14 * 86400000,
+        deviceIds: [],
+        redemptions: [],
+      });
+      changed = true;
+    } else if ((Number(cp.updatedAt) || 0) > (existing.updatedAt || 0)) {
+      existing.isRevoked = Boolean(cp.isRevoked);
+      existing.usedCount = Math.max(existing.usedCount, Number(cp.usedCount) || 0);
+      existing.updatedAt = Number(cp.updatedAt) || existing.updatedAt;
+      changed = true;
+    }
+  }
+
+  for (const cf of cloudFeedback) {
+    const id = String(cf?.id || '').trim();
+    if (!id) continue;
+    if (!trialPassesStore.feedback.some((f) => f.id === id)) {
+      trialPassesStore.feedback.push({
+        id,
+        passCode: sanitizeFreePassCode(cf.passCode),
+        eventTitle: String(cf.eventTitle || '').slice(0, 120),
+        organizerName: String(cf.organizerName || 'Invitert arrangør').slice(0, 80),
+        rating: Math.max(1, Math.min(5, Number(cf.rating) || 5)),
+        favoriteGame: String(cf.favoriteGame || '').slice(0, 60),
+        comment: String(cf.comment || '').slice(0, 2000),
+        wouldRecommend: typeof cf.wouldRecommend === 'boolean' ? cf.wouldRecommend : true,
+        createdAt: Number(cf.createdAt) || Date.now(),
+      });
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    saveTrialPassesStore(trialPassesStore);
+  }
+
+  return res.json({
+    success: true,
+    passes: [...trialPassesStore.passes].sort((a, b) => b.createdAt - a.createdAt).map(getPublicPassView),
+    feedback: [...trialPassesStore.feedback].sort((a, b) => b.createdAt - a.createdAt),
+  });
+});
+
+app.post('/api/free-passes/redeem', (req, res) => {
+  const code = sanitizeFreePassCode(req.body?.code);
+  const organizerNameInput = String(req.body?.organizerName || '').trim().slice(0, 80);
+  const deviceId = String(req.body?.deviceId || '').trim().slice(0, 80);
+
+  if (!code || code.length < 4) {
+    return res.status(400).json({
+      success: false,
+      error: 'Skriv inn en gyldig prøvepass-kode (f.eks. PROVE-XXXX).',
+    });
+  }
+
+  const pass = trialPassesStore.passes.find((p) => p.code === code);
+  if (!pass) {
+    return res.status(404).json({
+      success: false,
+      error: `Fant ingen prøvepass med koden "${code}". Sjekk at koden er skrevet riktig.`,
+    });
+  }
+
+  if (pass.isRevoked) {
+    return res.status(403).json({
+      success: false,
+      error: 'Dette prøvepasset er deaktivert av eier.',
+    });
+  }
+
+  if (Date.now() > pass.expiresAtMs) {
+    return res.status(403).json({
+      success: false,
+      error: 'Dette prøvepasset har utløpt på dato. Kontakt eier for en ny kode.',
+    });
+  }
+
+  const alreadySameDevice = Boolean(deviceId && pass.deviceIds.includes(deviceId));
+  if (!alreadySameDevice) {
+    if (pass.usedCount >= pass.maxUses) {
+      return res.status(403).json({
+        success: false,
+        error: `Dette prøvepasset er allerede brukt (${pass.usedCount}/${pass.maxUses}). Kontakt eier for ny tilgang.`,
+      });
+    }
+    pass.usedCount += 1;
+    if (deviceId) {
+      pass.deviceIds.push(deviceId);
+    }
+    pass.redemptions.push({
+      organizerName: organizerNameInput || pass.organizerName || 'Invitert arrangør',
+      redeemedAt: Date.now(),
+    });
+    pass.updatedAt = Date.now();
+    saveTrialPassesStore(trialPassesStore);
+  }
+
+  return res.json({
+    success: true,
+    alreadyRedeemedBySameDevice: alreadySameDevice,
+    pass: {
+      code: pass.code,
+      label: pass.label,
+      durationMinutes: pass.durationMinutes,
+      eventTitle: pass.eventTitle,
+      organizerName: organizerNameInput || pass.organizerName || 'Invitert arrangør',
+    },
+  });
+});
+
+app.post('/api/free-passes/feedback', (req, res) => {
+  const passCode = sanitizeFreePassCode(req.body?.code || req.body?.passCode) || 'INVITERT';
+  const organizerName = String(req.body?.organizerName || '').trim().slice(0, 80) || 'Invitert arrangør';
+  const ratingRaw = Number(req.body?.rating);
+  const rating = Number.isFinite(ratingRaw) ? Math.max(1, Math.min(5, Math.round(ratingRaw))) : 5;
+  const favoriteGame = String(req.body?.favoriteGame || 'Alle spill').trim().slice(0, 60);
+  const comment = String(req.body?.comment || '').trim().slice(0, 2000);
+  const wouldRecommend = typeof req.body?.wouldRecommend === 'boolean' ? req.body.wouldRecommend : true;
+
+  if (!comment || comment.length < 3) {
+    return res.status(400).json({
+      success: false,
+      error: 'Skriv gjerne noen korte ord om hva du synes før du sender inn.',
+    });
+  }
+
+  const linkedPass = trialPassesStore.passes.find((p) => p.code === passCode);
+  const record: ServerOrganizerFeedbackRecord = {
+    id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    passCode,
+    eventTitle: linkedPass?.eventTitle || String(req.body?.eventTitle || '').trim().slice(0, 120),
+    organizerName,
+    rating,
+    favoriteGame,
+    comment,
+    wouldRecommend,
+    createdAt: Date.now(),
+  };
+
+  trialPassesStore.feedback.unshift(record);
+  saveTrialPassesStore(trialPassesStore);
+
+  return res.json({
+    success: true,
+    feedback: record,
+  });
+});
+
 // REST API endpoints for sharing cards or retrieving card by ID
 app.get('/api/cards', (_req, res) => {
   res.json(Array.from(customCards.values()));
@@ -4666,7 +5079,7 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
   },
 };
 
-const TTS_CACHE_MAX_ENTRIES = 1000;
+const TTS_CACHE_MAX_ENTRIES = 1200;
 const TTS_DISK_CACHE_DIR = path.join(ROOM_DATA_DIR, 'tts-cache');
 const ttsAudioCache = new Map<string, { buffer: Buffer; mimeType: string }>();
 const ttsInFlight = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
@@ -4674,35 +5087,149 @@ let cachedTtsGenAi: { apiKey: string; client: GoogleGenAI } | null = null;
 let ttsQuotaCooldownUntil = 0;
 let ttsLastQuotaLogAt = 0;
 
-function getTtsDiskCachePath(lang: string, cacheKey: string): string {
+function getTtsDiskCachePaths(lang: string, cacheKey: string): { wav: string; mp3: string } {
   const hash = crypto.createHash('sha1').update(cacheKey).digest('hex');
-  return path.join(TTS_DISK_CACHE_DIR, `${lang}_${hash}.wav`);
+  return {
+    wav: path.join(TTS_DISK_CACHE_DIR, `${lang}_${hash}.wav`),
+    mp3: path.join(TTS_DISK_CACHE_DIR, `${lang}_${hash}.mp3`),
+  };
 }
 
 function readTtsDiskCache(lang: string, cacheKey: string): { buffer: Buffer; mimeType: string } | null {
   try {
-    const filePath = getTtsDiskCachePath(lang, cacheKey);
-    if (!fs.existsSync(filePath)) return null;
-    const buffer = fs.readFileSync(filePath);
-    if (!buffer || buffer.length < 44) return null;
-    return { buffer, mimeType: 'audio/wav' };
+    const paths = getTtsDiskCachePaths(lang, cacheKey);
+    if (fs.existsSync(paths.wav)) {
+      const buffer = fs.readFileSync(paths.wav);
+      if (buffer && buffer.length >= 44) {
+        return { buffer, mimeType: 'audio/wav' };
+      }
+    }
+    if (fs.existsSync(paths.mp3)) {
+      const buffer = fs.readFileSync(paths.mp3);
+      if (buffer && buffer.length >= 128) {
+        return { buffer, mimeType: 'audio/mpeg' };
+      }
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function writeTtsDiskCache(lang: string, cacheKey: string, buffer: Buffer) {
+function writeTtsDiskCache(lang: string, cacheKey: string, buffer: Buffer, mimeType: string) {
   try {
     if (!fs.existsSync(TTS_DISK_CACHE_DIR)) {
       fs.mkdirSync(TTS_DISK_CACHE_DIR, { recursive: true });
     }
-    const filePath = getTtsDiskCachePath(lang, cacheKey);
+    const paths = getTtsDiskCachePaths(lang, cacheKey);
+    const filePath = mimeType === 'audio/mpeg' ? paths.mp3 : paths.wav;
     const tmpPath = `${filePath}.tmp`;
     fs.writeFileSync(tmpPath, buffer);
     fs.renameSync(tmpPath, filePath);
   } catch {
     // non-fatal disk cache write failure
   }
+}
+
+function normalizeTigrinyaForEthiopicTts(input: string): string {
+  // Normalize Tigrinya-specific Ge'ez consonants (ሓ-ሖ, ዓ-ዖ, ቐ-ቖ) to Amharic-compatible Ethiopic syllables
+  // so Ethiopic TTS reads every syllable smoothly while preserving vowel order.
+  const map: Record<string, string> = {
+    'ሐ': 'ሀ', 'ሑ': 'ሁ', 'ሒ': 'ሂ', 'ሓ': 'ሃ', 'ሔ': 'ሄ', 'ሕ': 'ህ', 'ሖ': 'ሆ',
+    'ዐ': 'አ', 'ዑ': 'ኡ', 'ዒ': 'ኢ', 'ዓ': 'ኣ', 'ዔ': 'ኤ', 'ዕ': 'እ', 'ዖ': 'ኦ',
+    'ቐ': 'ቀ', 'ቑ': 'ቁ', 'ቒ': 'ቂ', 'ቓ': 'ቃ', 'ቔ': 'ቄ', 'ቕ': 'ቅ', 'ቖ': 'ቆ',
+    'ቘ': 'ቆ', 'ቚ': 'ቁ', 'ቛ': 'ቋ', 'ቜ': 'ቄ', 'ቝ': 'ቅ',
+    'ዀ': 'ኮ', 'ዂ': 'ኩ', 'ዃ': 'ኳ', 'ዄ': 'ኬ', 'ዅ': 'ክ',
+  };
+  return input.replace(/[ሐ-ሖዐ-ዖቐ-ቖቘ-ቝዀ-ዅ]/g, (ch) => map[ch] || ch);
+}
+
+function splitTextForFallbackTts(text: string, maxLen = 175): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+
+  const chunks: string[] = [];
+  const sentences = clean.split(/(?<=[.!?،,;:])\s+/);
+  let current = '';
+
+  for (const part of sentences) {
+    if (!part) continue;
+    if ((current + ' ' + part).trim().length <= maxLen) {
+      current = (current ? current + ' ' : '') + part;
+      continue;
+    }
+    if (current) {
+      chunks.push(current);
+      current = '';
+    }
+    if (part.length <= maxLen) {
+      current = part;
+    } else {
+      const words = part.split(/\s+/);
+      let line = '';
+      for (const word of words) {
+        if ((line + ' ' + word).trim().length <= maxLen) {
+          line = (line ? line + ' ' : '') + word;
+        } else {
+          if (line) chunks.push(line);
+          line = word.length > maxLen ? word.slice(0, maxLen) : word;
+        }
+      }
+      if (line) current = line;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.slice(0, 10);
+}
+
+const FALLBACK_TTS_LOCALE_MAP: Record<string, string> = {
+  nb: 'nb',
+  no: 'nb',
+  sv: 'sv',
+  ar: 'ar',
+  en: 'en',
+  de: 'de',
+  es: 'es',
+  fr: 'fr',
+  ti: 'am', // Ethiopic Ge'ez speech engine (Tigrinya text normalized for clear syllable pronunciation)
+};
+
+async function synthesizeFallbackTts(text: string, lang: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  const targetTl = FALLBACK_TTS_LOCALE_MAP[lang] || 'nb';
+  const preparedText = lang === 'ti' ? normalizeTigrinyaForEthiopicTts(text) : text;
+  const chunks = splitTextForFallbackTts(preparedText, 175);
+  if (chunks.length === 0) {
+    throw new Error('Empty TTS text.');
+  }
+
+  const audioParts: Buffer[] = [];
+  for (const chunk of chunks) {
+    const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(
+      targetTl
+    )}&q=${encodeURIComponent(chunk)}`;
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      throw new Error(`Fallback TTS HTTP ${resp.status}`);
+    }
+    const contentType = resp.headers.get('content-type') || '';
+    const arr = Buffer.from(await resp.arrayBuffer());
+    if (!contentType.includes('audio') || arr.length < 128) {
+      throw new Error('Fallback TTS returned non-audio response');
+    }
+    audioParts.push(arr);
+  }
+
+  return {
+    buffer: Buffer.concat(audioParts),
+    mimeType: 'audio/mpeg',
+  };
 }
 
 function getGeminiTtsClient(): GoogleGenAI | null {
@@ -4806,7 +5333,7 @@ app.post('/api/tts/speak', async (req, res) => {
   const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'nb';
   const lang = Object.prototype.hasOwnProperty.call(TTS_LANGUAGE_PROFILES, rawLang) ? rawLang : 'nb';
 
-  if (!rawText || rawText.length > 220) {
+  if (!rawText || rawText.length > 1200) {
     return res.status(400).json({ error: 'Invalid TTS text.' });
   }
 
@@ -4819,90 +5346,88 @@ app.post('/api/tts/speak', async (req, res) => {
     return res.send(cached.buffer);
   }
 
-  const now = Date.now();
-  if (now < ttsQuotaCooldownUntil) {
-    const retryAfterSec = Math.max(1, Math.ceil((ttsQuotaCooldownUntil - now) / 1000));
-    res.setHeader('Retry-After', String(retryAfterSec));
-    return res.status(429).json({
-      code: 'TTS_QUOTA_EXCEEDED',
-      retryAfterSec,
-      error: `Kvote for servertale er midlertidig nådd. Prøv igjen om ${retryAfterSec}s, eller bruk en oppgradert Gemini API-nøkkel i Settings > Secrets.`,
-    });
-  }
-
-  const ai = getGeminiTtsClient();
-  if (!ai) {
-    return res.status(503).json({
-      code: 'TTS_NOT_CONFIGURED',
-      error: 'Server TTS is not configured in Settings > Secrets.',
-    });
-  }
-
   const profile = TTS_LANGUAGE_PROFILES[lang];
+  const ai = getGeminiTtsClient();
+  const canTryGemini = Boolean(ai) && Date.now() >= ttsQuotaCooldownUntil;
 
-  const runGenerateAudio = async () => {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: rawText,
-              speechMetadata: {
-                style: profile.style,
+  const runGenerateAudio = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
+    if (!canTryGemini || !ai) {
+      const fb = await synthesizeFallbackTts(rawText, lang);
+      cacheTtsAudio(cacheKey, fb);
+      writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
+      return fb;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: rawText,
+                speechMetadata: {
+                  style: profile.style,
+                },
               },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: profile.voice },
             },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: profile.voice },
           },
         },
-      },
-    });
+      });
 
-    const part = response.candidates?.[0]?.content?.parts?.[0];
-    const base64Audio = part?.inlineData?.data;
-    const rawMime = part?.inlineData?.mimeType || 'audio/wav';
-    if (!base64Audio) {
-      throw new Error('No audio returned from TTS model.');
+      const part = response.candidates?.[0]?.content?.parts?.[0];
+      const base64Audio = part?.inlineData?.data;
+      const rawMime = part?.inlineData?.mimeType || 'audio/wav';
+      if (!base64Audio) {
+        throw new Error('No audio returned from TTS model.');
+      }
+
+      const rawBuffer = Buffer.from(base64Audio, 'base64');
+      const hasRiffHeader = rawBuffer.length >= 4 && rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF';
+      const isRawPcm = !hasRiffHeader && /audio\/l16|audio\/pcm/i.test(rawMime);
+      const finalBuffer = isRawPcm ? wrapPcm16MonoAsWav(rawBuffer, 24000) : rawBuffer;
+      const finalMime = hasRiffHeader || isRawPcm ? 'audio/wav' : rawMime;
+
+      const entry = { buffer: finalBuffer, mimeType: finalMime };
+      cacheTtsAudio(cacheKey, entry);
+      if (finalMime === 'audio/wav') {
+        writeTtsDiskCache(lang, cacheKey, finalBuffer, finalMime);
+      }
+      return entry;
+    } catch (geminiErr) {
+      const parsed = parseGeminiTtsError(geminiErr);
+      if (parsed.isQuota) {
+        const cooldownMs = Math.max(8000, Math.min(parsed.retryDelayMs + 500, 65000));
+        ttsQuotaCooldownUntil = Date.now() + cooldownMs;
+        if (Date.now() - ttsLastQuotaLogAt > 15000) {
+          ttsLastQuotaLogAt = Date.now();
+          console.warn(`Gemini TTS quota cooldown (${Math.ceil(cooldownMs / 1000)}s); using server fallback TTS.`);
+        }
+      } else if (parsed.isAuth) {
+        ttsQuotaCooldownUntil = Date.now() + 60000;
+      }
+
+      // Automatic real speech fallback so nb, ti, sv, ar, en, de, es, fr ALWAYS speak clearly
+      const fb = await synthesizeFallbackTts(rawText, lang);
+      cacheTtsAudio(cacheKey, fb);
+      writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
+      return fb;
     }
-
-    const rawBuffer = Buffer.from(base64Audio, 'base64');
-    const hasRiffHeader = rawBuffer.length >= 4 && rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF';
-    const isRawPcm = !hasRiffHeader && /audio\/l16|audio\/pcm/i.test(rawMime);
-    const finalBuffer = isRawPcm ? wrapPcm16MonoAsWav(rawBuffer, 24000) : rawBuffer;
-    const finalMime = hasRiffHeader || isRawPcm ? 'audio/wav' : rawMime;
-
-    const entry = { buffer: finalBuffer, mimeType: finalMime };
-    cacheTtsAudio(cacheKey, entry);
-    if (finalMime === 'audio/wav') {
-      writeTtsDiskCache(lang, cacheKey, finalBuffer);
-    }
-    return entry;
   };
 
   try {
     let pending = ttsInFlight.get(cacheKey);
     if (!pending) {
-      pending = (async () => {
-        try {
-          return await runGenerateAudio();
-        } catch (firstErr) {
-          const parsed = parseGeminiTtsError(firstErr);
-          if (parsed.isQuota && parsed.retryDelayMs > 0 && parsed.retryDelayMs <= 4500) {
-            await sleepMs(parsed.retryDelayMs + 300);
-            return await runGenerateAudio();
-          }
-          throw firstErr;
-        }
-      })();
-
+      pending = runGenerateAudio();
       ttsInFlight.set(cacheKey, pending);
       pending.finally(() => {
         ttsInFlight.delete(cacheKey);
@@ -4914,35 +5439,248 @@ app.post('/api/tts/speak', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=86400');
     return res.send(result.buffer);
   } catch (err) {
-    const parsed = parseGeminiTtsError(err);
-    if (parsed.isQuota) {
-      const cooldownMs = Math.max(8000, Math.min(parsed.retryDelayMs + 500, 65000));
-      ttsQuotaCooldownUntil = Date.now() + cooldownMs;
-      const retryAfterSec = Math.max(1, Math.ceil(cooldownMs / 1000));
-      if (Date.now() - ttsLastQuotaLogAt > 15000) {
-        ttsLastQuotaLogAt = Date.now();
-        console.warn(`TTS quota cooldown active (${retryAfterSec}s): free tier request limit reached.`);
-      }
-      res.setHeader('Retry-After', String(retryAfterSec));
-      return res.status(429).json({
-        code: 'TTS_QUOTA_EXCEEDED',
-        retryAfterSec,
-        error: `Kvote for servertale er midlertidig nådd. Prøv igjen om ${retryAfterSec}s, eller bruk en oppgradert Gemini API-nøkkel i Settings > Secrets.`,
-      });
-    }
-    if (parsed.isAuth) {
-      ttsQuotaCooldownUntil = Date.now() + 30000;
-      console.warn('TTS API key rejected; verify GEMINI_API_KEY in Settings > Secrets.');
-      return res.status(403).json({
-        code: 'TTS_API_KEY_ERROR',
-        error: 'Gemini API-nøkkelen ble avvist. Kontroller nøkkelen i Settings > Secrets.',
-      });
-    }
-    console.warn('TTS synthesis fallback notice:', parsed.summary);
+    console.warn('TTS synthesis fallback error:', (err as Error)?.message || err);
     return res.status(502).json({
       code: 'TTS_UPSTREAM_ERROR',
       error: 'Kunne ikke generere tale akkurat nå.',
     });
+  }
+});
+
+// =========================================================================
+// Quiz Question & Mime Translation Endpoint (matches selected language menu)
+// =========================================================================
+const QUIZ_I18N_CACHE_DIR = path.join(ROOM_DATA_DIR, 'quiz-i18n-cache');
+const quizTranslationMemoryCache = new Map<string, Record<string, unknown>>();
+const quizTranslationInFlight = new Map<string, Promise<Record<string, unknown>>>();
+
+const TARGET_LANG_NAMES: Record<string, string> = {
+  en: 'English',
+  ti: 'Tigrinya (ትግርኛ)',
+  sv: 'Swedish (Svenska)',
+  de: 'German (Deutsch)',
+  es: 'Spanish (Español)',
+  fr: 'French (Français)',
+  ar: 'Arabic (العربية)',
+};
+
+function getQuizI18nDiskPath(lang: string, cacheKey: string): string {
+  const hash = crypto.createHash('sha1').update(cacheKey).digest('hex');
+  return path.join(QUIZ_I18N_CACHE_DIR, `${lang}_${hash}.json`);
+}
+
+function readQuizI18nDiskCache(lang: string, cacheKey: string): Record<string, unknown> | null {
+  try {
+    const filePath = getQuizI18nDiskPath(lang, cacheKey);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeQuizI18nDiskCache(lang: string, cacheKey: string, value: Record<string, unknown>) {
+  try {
+    if (!fs.existsSync(QUIZ_I18N_CACHE_DIR)) {
+      fs.mkdirSync(QUIZ_I18N_CACHE_DIR, { recursive: true });
+    }
+    const filePath = getQuizI18nDiskPath(lang, cacheKey);
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(value), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // non-fatal
+  }
+}
+
+async function translateLinesBatchGtx(lines: string[], targetLang: string): Promise<string[]> {
+  if (lines.length === 0) return [];
+  const safeLines = lines.map((l) => String(l || '').replace(/[\r\n]+/g, ' ').trim());
+  const nonEmptyIndices: number[] = [];
+  const payloadLines: string[] = [];
+  safeLines.forEach((line, idx) => {
+    if (line) {
+      nonEmptyIndices.push(idx);
+      payloadLines.push(line);
+    }
+  });
+  if (payloadLines.length === 0) return safeLines;
+
+  const joined = payloadLines.join('\n');
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=nb&tl=${encodeURIComponent(
+    targetLang
+  )}&dt=t&q=${encodeURIComponent(joined)}`;
+  const resp = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!resp.ok) {
+    throw new Error(`Translate HTTP ${resp.status}`);
+  }
+  const text = await resp.text();
+  if (!text.startsWith('[')) {
+    throw new Error('Unexpected translation payload');
+  }
+  const parsed = JSON.parse(text) as unknown[];
+  const segments = Array.isArray(parsed?.[0]) ? (parsed[0] as Array<[string]>) : [];
+  const combined = segments.map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : '')).join('');
+  const splitOut = combined.split('\n');
+
+  const result = [...safeLines];
+  nonEmptyIndices.forEach((origIdx, i) => {
+    const tr = (splitOut[i] || '').trim();
+    if (tr) {
+      result[origIdx] = tr;
+    }
+  });
+  return result;
+}
+
+app.post('/api/quiz/translate', async (req, res) => {
+  const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'nb';
+  const lang = Object.prototype.hasOwnProperty.call(TARGET_LANG_NAMES, rawLang) ? rawLang : 'nb';
+  const fields = req.body?.fields && typeof req.body.fields === 'object' ? req.body.fields : null;
+
+  if (!fields) {
+    return res.status(400).json({ error: 'Missing translation fields.' });
+  }
+  if (lang === 'nb') {
+    return res.json({ ok: true, translated: fields });
+  }
+
+  const question = typeof fields.question === 'string' ? fields.question.trim() : '';
+  const options = Array.isArray(fields.options)
+    ? fields.options.slice(0, 4).map((o: unknown) => String(o ?? '').trim())
+    : [];
+  const musicHint = typeof fields.musicHint === 'string' ? fields.musicHint.trim() : '';
+  const wordplayJoke = typeof fields.wordplayJoke === 'string' ? fields.wordplayJoke.trim() : '';
+  const hostAnswerNote = typeof fields.hostAnswerNote === 'string' ? fields.hostAnswerNote.trim() : '';
+  const samplePlaceholder = typeof fields.samplePlaceholder === 'string' ? fields.samplePlaceholder.trim() : '';
+  const mimeWord = typeof fields.mimeWord === 'string' ? fields.mimeWord.trim() : '';
+  const mimeTip = typeof fields.mimeTip === 'string' ? fields.mimeTip.trim() : '';
+  const mimeCategory = typeof fields.mimeCategory === 'string' ? fields.mimeCategory.trim() : '';
+
+  const signature = JSON.stringify({
+    question,
+    options,
+    musicHint,
+    wordplayJoke,
+    hostAnswerNote,
+    samplePlaceholder,
+    mimeWord,
+    mimeTip,
+    mimeCategory,
+  });
+  const cacheKey = `${lang}:${signature}`;
+
+  const cached = quizTranslationMemoryCache.get(cacheKey) || readQuizI18nDiskCache(lang, cacheKey);
+  if (cached) {
+    quizTranslationMemoryCache.set(cacheKey, cached);
+    return res.json({ ok: true, translated: cached });
+  }
+
+  const runTranslate = async (): Promise<Record<string, unknown>> => {
+    const ai = getGeminiTtsClient();
+    if (ai) {
+      try {
+        const targetName = TARGET_LANG_NAMES[lang];
+        const promptPayload = {
+          question,
+          options,
+          musicHint,
+          wordplayJoke,
+          hostAnswerNote,
+          samplePlaceholder,
+          mimeWord,
+          mimeTip,
+          mimeCategory,
+        };
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Translate all non-empty Norwegian string values in this JSON object accurately and naturally into ${targetName}. Keep proper nouns (like city names Skien, Porsgrunn, people names, song/movie titles) recognizable. Preserve array order and JSON keys strictly. Return valid JSON only.\n\n${JSON.stringify(
+                    promptPayload
+                  )}`,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+          },
+        });
+        const rawJson = response.text || '';
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object') {
+            quizTranslationMemoryCache.set(cacheKey, parsed);
+            writeQuizI18nDiskCache(lang, cacheKey, parsed);
+            return parsed;
+          }
+        }
+      } catch {
+        // Fallback to batch translator below
+      }
+    }
+
+    const lines = [
+      question,
+      options[0] || '',
+      options[1] || '',
+      options[2] || '',
+      options[3] || '',
+      musicHint,
+      wordplayJoke,
+      hostAnswerNote,
+      samplePlaceholder,
+      mimeWord,
+      mimeTip,
+      mimeCategory,
+    ];
+    const translatedLines = await translateLinesBatchGtx(lines, lang);
+    const out: Record<string, unknown> = {
+      question: translatedLines[0] || question,
+      options: [
+        translatedLines[1] || options[0] || '',
+        translatedLines[2] || options[1] || '',
+        translatedLines[3] || options[2] || '',
+        translatedLines[4] || options[3] || '',
+      ],
+      musicHint: translatedLines[5] || musicHint,
+      wordplayJoke: translatedLines[6] || wordplayJoke,
+      hostAnswerNote: translatedLines[7] || hostAnswerNote,
+      samplePlaceholder: translatedLines[8] || samplePlaceholder,
+      mimeWord: translatedLines[9] || mimeWord,
+      mimeTip: translatedLines[10] || mimeTip,
+      mimeCategory: translatedLines[11] || mimeCategory,
+    };
+    quizTranslationMemoryCache.set(cacheKey, out);
+    writeQuizI18nDiskCache(lang, cacheKey, out);
+    return out;
+  };
+
+  try {
+    let pending = quizTranslationInFlight.get(cacheKey);
+    if (!pending) {
+      pending = runTranslate();
+      quizTranslationInFlight.set(cacheKey, pending);
+      pending.finally(() => {
+        quizTranslationInFlight.delete(cacheKey);
+      });
+    }
+    const translated = await pending;
+    return res.json({ ok: true, translated });
+  } catch {
+    // Graceful fallback: return original fields rather than failing UI
+    return res.json({ ok: true, translated: fields, fallback: true });
   }
 });
 

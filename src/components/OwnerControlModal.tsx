@@ -14,6 +14,7 @@ import { sessionTimer } from '../services/sessionTimer';
 import { authService } from '../services/authService';
 import { remoteBingo, HostActivityNotification, RemoteParticipant } from '../services/remoteBingo';
 import { VippsTestIntegrationModal } from './VippsTestIntegrationModal';
+import { freePassService, FreePassRecord, OrganizerFeedbackRecord } from '../services/freePassService';
 
 interface OwnerControlModalProps {
   isOpen: boolean;
@@ -29,7 +30,7 @@ interface OwnerControlModalProps {
   calledBallsCount?: number;
 }
 
-type TabType = 'dashboard' | 'edit_app' | 'change_pin' | 'session_limit' | 'broadcast' | 'participants' | 'moderation' | 'monetization' | 'payout' | 'reports';
+type TabType = 'dashboard' | 'edit_app' | 'change_pin' | 'session_limit' | 'free_passes' | 'broadcast' | 'participants' | 'moderation' | 'monetization' | 'payout' | 'reports';
 
 export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   isOpen,
@@ -147,6 +148,34 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
     remoteBingo.getHostNotifications()
   );
 
+  // Free Trial Passes & Organizer Feedback States
+  const [freePasses, setFreePasses] = useState<FreePassRecord[]>([]);
+  const [organizerFeedbackList, setOrganizerFeedbackList] = useState<OrganizerFeedbackRecord[]>([]);
+  const [freePassesLoading, setFreePassesLoading] = useState<boolean>(false);
+  const [freePassesError, setFreePassesError] = useState<string | null>(null);
+  const [passDurationMinutes, setPassDurationMinutes] = useState<number>(120);
+  const [passEventTitle, setPassEventTitle] = useState<string>('');
+  const [passOrganizerName, setPassOrganizerName] = useState<string>('');
+  const [passCustomCode, setPassCustomCode] = useState<string>('');
+  const [passMaxUses, setPassMaxUses] = useState<number>(1);
+  const [creatingPass, setCreatingPass] = useState<boolean>(false);
+  const [copiedPassCode, setCopiedPassCode] = useState<string | null>(null);
+
+  const loadFreePassesAndFeedback = React.useCallback(async () => {
+    if (!ownerControl.isUnlocked()) return;
+    setFreePassesLoading(true);
+    setFreePassesError(null);
+    try {
+      const res = await freePassService.listPassesAndFeedback();
+      setFreePasses(res.passes);
+      setOrganizerFeedbackList(res.feedback);
+    } catch (err: any) {
+      setFreePassesError(err?.message || 'Kunne ikke hente prøvepass og tilbakemeldinger.');
+    } finally {
+      setFreePassesLoading(false);
+    }
+  }, []);
+
   const loadStripeStatus = () => {
     fetch('/api/stripe/status')
       .then((res) => res.json())
@@ -197,8 +226,11 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadStripeStatus();
+      if (ownerControl.isUnlocked()) {
+        void loadFreePassesAndFeedback();
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, loadFreePassesAndFeedback]);
 
   useEffect(() => {
     const unsubOwner = ownerControl.subscribe(() => {
@@ -934,6 +966,27 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
           >
             <span>⏱️</span>
             <span>Spilletid ({sessionRemaining})</span>
+          </button>
+
+          <button
+            onClick={() => {
+              sounds.playClick();
+              setActiveTab('free_passes');
+              void loadFreePassesAndFeedback();
+            }}
+            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === 'free_passes'
+                ? 'bg-gradient-to-r from-indigo-400 to-purple-500 text-slate-950 shadow-md font-black'
+                : 'text-indigo-200 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            <span>🎟️</span>
+            <span>Prøvepass & Tilbakemelding</span>
+            {organizerFeedbackList.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
+                {organizerFeedbackList.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -2121,6 +2174,364 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                     </button>
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: GRATIS PRØVEPASS FOR UTVALGTE ARRANGØRER & TILBAKEMELDINGER */}
+          {activeTab === 'free_passes' && (
+            <div className="space-y-6">
+              <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-indigo-950/60 via-[#150e24] to-black/60 border border-indigo-400/40 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-heading font-black text-sm sm:text-base text-indigo-200 flex items-center gap-2">
+                      <span>🎟️</span>
+                      <span>Gi utvalgte arrangører gratis prøvetid (1t, 2t eller en kveld)</span>
+                    </h3>
+                    <p className="text-2xs text-indigo-100/80 mt-0.5 leading-relaxed">
+                      Lag en personlig prøvepass-lenke eller kode til ett eller flere valgte arrangementer. Arrangøren slipper betaling og får full tilgang i valgt tid, og blir bedt om å sende deg tilbakemelding.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      void loadFreePassesAndFeedback();
+                    }}
+                    disabled={freePassesLoading}
+                    className="px-3 py-1.5 rounded-xl bg-black/50 hover:bg-black/70 border border-indigo-400/40 text-indigo-200 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    {freePassesLoading ? 'Oppdaterer...' : '🔄 Oppdater'}
+                  </button>
+                </div>
+
+                {/* Varighetsvalg */}
+                <div>
+                  <label className="text-xs font-bold text-amber-300 block mb-2">
+                    1. Velg gratis varighet for arrangøren:
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      { minutes: 60, title: '1 time gratis', desc: '60 min full tilgang' },
+                      { minutes: 120, title: '2 timer gratis', desc: '120 min (Standard)' },
+                      { minutes: 240, title: 'En kveld (4t)', desc: '240 min arrangement' },
+                      { minutes: 360, title: 'Hel kveld (6t)', desc: '360 min helaften' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.minutes}
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setPassDurationMinutes(preset.minutes);
+                        }}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          passDurationMinutes === preset.minutes
+                            ? 'bg-indigo-500/30 border-indigo-300 text-white ring-2 ring-indigo-300/60 shadow-lg'
+                            : 'bg-black/45 border-amber-500/20 text-amber-100/80 hover:border-indigo-400/50'
+                        }`}
+                      >
+                        <div className="font-heading font-black text-xs">{preset.title}</div>
+                        <div className="text-[10px] text-amber-200/70 mt-0.5">{preset.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Arrangement-info */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-2xs font-bold text-amber-300 uppercase tracking-wider block mb-1">
+                      Arrangement / forening (valgfritt)
+                    </label>
+                    <input
+                      type="text"
+                      value={passEventTitle}
+                      onChange={(e) => setPassEventTitle(e.target.value)}
+                      placeholder="F.eks. Senior Grenland Torsdagskveld"
+                      className="w-full px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/30 text-xs text-amber-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-2xs font-bold text-amber-300 uppercase tracking-wider block mb-1">
+                      Invitert arrangørnavn (valgfritt)
+                    </label>
+                    <input
+                      type="text"
+                      value={passOrganizerName}
+                      onChange={(e) => setPassOrganizerName(e.target.value)}
+                      placeholder="F.eks. Kari Nordmann"
+                      className="w-full px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/30 text-xs text-amber-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-2xs font-bold text-amber-300 uppercase tracking-wider block mb-1">
+                      Egen kode (tom = automatisk PROVE-XXXX)
+                    </label>
+                    <input
+                      type="text"
+                      value={passCustomCode}
+                      onChange={(e) => setPassCustomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+                      placeholder="F.eks. GRENLAND1"
+                      className="w-full px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/30 text-xs font-mono font-bold text-amber-100 uppercase outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-2xs font-bold text-amber-300 uppercase tracking-wider block mb-1">
+                      Antall arrangører som kan aktivere koden
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={passMaxUses}
+                      onChange={(e) => setPassMaxUses(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                      className="w-full px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/30 text-xs font-mono font-bold text-amber-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
+
+                {freePassesError && (
+                  <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/60 text-xs text-rose-200 font-bold">
+                    ⚠️ {freePassesError}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={creatingPass}
+                  onClick={async () => {
+                    setCreatingPass(true);
+                    setFreePassesError(null);
+                    sounds.playClick();
+                    const labelMap: Record<number, string> = {
+                      60: '1 time gratis prøvepass',
+                      120: '2 timer gratis prøvepass',
+                      240: 'En kveld (4 timer gratis)',
+                      360: 'Hel kveld (6 timer gratis)',
+                    };
+                    try {
+                      const res = await freePassService.createPass({
+                        durationMinutes: passDurationMinutes,
+                        label: labelMap[passDurationMinutes] || `${passDurationMinutes} min gratis prøvepass`,
+                        eventTitle: passEventTitle.trim(),
+                        organizerName: passOrganizerName.trim(),
+                        customCode: passCustomCode.trim(),
+                        maxUses: passMaxUses,
+                      });
+                      setFreePasses(res.passes);
+                      setPassEventTitle('');
+                      setPassOrganizerName('');
+                      setPassCustomCode('');
+                      setPassMaxUses(1);
+                      sounds.playBingoWin();
+                      showToast(`Prøvepass ${res.pass.code} opprettet! Kopier lenken eller meldingen nedenfor.`);
+                    } catch (err: any) {
+                      setFreePassesError(err?.message || 'Kunne ikke opprette prøvepass.');
+                    } finally {
+                      setCreatingPass(false);
+                    }
+                  }}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-indigo-400 via-purple-400 to-emerald-400 hover:brightness-110 text-slate-950 font-heading font-black text-xs sm:text-sm cursor-pointer shadow-xl transition-all disabled:opacity-50"
+                >
+                  {creatingPass ? 'Oppretter prøvepass...' : '🎟️ Lag gratis prøvepass & delingslenke nå'}
+                </button>
+              </div>
+
+              {/* Utstedte prøvepass */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-black/45 border border-amber-500/25 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-heading font-black text-sm text-amber-200 flex items-center gap-2">
+                    <span>📋</span>
+                    <span>Dine utstedte prøvepass ({freePasses.length})</span>
+                  </h4>
+                </div>
+
+                {freePasses.length === 0 ? (
+                  <p className="text-xs text-amber-200/60 py-3">
+                    Ingen prøvepass opprettet ennå. Lag et prøvepass ovenfor og send lenken til arrangøren du vil invitere!
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                    {freePasses.map((p) => {
+                      const isExpiredDate = Date.now() > p.expiresAtMs;
+                      const isExhausted = p.usedCount >= p.maxUses;
+                      return (
+                        <div
+                          key={p.code}
+                          className="p-3.5 rounded-2xl bg-black/60 border border-amber-500/25 flex flex-col gap-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2.5 py-1 rounded-lg bg-indigo-500/25 border border-indigo-400/50 text-indigo-100 font-mono font-black text-xs">
+                                {p.code}
+                              </span>
+                              <span className="text-xs font-bold text-amber-100">{p.label}</span>
+                              {p.isRevoked ? (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 text-[10px] font-black">
+                                  Deaktivert
+                                </span>
+                              ) : isExpiredDate ? (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-black">
+                                  Utløpt
+                                </span>
+                              ) : isExhausted ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 text-[10px] font-black">
+                                  Aktivert ({p.usedCount}/{p.maxUses})
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-black">
+                                  Klar ({p.usedCount}/{p.maxUses} brukt)
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-amber-300/60 font-mono">
+                              Opprettet {new Date(p.createdAt).toLocaleDateString('no-NO')}
+                            </span>
+                          </div>
+
+                          {(p.eventTitle || p.organizerName) && (
+                            <div className="text-[11px] text-amber-200/85">
+                              {p.eventTitle && <span className="font-bold">{p.eventTitle}</span>}
+                              {p.eventTitle && p.organizerName && ' · '}
+                              {p.organizerName && <span>Arrangør: {p.organizerName}</span>}
+                            </div>
+                          )}
+
+                          {p.redemptions && p.redemptions.length > 0 && (
+                            <div className="text-[10px] text-emerald-300/80">
+                              Brukt av:{' '}
+                              {p.redemptions
+                                .map((r) => `${r.organizerName} (${new Date(r.redeemedAt).toLocaleString('no-NO')})`)
+                                .join(', ')}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                sounds.playClick();
+                                const url = freePassService.buildInviteUrl(p.code);
+                                await navigator.clipboard.writeText(url).catch(() => {});
+                                setCopiedPassCode(`${p.code}-url`);
+                                showToast(`Invitasjonslenke for ${p.code} kopiert!`);
+                                setTimeout(() => setCopiedPassCode(null), 2500);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] cursor-pointer"
+                            >
+                              {copiedPassCode === `${p.code}-url` ? '✓ Lenke kopiert' : '🔗 Kopier lenke'}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                sounds.playClick();
+                                const msg = freePassService.buildInviteMessage(p);
+                                await navigator.clipboard.writeText(msg).catch(() => {});
+                                setCopiedPassCode(`${p.code}-msg`);
+                                showToast(`Ferdig invitasjonsmelding for ${p.code} kopiert!`);
+                                setTimeout(() => setCopiedPassCode(null), 2500);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-indigo-500/30 hover:bg-indigo-500/45 border border-indigo-400/50 text-indigo-100 font-bold text-[11px] cursor-pointer"
+                            >
+                              {copiedPassCode === `${p.code}-msg` ? '✓ Melding kopiert' : '📋 Kopier invitasjonstekst'}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                sounds.playClick();
+                                try {
+                                  const updated = await freePassService.toggleRevokePass(p.code, !p.isRevoked);
+                                  setFreePasses(updated);
+                                  showToast(p.isRevoked ? `Prøvepass ${p.code} aktivert igjen.` : `Prøvepass ${p.code} deaktivert.`);
+                                } catch (err: any) {
+                                  showToast(err?.message || 'Kunne ikke oppdatere status.');
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-black/50 hover:bg-black/80 border border-amber-500/30 text-amber-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              {p.isRevoked ? '▶️ Aktiver' : '⏸️ Deaktiver'}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                sounds.playClick();
+                                try {
+                                  const updated = await freePassService.deletePass(p.code);
+                                  setFreePasses(updated);
+                                  showToast(`Prøvepass ${p.code} slettet.`);
+                                } catch (err: any) {
+                                  showToast(err?.message || 'Kunne ikke slette prøvepass.');
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-800/70 border border-rose-500/40 text-rose-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              🗑️ Slett
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Tilbakemeldinger fra inviterte arrangører */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-black/45 border border-emerald-500/30 space-y-3">
+                <h4 className="font-heading font-black text-sm text-emerald-300 flex items-center gap-2">
+                  <span>💬</span>
+                  <span>Tilbakemeldinger fra arrangører ({organizerFeedbackList.length})</span>
+                </h4>
+
+                {organizerFeedbackList.length === 0 ? (
+                  <p className="text-xs text-amber-200/60 py-2">
+                    Ingen tilbakemeldinger mottatt ennå. Når en invitert arrangør sender sin vurdering under eller etter arrangementet, dukker den opp her.
+                  </p>
+                ) : (
+                  <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+                    {organizerFeedbackList.map((fb) => (
+                      <div
+                        key={fb.id}
+                        className="p-3.5 rounded-2xl bg-gradient-to-br from-emerald-950/35 to-black/70 border border-emerald-500/30 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-amber-300 text-sm">
+                              {'⭐'.repeat(Math.max(1, Math.min(5, Math.round(fb.rating))))}
+                            </span>
+                            <span className="font-heading font-black text-xs text-white">
+                              {fb.organizerName}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 font-mono text-[10px] font-bold">
+                              {fb.passCode}
+                            </span>
+                            {fb.favoriteGame && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 text-[10px] font-bold">
+                                Likte best: {fb.favoriteGame}
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-bold">
+                              {fb.wouldRecommend ? '👍 Vil bruke igjen' : '🤔 Usikker'}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-amber-300/60 font-mono">
+                            {new Date(fb.createdAt).toLocaleString('no-NO')}
+                          </span>
+                        </div>
+                        {fb.eventTitle && (
+                          <div className="text-[11px] text-emerald-200/80 font-bold">
+                            Arrangement: {fb.eventTitle}
+                          </div>
+                        )}
+                        <p className="text-xs text-amber-50/95 bg-black/40 p-2.5 rounded-xl border border-white/10 leading-relaxed whitespace-pre-wrap">
+                          {fb.comment}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

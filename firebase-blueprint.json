@@ -193,6 +193,63 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TrialPass": {
+      "title": "TrialPass",
+      "description": "Owner-issued invited organizer free-trial pass (1h, 2h, or evening) for evaluating the app.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "eventTitle": { "type": "string", "maxLength": 120 },
+        "organizerName": { "type": "string", "maxLength": 80 },
+        "durationMinutes": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "isRevoked": { "type": "boolean" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "ownerUid",
+        "label",
+        "durationMinutes",
+        "maxUses",
+        "usedCount",
+        "isRevoked",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrganizerFeedback": {
+      "title": "OrganizerFeedback",
+      "description": "Immutable evaluation feedback submitted by invited trial organizers for the app owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "eventTitle": { "type": "string", "maxLength": 120 },
+        "organizerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rating": { "type": "number" },
+        "favoriteGame": { "type": "string", "maxLength": 60 },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "wouldRecommend": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "passCode",
+        "organizerName",
+        "rating",
+        "comment",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -219,6 +276,14 @@
     "/activeRooms/{roomCode}": {
       "schema": { "$ref": "#/entities/ActiveRoomRecord" },
       "description": "Non-PII active room code records readable by single-document get for participants, writable/deletable only by verified admin."
+    },
+    "/trialPasses/{passCode}": {
+      "schema": { "$ref": "#/entities/TrialPass" },
+      "description": "Owner-issued invited organizer free passes stored exclusively for the verified app owner."
+    },
+    "/organizerFeedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/OrganizerFeedback" },
+      "description": "Immutable evaluation feedback submitted by invited trial organizers, readable only by the verified app owner."
     }
   }
 }

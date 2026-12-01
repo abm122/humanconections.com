@@ -759,6 +759,194 @@ class FirebasePersistenceService {
     }
   }
 
+  public async saveTrialPass(pass: {
+    code: string;
+    label: string;
+    eventTitle?: string;
+    organizerName?: string;
+    durationMinutes: number;
+    maxUses: number;
+    usedCount: number;
+    isRevoked: boolean;
+    expiresAtMs: number;
+  }): Promise<void> {
+    const user = auth.currentUser;
+    if (!isAuthorizedFirebaseAdmin(user) || !user) return;
+    const cleanCode = (pass.code || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24);
+    if (!/^[A-Z0-9-]{4,24}$/.test(cleanCode)) return;
+    const path = `trialPasses/${cleanCode}`;
+    const ref = doc(db, 'trialPasses', cleanCode);
+    try {
+      const existingSnap = await getDoc(ref);
+      const baseData: Record<string, unknown> = {
+        code: cleanCode,
+        ownerUid: user.uid,
+        label: String(pass.label || 'Gratis prøvepass').trim().slice(0, 80) || 'Gratis prøvepass',
+        durationMinutes: Math.max(15, Math.min(1440, Math.round(Number(pass.durationMinutes) || 60))),
+        maxUses: Math.max(1, Math.min(50, Math.trunc(Number(pass.maxUses) || 1))),
+        usedCount: Math.max(0, Math.min(50, Math.trunc(Number(pass.usedCount) || 0))),
+        isRevoked: Boolean(pass.isRevoked),
+        expiresAtMs: sanitizeNonNeg(pass.expiresAtMs, Date.now() + 14 * 86400000),
+      };
+      if (pass.eventTitle && pass.eventTitle.trim()) {
+        baseData.eventTitle = pass.eventTitle.trim().slice(0, 120);
+      }
+      if (pass.organizerName && pass.organizerName.trim()) {
+        baseData.organizerName = pass.organizerName.trim().slice(0, 80);
+      }
+
+      if (existingSnap.exists()) {
+        await updateDoc(ref, {
+          ...baseData,
+          createdAt: existingSnap.data().createdAt,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  public async deleteTrialPass(code: string): Promise<void> {
+    const user = auth.currentUser;
+    if (!isAuthorizedFirebaseAdmin(user) || !user) return;
+    const cleanCode = (code || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24);
+    if (!/^[A-Z0-9-]{4,24}$/.test(cleanCode)) return;
+    const path = `trialPasses/${cleanCode}`;
+    try {
+      await deleteDoc(doc(db, 'trialPasses', cleanCode));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  public async fetchOwnerTrialPasses(): Promise<Array<{
+    code: string;
+    label: string;
+    eventTitle: string;
+    organizerName: string;
+    durationMinutes: number;
+    maxUses: number;
+    usedCount: number;
+    isRevoked: boolean;
+    expiresAtMs: number;
+    createdAt: number;
+    updatedAt: number;
+  }>> {
+    const user = auth.currentUser;
+    if (!isAuthorizedFirebaseAdmin(user) || !user) return [];
+    const path = 'trialPasses';
+    try {
+      const q = query(collection(db, 'trialPasses'), where('ownerUid', '==', user.uid));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => {
+        const data = d.data() as Record<string, any>;
+        return {
+          code: String(data.code || d.id),
+          label: String(data.label || 'Gratis prøvepass'),
+          eventTitle: String(data.eventTitle || ''),
+          organizerName: String(data.organizerName || ''),
+          durationMinutes: Number(data.durationMinutes || 60),
+          maxUses: Number(data.maxUses || 1),
+          usedCount: Number(data.usedCount || 0),
+          isRevoked: Boolean(data.isRevoked),
+          expiresAtMs: Number(data.expiresAtMs || 0),
+          createdAt: typeof data.createdAt?.toMillis === 'function' ? Number(data.createdAt.toMillis()) : Date.now(),
+          updatedAt: typeof data.updatedAt?.toMillis === 'function' ? Number(data.updatedAt.toMillis()) : Date.now(),
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+      return [];
+    }
+  }
+
+  public async saveOrganizerFeedback(fb: {
+    id: string;
+    passCode: string;
+    eventTitle?: string;
+    organizerName: string;
+    rating: number;
+    favoriteGame?: string;
+    comment: string;
+    wouldRecommend?: boolean;
+  }): Promise<void> {
+    const user = auth.currentUser;
+    if (!isAuthorizedFirebaseAdmin(user) || !user) return;
+    const cleanId = sanitizeDocId(fb.id);
+    const path = `organizerFeedback/${cleanId}`;
+    const ref = doc(db, 'organizerFeedback', cleanId);
+    try {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) return;
+      const cleanCode = (fb.passCode || 'INVITERT').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24) || 'INVITERT';
+      const payload: Record<string, unknown> = {
+        id: cleanId,
+        ownerUid: user.uid,
+        passCode: cleanCode.length >= 4 ? cleanCode : 'INVITERT',
+        organizerName: String(fb.organizerName || 'Invitert arrangør').trim().slice(0, 80) || 'Invitert arrangør',
+        rating: Math.max(1, Math.min(5, Math.round(Number(fb.rating) || 5))),
+        comment: String(fb.comment || '').trim().slice(0, 2000) || '-',
+        createdAt: serverTimestamp(),
+      };
+      if (fb.eventTitle && fb.eventTitle.trim()) {
+        payload.eventTitle = fb.eventTitle.trim().slice(0, 120);
+      }
+      if (fb.favoriteGame && fb.favoriteGame.trim()) {
+        payload.favoriteGame = fb.favoriteGame.trim().slice(0, 60);
+      }
+      if (typeof fb.wouldRecommend === 'boolean') {
+        payload.wouldRecommend = fb.wouldRecommend;
+      }
+      await setDoc(ref, payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  public async fetchOwnerOrganizerFeedback(): Promise<Array<{
+    id: string;
+    passCode: string;
+    eventTitle: string;
+    organizerName: string;
+    rating: number;
+    favoriteGame: string;
+    comment: string;
+    wouldRecommend: boolean;
+    createdAt: number;
+  }>> {
+    const user = auth.currentUser;
+    if (!isAuthorizedFirebaseAdmin(user) || !user) return [];
+    const path = 'organizerFeedback';
+    try {
+      const q = query(collection(db, 'organizerFeedback'), where('ownerUid', '==', user.uid));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => {
+        const data = d.data() as Record<string, any>;
+        return {
+          id: String(data.id || d.id),
+          passCode: String(data.passCode || 'INVITERT'),
+          eventTitle: String(data.eventTitle || ''),
+          organizerName: String(data.organizerName || 'Invitert arrangør'),
+          rating: Number(data.rating || 5),
+          favoriteGame: String(data.favoriteGame || ''),
+          comment: String(data.comment || ''),
+          wouldRecommend: typeof data.wouldRecommend === 'boolean' ? data.wouldRecommend : true,
+          createdAt: typeof data.createdAt?.toMillis === 'function' ? Number(data.createdAt.toMillis()) : Date.now(),
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+      return [];
+    }
+  }
+
   public async getIdToken(): Promise<string | null> {
     const user = auth.currentUser;
     if (!user) return null;

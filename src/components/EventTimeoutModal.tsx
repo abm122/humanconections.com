@@ -13,12 +13,14 @@ interface EventTimeoutModalProps {
   onClose: () => void;
   onSessionExtended?: () => void;
   onOpenVippsPayment?: () => void;
+  onOpenFeedback?: (passCode: string) => void;
 }
 
 export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
   isOpen,
   onClose,
   onOpenVippsPayment,
+  onOpenFeedback,
 }) => {
   const [settings, setSettings] = useState(() => monetization.getSettings());
 
@@ -39,6 +41,9 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
   if (!isOpen) return null;
 
   const isTrialFinished = sessionTimer.wasLastExpiredTrial();
+  const isInvitedPassFinished = sessionTimer.wasLastExpiredInvitedPass();
+  const invitedPassCode = sessionTimer.getInvitedPassCode();
+  const alreadySubmittedFeedback = sessionTimer.hasSubmittedFeedbackForPass(invitedPassCode);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fadeIn">
@@ -57,22 +62,58 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
 
         <div className="flex flex-col items-center text-center mb-6">
           <div className="w-16 h-16 rounded-2xl bg-rose-500/20 border-2 border-rose-400 text-3xl flex items-center justify-center mb-3 shadow-lg">
-            {isTrialFinished ? '🎮' : '⏱️'}
+            {isInvitedPassFinished ? '🎟️' : isTrialFinished ? '🎮' : '⏱️'}
           </div>
           <h2 className="font-heading font-black text-2xl text-amber-200">
-            {isTrialFinished ? '10 minutter gratis prøvespill er fullført!' : 'Pakketiden er utløpt'}
+            {isInvitedPassFinished
+              ? 'Ditt gratis prøvepass er nå fullført!'
+              : isTrialFinished
+              ? '10 minutter gratis prøvespill er fullført!'
+              : 'Pakketiden er utløpt'}
           </h2>
           <span className="px-3 py-0.5 rounded-full text-xs font-bold mt-1 bg-rose-500/30 text-rose-200">
             Automatisk utlogging utført
           </span>
           <p className="text-xs text-amber-100/90 mt-2 max-w-md leading-relaxed">
-            {isTrialFinished
+            {isInvitedPassFinished
+              ? 'Tusen takk for at du testet appen som invitert arrangør! Send oss gjerne en rask tilbakemelding om hva du og deltakerne syntes – det tar bare 30 sekunder.'
+              : isTrialFinished
               ? 'Håper du likte å prøve alle spillene! De 10 minuttene med gratis prøvespill er brukt opp og nå skjult. Logg inn på nytt og kjøp spilletid med Visa, Mastercard, Apple Pay eller Google Pay for å fortsette med ubegrensede runder og koblingskode.'
               : 'Den betalte spilletiden for arrangementet er over, og du er logget ut automatisk. For å spille videre i Bingo eller Quiz må du logge inn på nytt og betale en ny spilletidspakke med Visa, Mastercard, Apple Pay eller Google Pay.'}
           </p>
         </div>
 
         <div className="space-y-4">
+          {isInvitedPassFinished && onOpenFeedback && invitedPassCode && (
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-950/70 to-emerald-950/50 border-2 border-emerald-400/60 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div>
+                <div className="font-heading font-bold text-sm text-emerald-200 flex items-center gap-1.5">
+                  <span>💬</span>
+                  <span>
+                    {alreadySubmittedFeedback
+                      ? 'Takk! Tilbakemelding mottatt'
+                      : 'Gi din tilbakemelding til eier'}
+                  </span>
+                </div>
+                <div className="text-xs text-emerald-100/80 mt-0.5">
+                  Kode: <span className="font-mono font-bold text-amber-300">{invitedPassCode}</span>
+                </div>
+              </div>
+              {!alreadySubmittedFeedback && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onOpenFeedback(invitedPassCode);
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-lg shrink-0"
+                >
+                  ⭐ Skriv tilbakemelding ➔
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Mandatory Login + Real Stripe Payment */}
           {onOpenVippsPayment && (
             <div className="p-4 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 flex flex-col sm:flex-row items-center justify-between gap-3">

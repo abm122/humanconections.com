@@ -30,6 +30,8 @@ import { WinnerTaskModal } from './components/WinnerTaskModal';
 import { IosInstallModal } from './components/IosInstallModal';
 import { EventTimeoutModal } from './components/EventTimeoutModal';
 import { VippsPaymentModal } from './components/VippsPaymentModal';
+import { OrganizerFeedbackModal } from './components/OrganizerFeedbackModal';
+import { freePassService } from './services/freePassService';
 import { BroadcastModal } from './components/BroadcastModal';
 import { ParticipantsModal } from './components/ParticipantsModal';
 import { GoldenCoinLogo } from './components/GoldenCoinLogo';
@@ -355,6 +357,9 @@ export default function App() {
   const [isIosInstallOpen, setIsIosInstallOpen] = useState(false);
   const [isEventTimeoutOpen, setIsEventTimeoutOpen] = useState(false);
   const [isVippsModalOpen, setIsVippsModalOpen] = useState(false);
+  const [isOrganizerFeedbackOpen, setIsOrganizerFeedbackOpen] = useState(false);
+  const [feedbackPassCode, setFeedbackPassCode] = useState<string | null>(null);
+  const [invitedPassToast, setInvitedPassToast] = useState<{ type: 'success' | 'error'; title: string; subtitle: string } | null>(null);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [isParticipantsOpen, setIsParticipantsOpen] = useState(false);
   const [isRemoteBingoOpen, setIsRemoteBingoOpen] = useState(false);
@@ -1188,6 +1193,32 @@ export default function App() {
           }
           window.history.replaceState({}, document.title, '/');
         }
+      }
+
+      // Invitert arrangør med gratis prøvepass-lenke (?provepass=CODE)
+      const provePassRaw = urlParams.get('provepass') || urlParams.get('pass');
+      if (provePassRaw && provePassRaw.trim()) {
+        const cleanPass = provePassRaw.trim().toUpperCase();
+        window.history.replaceState({}, document.title, '/');
+        void freePassService
+          .redeemPass(cleanPass)
+          .then((pass) => {
+            sounds.playBingoWin();
+            setInvitedPassToast({
+              type: 'success',
+              title: `🎟️ Gratis prøvepass aktivert (${pass.label})`,
+              subtitle: `Velkommen${pass.organizerName ? `, ${pass.organizerName}` : ''}! Alle spill og koblingskoder er nå åpne. Send oss gjerne tilbakemelding etterpå.`,
+            });
+            setTimeout(() => setInvitedPassToast(null), 9500);
+          })
+          .catch((err: any) => {
+            setInvitedPassToast({
+              type: 'error',
+              title: 'Kunne ikke aktivere prøvepass',
+              subtitle: err?.message || 'Koden er ugyldig, deaktivert eller utløpt.',
+            });
+            setTimeout(() => setInvitedPassToast(null), 7000);
+          });
       }
 
       // Check for Stripe Checkout return
@@ -2063,6 +2094,29 @@ export default function App() {
         </div>
       )}
 
+      {/* Invited Organizer Free Pass Toast */}
+      {invitedPassToast && (
+        <div
+          className={`fixed top-5 left-1/2 -translate-x-1/2 z-[76] max-w-lg w-[92%] px-5 py-3.5 rounded-2xl shadow-2xl border-2 flex items-start justify-between gap-3 ${
+            invitedPassToast.type === 'success'
+              ? 'bg-gradient-to-r from-indigo-950/95 via-purple-950/95 to-emerald-950/95 border-emerald-400 text-emerald-50'
+              : 'bg-rose-950/95 border-rose-400 text-rose-50'
+          }`}
+        >
+          <div className="space-y-0.5">
+            <div className="font-heading font-black text-sm">{invitedPassToast.title}</div>
+            <p className="text-xs opacity-90 leading-snug">{invitedPassToast.subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInvitedPassToast(null)}
+            className="px-2 py-1 rounded-lg bg-black/40 hover:bg-black/60 text-xs font-bold cursor-pointer shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Screen 1: Title Screen */}
       {screen === 'TITLE' && (
         <TitleScreen
@@ -2625,6 +2679,22 @@ export default function App() {
                       <span>💬</span>
                       <span>{ts.report}</span>
                     </button>
+
+                    {!isOwnerActive && !isRemoteParticipant && sessionTimer.getInvitedPassCode() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsPlayToolsOpen(false);
+                          setFeedbackPassCode(sessionTimer.getInvitedPassCode());
+                          setIsOrganizerFeedbackOpen(true);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-black text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 flex items-center gap-2 cursor-pointer"
+                      >
+                        <span>⭐</span>
+                        <span>Gi tilbakemelding (Prøvepass)</span>
+                      </button>
+                    )}
 
                     {!isOwnerActive && !isRemoteParticipant && (
                       <button
@@ -3770,6 +3840,17 @@ export default function App() {
           }
           handleOpenPaymentGuarded();
         }}
+        onOpenFeedback={(passCode) => {
+          setFeedbackPassCode(passCode);
+          setIsOrganizerFeedbackOpen(true);
+        }}
+      />
+
+      {/* Invitert arrangør Tilbakemelding Modal */}
+      <OrganizerFeedbackModal
+        isOpen={isOrganizerFeedbackOpen}
+        onClose={() => setIsOrganizerFeedbackOpen(false)}
+        passCode={feedbackPassCode}
       />
 
       {/* Interaktiv Vipps Betalingsmodal (valg av spilletid for spillere og vert) */}

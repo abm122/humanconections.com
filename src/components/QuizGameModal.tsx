@@ -26,11 +26,20 @@ import {
 } from '../data/quizQuestions';
 import {
   DEFAULT_QUIZ_TEAMS,
+  QuizPublicQuestion,
   QuizRoomSnapshot,
   QuizTeamColor,
   QuizTeamDef,
   quizService,
 } from '../services/quizService';
+import { useTranslation } from '../services/i18n';
+import { LanguageSelector } from './LanguageSelector';
+import {
+  getQuizUiTexts,
+  localizeQuizCategory,
+  localizeQuizTeamName,
+} from '../services/quizUiI18n';
+import { translateMimeCard, translateQuizQuestion } from '../services/quizTranslator';
 
 interface QuizGameModalProps {
   isOpen: boolean;
@@ -93,11 +102,23 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
   onSwitchToRemoteBingo,
   onOpenTvMode,
 }) => {
+  const { lang, currentInfo } = useTranslation();
+  const qt = getQuizUiTexts(lang);
+  const qtRef = useRef(qt);
+  qtRef.current = qt;
+
   const [edition, setEdition] = useState<QuizEdition>(initialEdition);
   const [activeTab, setActiveTab] = useState<'host' | 'big_screen' | 'team_play' | 'join'>(
     initialTab || 'host'
   );
   const [snapshot, setSnapshot] = useState<QuizRoomSnapshot | null>(() => quizService.getSnapshot());
+  const [autoReadQuiz, setAutoReadQuiz] = useState<boolean>(true);
+  const [isTranslatingQuiz, setIsTranslatingQuiz] = useState<boolean>(false);
+  const [translatedHostQ, setTranslatedHostQ] = useState<QuizQuestion | null>(null);
+  const [translatedPublicQ, setTranslatedPublicQ] = useState<QuizPublicQuestion | null>(null);
+  const [translatedMimeCard, setTranslatedMimeCard] = useState<QuizMimeCard | null>(null);
+  const [translatedMimeCandidates, setTranslatedMimeCandidates] = useState<Record<string, QuizMimeCard>>({});
+  const lastSpokenQuizKeyRef = useRef<string>('');
   const [remainingSec, setRemainingSec] = useState<number>(60);
   const [sessionRemaining, setSessionRemaining] = useState<string>(() =>
     sessionTimer.getFormattedRemaining()
@@ -428,9 +449,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     setIsSavingGlobalLayout(false);
     if (res.success) {
       sounds.playLineComplete();
-      setGlobalLayoutFeedback('✓ Lagret som global standard for alle!');
+      setGlobalLayoutFeedback(qt.globalSavedOk);
     } else {
-      setGlobalLayoutFeedback(res.error || 'Kunne ikke lagre global standard.');
+      setGlobalLayoutFeedback(res.error || qt.globalSavedErr);
     }
     setTimeout(() => setGlobalLayoutFeedback(null), 3500);
   };
@@ -488,7 +509,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     const unsubQuizJoin = quizService.onParticipantJoined((p, total) => {
       sounds.playPop(1.2);
       remoteBingo.recordParticipantJoinedExternal(p.id, p.name, '#06b6d4', `Quiz (${p.teamName || 'Lag'})`);
-      setJoinNotice(`👋 ${p.name} ble med på ${p.teamName || 'laget'} med koden! (${total} aktive deltakere)`);
+      setJoinNotice(`👋 ${p.name} (${p.teamName || ''}) ${qtRef.current.joinedBanner} (${total})`);
       setTimeout(() => setJoinNotice(null), 5000);
     });
 
@@ -537,6 +558,120 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     return () => clearInterval(timer);
   }, [isOpen, snapshot?.phase, snapshot?.startedAt, snapshot?.mimeState?.status, snapshot?.mimeState?.startedAt]);
 
+  // Active edition & questions (computed before conditional return so translation/TTS hooks run unconditionally)
+  const hookEdition = snapshot?.edition || edition;
+  const hookQuestions = getQuestionsForEdition(hookEdition);
+  const hookPhase = snapshot?.phase || 'lobby';
+  const hookHostQIdx = hookPhase === 'lobby' ? selectedQuestionIdx : (snapshot?.questionIndex ?? selectedQuestionIdx);
+  const hookFallbackHostQ = hookQuestions[hookHostQIdx] || hookQuestions[0];
+  const hookActiveHostQ: QuizQuestion | undefined =
+    activePreparedQ && hookFallbackHostQ && activePreparedQ.id === hookFallbackHostQ.id
+      ? activePreparedQ
+      : hookFallbackHostQ;
+  const hookPublicQ = snapshot?.currentQuestion || null;
+
+  // Translate host active question when language !== 'nb'
+  useEffect(() => {
+    if (!isOpen || !hookActiveHostQ || lang === 'nb') {
+      setTranslatedHostQ(null);
+      setIsTranslatingQuiz(false);
+      return;
+    }
+    let cancelled = false;
+    setIsTranslatingQuiz(true);
+    void translateQuizQuestion(hookActiveHostQ, lang).then((res) => {
+      if (!cancelled) {
+        setTranslatedHostQ(res);
+        setIsTranslatingQuiz(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang, hookActiveHostQ?.id, hookActiveHostQ?.options.join('|')]);
+
+  // Translate public question (Big Screen / Team Play) when language !== 'nb'
+  useEffect(() => {
+    if (!isOpen || !hookPublicQ || lang === 'nb') {
+      setTranslatedPublicQ(null);
+      return;
+    }
+    let cancelled = false;
+    void translateQuizQuestion(hookPublicQ, lang).then((res) => {
+      if (!cancelled) {
+        setTranslatedPublicQ(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang, hookPublicQ?.id, hookPublicQ?.wordplayJoke, hookPublicQ?.options.join('|')]);
+
+  // Translate mime cards when active in Christmas mime mode
+  useEffect(() => {
+    if (!isOpen || lang === 'nb' || hookEdition !== 'christmas' || hostActivityMode !== 'mime') {
+      setTranslatedMimeCard(null);
+      setTranslatedMimeCandidates({});
+      return;
+    }
+    let cancelled = false;
+    if (selectedMimeCard) {
+      void translateMimeCard(selectedMimeCard, lang).then((res) => {
+        if (!cancelled) setTranslatedMimeCard(res);
+      });
+    } else {
+      setTranslatedMimeCard(null);
+    }
+    Promise.all(mimeCandidateCards.map((c) => translateMimeCard(c, lang))).then((list) => {
+      if (cancelled) return;
+      const map: Record<string, QuizMimeCard> = {};
+      for (const item of list) map[item.id] = item;
+      setTranslatedMimeCandidates(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang, hookEdition, hostActivityMode, selectedMimeCard?.id, mimeCandidateCards.map((c) => c.id).join(',')]);
+
+  // Auto-read active quiz question in exact selected language (skipped for music clips)
+  useEffect(() => {
+    if (!isOpen) {
+      lastSpokenQuizKeyRef.current = '';
+      return;
+    }
+    if (!autoReadQuiz || hostActivityMode !== 'quiz' || hookPhase !== 'question' || !hookPublicQ) {
+      return;
+    }
+    if (activeTab !== 'host' && activeTab !== 'big_screen') return;
+    if (hookPublicQ.musicSongId) return;
+
+    const targetQ =
+      lang === 'nb'
+        ? hookPublicQ
+        : translatedPublicQ && translatedPublicQ.id === hookPublicQ.id
+          ? translatedPublicQ
+          : null;
+    if (!targetQ || !targetQ.question) return;
+
+    const key = `${lang}:${hookPublicQ.id}:${snapshot?.questionIndex ?? 0}:${snapshot?.startedAt ?? 0}`;
+    if (lastSpokenQuizKeyRef.current === key) return;
+    lastSpokenQuizKeyRef.current = key;
+    sounds.speakText(targetQ.question);
+  }, [
+    isOpen,
+    autoReadQuiz,
+    hostActivityMode,
+    hookPhase,
+    activeTab,
+    lang,
+    hookPublicQ?.id,
+    hookPublicQ?.musicSongId,
+    translatedPublicQ?.id,
+    translatedPublicQ?.question,
+    snapshot?.questionIndex,
+    snapshot?.startedAt,
+  ]);
+
   if (!isOpen) return null;
 
   const currentAuthUser = authService.getCurrentUser();
@@ -547,6 +682,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
   const questions = getQuestionsForEdition(activeEdition);
   const hostQuestion = questions[selectedQuestionIdx] || questions[0];
   const publicQuestion = snapshot?.currentQuestion;
+  const displayPublicQuestion: QuizPublicQuestion | null | undefined =
+    lang !== 'nb' && publicQuestion && translatedPublicQ && translatedPublicQ.id === publicQuestion.id
+      ? translatedPublicQ
+      : publicQuestion;
   const phase = snapshot?.phase || 'lobby';
   const roomCode = isHost || isRemoteParticipant ? quizService.getRoomCode() : '';
   const showCodeOnBigScreen = snapshot?.showCodeOnScreen ?? true;
@@ -591,20 +730,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
   };
 
   const getCategoryDisplayLabel = (cat: 'Alle' | QuizCategory): string => {
-    if (cat === 'Alle') return 'Alle';
-    if (activeEdition === 'christmas') {
-      if (cat === 'Musikk') return '🎵 Julesanger & Kirkemusikk';
-      if (cat === 'Kultur') return '⛪ Katolsk Tro & Tradisjon';
-      if (cat === 'Fans & Popkultur') return '📖 Bibelen & Helgener';
-      if (cat === 'Ordlek & Humor') return '✨ Familiegåter & Glede';
-    }
-    if (activeEdition === 'senior') {
-      if (cat === 'Musikk-gjetting') return '🎵 Musikk-gjetting (Lydklipp & Quiz)';
-      if (cat === 'Grenland & Skien') return '🏔️ Grenland & Skien (Lokalhistorie)';
-      if (cat === 'Ungdomsminner') return '📻 Ungdomsminner (50–80-tallet)';
-      if (cat === 'Allmennkunnskap') return '💡 Allmennkunnskap';
-    }
-    return cat;
+    return localizeQuizCategory(cat, activeEdition, lang);
   };
 
   const drawMimeCandidates = (excludeIds: string[] = usedMimeIds) => {
@@ -887,12 +1013,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
   const editionShortTitle =
     activeEdition === 'adult'
-      ? 'QUIZ'
+      ? qt.shortAdult
       : activeEdition === 'family'
-        ? 'Familie- & Barnequiz'
+        ? qt.shortFamily
         : activeEdition === 'senior'
-          ? 'Senior Grenland Quiz'
-          : 'JuleQuiz & Mimelek';
+          ? qt.shortSenior
+          : qt.shortChristmas;
 
   const editionIcon =
     activeEdition === 'adult'
@@ -912,7 +1038,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           : 'fixed bottom-3 right-3';
 
     return (
-      <div className="fixed inset-0 z-50 pointer-events-none">
+      <div className="fixed inset-0 z-50 pointer-events-none" dir={currentInfo.dir}>
         <div
           ref={modalCardRef}
           onPointerDown={handleHeaderDragStart}
@@ -923,7 +1049,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           }
           className={`${minAnchorClass} pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#191223]/95 border-2 border-amber-400/70 shadow-2xl text-slate-100 cursor-grab active:cursor-grabbing max-w-[95vw]`}
         >
-          <span className="text-amber-300/80 font-mono text-sm select-none" title="Dra for å flytte">
+          <span className="text-amber-300/80 font-mono text-sm select-none" title={qt.dragMoveHint}>
             ⠿
           </span>
           <span className="text-lg shrink-0">{editionIcon}</span>
@@ -932,7 +1058,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               {editionShortTitle}
             </div>
             <div className="text-[10px] text-amber-200/90 font-mono flex items-center gap-1.5">
-              {roomCode && <span>Kode: {hideSecretsOnHostDesktop && isHost ? '••••' : roomCode}</span>}
+              {roomCode && <span>{qt.codeLabel} {hideSecretsOnHostDesktop && isHost ? '••••' : roomCode}</span>}
               {(phase === 'question' || (snapshot?.mimeState?.active && snapshot.mimeState.status === 'acting')) && (
                 <span className={remainingSec <= 10 ? 'text-rose-300 font-black' : 'text-emerald-300 font-black'}>
                   · ⏱️ {remainingSec}s
@@ -952,9 +1078,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 setIsMinimized(false);
               }}
               className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] cursor-pointer"
-              title="Utvid Quiz-dashboard"
+              title={qt.expand}
             >
-              ⤢ Utvid
+              ⤢ {qt.expand}
             </button>
             <button
               type="button"
@@ -963,7 +1089,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 onClose();
               }}
               className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-bold text-xs flex items-center justify-center cursor-pointer"
-              title="Lukk"
+              title={qt.close}
             >
               ✕
             </button>
@@ -1002,7 +1128,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           : 'w-full max-w-7xl my-auto max-h-[95vh]';
 
   return (
-    <div className={`fixed inset-0 z-50 ${backdropPositionClass}`}>
+    <div className={`fixed inset-0 z-50 ${backdropPositionClass}`} dir={currentInfo.dir}>
       <div
         ref={modalCardRef}
         style={
@@ -1027,7 +1153,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
             {windowSize !== 'expanded' && (
               <span
                 className="text-amber-300/75 hover:text-amber-200 font-mono text-base select-none shrink-0"
-                title="Dra her for å flytte dashboardet på skjermen"
+                title={qt.dragMoveHint}
               >
                 ⠿
               </span>
@@ -1046,18 +1172,18 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 {windowSize === 'compact'
                   ? editionShortTitle
                   : activeEdition === 'adult'
-                    ? 'QUIZ — Kultur-, Musikk- & Fanquiz'
+                    ? qt.titleAdult
                     : activeEdition === 'family'
-                      ? 'Familie- & Barnequiz — Kultur, Musikk & Ordlek'
+                      ? qt.titleFamily
                       : activeEdition === 'senior'
-                        ? 'Senior Grenland Quiz — Musikk-gjetting, Lokalhistorie & Skriv-svar'
-                        : `JuleQuiz — Katolsk Familiequiz & ${CHRISTMAS_MIME_CARDS.length} Mimelek`}
+                        ? qt.titleSenior
+                        : qt.titleChristmas}
               </h2>
               <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5 flex-wrap">
                 {(isHost && hasFullPaid && roomCode) || (isRemoteParticipant && snapshot?.roomCode) ? (
                   <>
                     <span>
-                      Kode:{' '}
+                      {qt.codeLabel}{' '}
                       <strong className="font-mono text-amber-300">
                         {hideSecretsOnHostDesktop && isHost ? '••••' : roomCode}
                       </strong>
@@ -1066,11 +1192,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   </>
                 ) : (
                   <>
-                    <span>Deltaker med kode eller arrangør</span>
+                    <span>{qt.guestOrHostNote}</span>
                     <span aria-hidden="true">·</span>
                   </>
                 )}
-                <span>Maks {effectiveDurationSec}s</span>
+                <span>{qt.maxSecPrefix} {effectiveDurationSec}s</span>
                 {hasFullPaid && !isRemoteParticipant && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -1084,6 +1210,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Language menu directly in Quiz header */}
+            <LanguageSelector variant="compact" />
+
             {/* Flytt & Størrelse kontroller (Komprimer / Flytt i siden / Utvid) */}
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black/50 border border-white/15">
               <button
@@ -1094,7 +1223,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     ? 'bg-amber-400 text-slate-950 font-black'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
-                title="Fest til venstre side av skjermen"
+                title={qt.dockLeft}
               >
                 ⬅️
               </button>
@@ -1106,7 +1235,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     ? 'bg-amber-400 text-slate-950 font-black'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
-                title="Midtstill på skjermen"
+                title={qt.dockCenter}
               >
                 ⏺️
               </button>
@@ -1118,7 +1247,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     ? 'bg-amber-400 text-slate-950 font-black'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
-                title="Fest til høyre side av skjermen"
+                title={qt.dockRight}
               >
                 ➡️
               </button>
@@ -1130,7 +1259,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   setIsMinimized(true);
                 }}
                 className="px-2 py-1 rounded text-[11px] font-bold text-slate-300 hover:bg-white/10 cursor-pointer"
-                title="Minimer til liten flytende linje"
+                title={qt.minimize}
               >
                 ➖
               </button>
@@ -1142,9 +1271,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     ? 'bg-emerald-400 text-slate-950 font-black'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
-                title="Kompakt sidepanel (siden bak forblir synlig)"
+                title={qt.compact}
               >
-                📦 Kompakt
+                📦 {qt.compact}
               </button>
               <button
                 type="button"
@@ -1154,7 +1283,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     ? 'bg-emerald-400 text-slate-950 font-black'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
-                title="Standard vindu"
+                title={qt.standardWin}
               >
                 🪟
               </button>
@@ -1166,9 +1295,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     ? 'bg-emerald-400 text-slate-950 font-black'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
-                title="Utvid til full visning"
+                title={qt.expand}
               >
-                ⛶ Utvid
+                ⛶ {qt.expand}
               </button>
             </div>
 
@@ -1183,7 +1312,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 }}
                 className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-amber-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                📺 Bingo
+                {qt.bingoBtn}
               </button>
             )}
             {isHost && onSwitchToRemoteBingo && windowSize !== 'compact' && (
@@ -1196,7 +1325,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 }}
                 className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-cyan-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                📡 Avstandsbingo
+                {qt.remoteBingoBtn}
               </button>
             )}
             <button
@@ -1206,7 +1335,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 onClose();
               }}
               className="w-8 h-8 rounded-lg bg-white/5 hover:bg-white/15 border border-white/15 text-slate-300 hover:text-white flex items-center justify-center font-bold cursor-pointer transition-colors"
-              title="Lukk"
+              title={qt.close}
             >
               ✕
             </button>
@@ -1230,7 +1359,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  🎛️ Arrangør & Fasit
+                  {qt.tabHost}
                 </button>
                 <button
                   type="button"
@@ -1244,7 +1373,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  📺 Storskjerm / TV
+                  {qt.tabBigScreen}
                 </button>
                 <button
                   type="button"
@@ -1258,7 +1387,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  📱 Lagskjerm (Mobil / Brett)
+                  {qt.tabTeamPlay}
                 </button>
                 <button
                   type="button"
@@ -1272,7 +1401,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  🔗 Delta med kode
+                  {qt.tabJoin}
                 </button>
               </>
             ) : (
@@ -1289,7 +1418,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  🔗 Koble til Quiz (Gratis med kode)
+                  {qt.tabJoinGuest}
                 </button>
                 {isRemoteParticipant && (
                   <>
@@ -1305,7 +1434,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           : 'bg-white/5 text-slate-300 hover:bg-white/10'
                       }`}
                     >
-                      📱 Ditt Lag ({myTeam.name})
+                      {qt.tabYourTeamPrefix} ({localizeQuizTeamName(myTeam, lang)})
                     </button>
                     <button
                       type="button"
@@ -1319,7 +1448,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           : 'bg-white/5 text-slate-300 hover:bg-white/10'
                       }`}
                     >
-                      📺 Se Storskjerm
+                      {qt.tabWatchBigScreen}
                     </button>
                   </>
                 )}
@@ -1339,7 +1468,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                🎭 QUIZ
+                {qt.edAdult}
               </button>
               <button
                 type="button"
@@ -1350,7 +1479,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                🎈 Familie &amp; Barn
+                {qt.edFamily}
               </button>
               <button
                 type="button"
@@ -1361,7 +1490,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                🎄 JuleQuiz
+                {qt.edChristmas}
               </button>
               <button
                 type="button"
@@ -1372,7 +1501,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     : 'text-amber-200 hover:text-white'
                 }`}
               >
-                👵 Senior Grenland Quiz
+                {qt.edSenior}
               </button>
             </div>
           )}
@@ -1398,17 +1527,17 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           {/* ===================================================== */}
           {activeTab === 'host' && isHost && (() => {
             const CARD_META: Record<string, { label: string }> = {
-              code_bar: { label: '📡 Deltakerkode & TV-lenke' },
-              activity_bar: { label: '🎙️ Aktivitet, Tid & Trekk' },
+              code_bar: { label: qt.cardCodeBar },
+              activity_bar: { label: qt.cardActivityBar },
               question_card: {
                 label:
                   activeEdition === 'christmas' && hostActivityMode === 'mime'
-                    ? '🎭 Katolsk Jule-Mimelek'
-                    : '❓ Aktivt spørsmål & Fasit',
+                    ? qt.cardMime
+                    : qt.cardQuestion,
               },
-              leaderboard: { label: '🏆 Stillingsliste (Live)' },
-              teams: { label: `👥 Lag & Bord (${teams.length})` },
-              tips: { label: '💡 Arrangørtips' },
+              leaderboard: { label: qt.cardLeaderboard },
+              teams: { label: `${qt.cardTeams} (${teams.length})` },
+              tips: { label: qt.cardTips },
             };
 
             const renderWrappedCard = (cardId: string, colIdx: number, colLen: number, body: React.ReactNode) => {
@@ -1421,12 +1550,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       type="button"
                       onClick={() => toggleCardCollapse(cardId)}
                       className="flex items-center gap-1.5 font-bold text-amber-200/90 hover:text-white cursor-pointer truncate"
-                      title={isCollapsed ? 'Utvid seksjon' : 'Komprimer seksjon'}
+                      title={isCollapsed ? qt.expandBtn : qt.compressBtn}
                     >
                       <span>{isCollapsed ? '▸' : '▾'}</span>
                       <span className="truncate">{meta.label}</span>
                       {isCollapsed && (
-                        <span className="text-[10px] text-slate-400 font-normal">(komprimert)</span>
+                        <span className="text-[10px] text-slate-400 font-normal">{qt.collapsedTag}</span>
                       )}
                     </button>
 
@@ -1438,7 +1567,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             disabled={colIdx === 0}
                             onClick={() => moveHostCard(cardId, 'up')}
                             className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold disabled:opacity-30 cursor-pointer"
-                            title="Flytt opp"
                           >
                             ▲
                           </button>
@@ -1447,7 +1575,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             disabled={colIdx === colLen - 1}
                             onClick={() => moveHostCard(cardId, 'down')}
                             className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold disabled:opacity-30 cursor-pointer"
-                            title="Flytt ned"
                           >
                             ▼
                           </button>
@@ -1455,7 +1582,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             type="button"
                             onClick={() => moveHostCard(cardId, 'swap')}
                             className="px-1.5 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/35 text-amber-200 text-[10px] font-bold cursor-pointer"
-                            title="Flytt mellom venstre og høyre kolonne"
+                            title={qt.swapColsBtn}
                           >
                             ⇄
                           </button>
@@ -1466,7 +1593,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         onClick={() => toggleCardCollapse(cardId)}
                         className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold cursor-pointer"
                       >
-                        {isCollapsed ? 'Utvid' : 'Komprimer'}
+                        {isCollapsed ? qt.expandBtn : qt.compressBtn}
                       </button>
                     </div>
                   </div>
@@ -1480,7 +1607,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="text-xs font-bold text-slate-300">
-                        📡 Deltakerkode (åpen for alle skjermer · fasiter og privat arrangør-innlogging holdes skjult):
+                        {qt.codeHostHint}
                       </div>
                       <div className="font-mono font-black text-2xl sm:text-3xl text-amber-300 tracking-widest mt-0.5">
                         {hideSecretsOnHostDesktop ? '••••' : roomCode}
@@ -1492,22 +1619,21 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         onClick={handleCopyCode}
                         className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
                       >
-                        {copiedCode ? '✓ Kopiert!' : '📋 Kopier kode'}
+                        {copiedCode ? qt.copiedBtn : qt.copyCodeBtn}
                       </button>
                       <button
                         type="button"
                         onClick={handleCopyJoinLink}
                         className="px-3.5 py-2 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 font-bold text-xs cursor-pointer transition-colors"
                       >
-                        {copiedJoinLink ? '✓ Lenke kopiert!' : '🔗 Deltakerlenke'}
+                        {copiedJoinLink ? qt.linkCopiedBtn : qt.copyJoinLinkBtn}
                       </button>
                       <button
                         type="button"
                         onClick={handleCopyTvLink}
                         className="px-3.5 py-2 rounded-xl bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/50 text-purple-100 font-bold text-xs cursor-pointer transition-colors"
-                        title="Åpne denne lenken på TV, Smart-TV eller prosjektor for ren publikumsvisning uten fasit og kode"
                       >
-                        {copiedTvLink ? '✓ TV-lenke kopiert!' : '📺 Kopier TV / Prosjektor-lenke'}
+                        {copiedTvLink ? qt.tvLinkCopiedBtn : qt.copyTvLinkBtn}
                       </button>
                       {onOpenTvMode && roomCode && (
                         <button
@@ -1519,7 +1645,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           }}
                           className="px-3.5 py-2 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 font-bold text-xs cursor-pointer transition-colors"
                         >
-                          🖥️ Ren TV-visning her
+                          {qt.tvModeHereBtn}
                         </button>
                       )}
                       {hostActivityMode === 'quiz' && (
@@ -1528,7 +1654,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           onClick={() => setShowQuestionList(!showQuestionList)}
                           className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer transition-colors"
                         >
-                          {showQuestionList ? 'Skjul fasitliste' : `📖 Alle ${questions.length} spørsmål & fasit`}
+                          {showQuestionList ? qt.hideQuestionListBtn : `${qt.allQuestionsBtn} (${questions.length})`}
                         </button>
                       )}
                     </div>
@@ -1548,9 +1674,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           : 'bg-black/50 border-white/20 text-slate-200 hover:border-amber-400'
                       }`}
                     >
-                      {showCodeOnBigScreen
-                        ? '📡 Deltakerkode ÅPEN på alle skjermer (Klikk for å skjule)'
-                        : '🔒 Deltakerkode SKJULT på TV (Klikk for å åpne)'}
+                      {showCodeOnBigScreen ? qt.codeOpenBtn : qt.codeHiddenBtn}
                     </button>
 
                     <button
@@ -1564,11 +1688,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           ? 'bg-amber-400 text-slate-950 border-amber-300 font-black'
                           : 'bg-black/50 border-white/20 text-slate-200 hover:border-amber-400'
                       }`}
-                      title="Aktiver hvis du speiler din egen PC til projektoren og ikke vil at publikum skal se fasit og kode"
                     >
-                      {hideSecretsOnHostDesktop
-                        ? '🙈 Prosjektormaske PÅ (Fasit & kode skjult her)'
-                        : '🙈 Skjul fasit & kode på min skjerm'}
+                      {hideSecretsOnHostDesktop ? qt.maskOnBtn : qt.maskOffBtn}
                     </button>
                   </div>
                 </div>
@@ -1590,7 +1711,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           : 'bg-white/10 text-slate-200 hover:bg-white/15'
                       }`}
                     >
-                      🎙️ Spørsmålsquiz ({questions.length})
+                      {qt.modeQuestionQuiz} ({questions.length})
                     </button>
                     {activeEdition === 'christmas' && (
                       <button
@@ -1602,7 +1723,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             : 'bg-rose-500/20 border border-rose-400/50 text-rose-200 hover:bg-rose-500/30'
                         }`}
                       >
-                        🎭 Mimelek ({CHRISTMAS_MIME_CARDS.length} katolske ord · Lagrundgang)
+                        {qt.modeMimeBtn} ({CHRISTMAS_MIME_CARDS.length})
                       </button>
                     )}
                   </div>
@@ -1610,11 +1731,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   {hostActivityMode === 'quiz' && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <div className="flex items-center gap-1 bg-black/40 p-1 rounded-lg border border-white/10">
-                        <span className="text-[10px] font-bold text-slate-300 px-1">Tid:</span>
+                        <span className="text-[10px] font-bold text-slate-300 px-1">{qt.timeLabel}</span>
                         {[
                           { sec: 60, label: '60s' },
-                          { sec: 90, label: '90s (Senior)' },
-                          { sec: 120, label: '120s (Rolig)' },
+                          { sec: 90, label: '90s' },
+                          { sec: 120, label: '120s' },
                         ].map((opt) => (
                           <button
                             key={opt.sec}
@@ -1635,7 +1756,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       </div>
                       {activeEdition === 'senior' && (
                         <div className="flex items-center gap-1 bg-amber-950/50 p-1 rounded-lg border border-amber-400/30">
-                          <span className="text-[10px] font-bold text-amber-200 px-1">🎵 Klipp:</span>
+                          <span className="text-[10px] font-bold text-amber-200 px-1">{qt.clipLabel}</span>
                           {[20, 30, 60, 90].map((sec) => (
                             <button
                               key={sec}
@@ -1659,6 +1780,20 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         type="button"
                         onClick={() => {
                           sounds.playClick();
+                          setAutoReadQuiz((v) => !v);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer border transition-colors ${
+                          autoReadQuiz
+                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                            : 'bg-white/5 border-white/15 text-slate-300'
+                        }`}
+                      >
+                        {autoReadQuiz ? qt.autoReadOnBtn : qt.autoReadOffBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
                           setRandomOrderEnabled((v) => !v);
                         }}
                         className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer border transition-colors ${
@@ -1666,11 +1801,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
                             : 'bg-white/5 border-white/15 text-slate-300'
                         }`}
-                        title="Trekk spørsmål og svaralternativer i tilfeldig rekkefølge kun fra denne quizen uten gjentakelser"
                       >
                         {randomOrderEnabled
-                          ? `🔀 Tilfeldig trekk: PÅ (${Math.max(0, questions.length - drawnQuestionIds.length)}/${questions.length} igjen)`
-                          : '📋 Rekkefølge: Fast'}
+                          ? `${qt.randomOnPrefix} (${Math.max(0, questions.length - drawnQuestionIds.length)}/${questions.length})`
+                          : qt.fixedOrderBtn}
                       </button>
                       {drawnQuestionIds.length > 0 && (
                         <button
@@ -1681,9 +1815,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             saveDrawnIdsForEdition(activeEdition, []);
                           }}
                           className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold text-amber-200 cursor-pointer"
-                          title="Stokk alle spørsmålene i denne quizen på nytt"
                         >
-                          🔄 Stokk ({drawnQuestionIds.length} brukt)
+                          {qt.shuffleUsedBtn} ({drawnQuestionIds.length})
                         </button>
                       )}
                     </div>
@@ -1704,17 +1837,22 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     return c.word.toLowerCase().includes(q) || c.category.toLowerCase().includes(q);
                   });
 
+                  const displayMimeCard =
+                    selectedMimeCard && lang !== 'nb' && translatedMimeCard?.id === selectedMimeCard.id
+                      ? translatedMimeCard
+                      : selectedMimeCard;
+
                   return (
                     <div className="p-5 rounded-2xl bg-gradient-to-br from-[#2a1118] via-[#18101c] to-black/80 border-2 border-rose-400/60 space-y-4 shadow-xl">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                         <div>
                           <div className="text-xs font-black text-rose-300 uppercase tracking-wide">
-                            🎭 Katolsk Jule-Mimelek · Runde {mimeRoundNumber} ({CHRISTMAS_MIME_CARDS.length} ord)
+                            {qt.mimeRoundLabel} {mimeRoundNumber} ({CHRISTMAS_MIME_CARDS.length})
                           </div>
                           <div className="text-sm font-bold text-white mt-0.5 flex items-center gap-2">
-                            <span>Tur nå:</span>
+                            <span>{qt.turnNowLabel}</span>
                             <span className={`px-2.5 py-0.5 rounded-lg text-xs font-black ${curTeamStyle.badge}`}>
-                              {curTeamStyle.icon} {currentTurnTeam.name}
+                              {curTeamStyle.icon} {localizeQuizTeamName(currentTurnTeam, lang)}
                             </span>
                           </div>
                         </div>
@@ -1739,9 +1877,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                     ? `${st.badge} border-white shadow`
                                     : 'bg-black/40 border-white/15 text-slate-300 hover:text-white'
                                 }`}
-                                title={`Gi turen til ${t.name}`}
                               >
-                                {st.icon} {t.name}
+                                {st.icon} {localizeQuizTeamName(t, lang)}
                               </button>
                             );
                           })}
@@ -1752,7 +1889,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         <div className="space-y-4">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-bold text-amber-300">
-                              ⏱️ {currentTurnTeam.name} mimer nå! Laget har 60 sek på å gjette:
+                              ⏱️ {localizeQuizTeamName(currentTurnTeam, lang)} — {qt.mimeActingTitle} (60s)
                             </span>
                             <span
                               className={`font-mono tabular-nums font-black text-2xl ${
@@ -1775,28 +1912,28 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           <div className="p-4 rounded-xl bg-black/60 border border-amber-400/40 space-y-2">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-xs font-bold text-amber-300">
-                                🤫 Hemmelig mimeord (skjult fra Storskjerm / TV):
+                                {qt.secretMimeHeading}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => setHideMimeWordOnHost((v) => !v)}
                                 className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold text-slate-200 cursor-pointer"
                               >
-                                {hideMimeWordOnHost ? '👁️ Vis ord' : '🙈 Skjul på min skjerm'}
+                                {hideMimeWordOnHost ? qt.showWordBtn : qt.hideWordBtn}
                               </button>
                             </div>
                             {hideMimeWordOnHost ? (
                               <div className="text-sm font-bold text-slate-400 italic py-1">
-                                [Skjult for å hindre smugtitting — trykk «Vis ord» for å sjekke fasit]
+                                {qt.secretHiddenNote}
                               </div>
                             ) : (
                               <div>
                                 <div className="font-heading font-black text-lg text-white">
-                                  «{selectedMimeCard?.word || 'Katolsk juleord'}»
+                                  «{displayMimeCard?.word || '---'}»
                                 </div>
-                                {selectedMimeCard?.tip && (
+                                {displayMimeCard?.tip && (
                                   <div className="text-xs text-slate-300 mt-0.5">
-                                    💡 Mimetips: {selectedMimeCard.tip}
+                                    💡 {displayMimeCard.tip}
                                   </div>
                                 )}
                               </div>
@@ -1809,21 +1946,21 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               onClick={() => handleJudgeMime(true, 100)}
                               className="py-3 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs sm:text-sm cursor-pointer shadow-lg"
                             >
-                              ✅ Riktig gjettet! (+100 p)
+                              {qt.mimeCorrect100}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleJudgeMime(true, 50)}
                               className="py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm cursor-pointer shadow-lg"
                             >
-                              🌟 Delvis riktig (+50 p)
+                              {qt.mimePartial50}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleJudgeMime(false, 0)}
                               className="py-3 px-4 rounded-xl bg-rose-500/30 hover:bg-rose-500/40 border border-rose-400 text-rose-100 font-black text-xs sm:text-sm cursor-pointer"
                             >
-                              ⏰ Tid ute / Avslør (0 p)
+                              {qt.mimeTimeout0}
                             </button>
                           </div>
                         </div>
@@ -1838,11 +1975,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           >
                             <div className="text-xs font-bold uppercase">
                               {mimeState.guessedCorrect
-                                ? `🎉 ${currentTurnTeam.name} klarte det!`
-                                : `⏰ Tiden gikk ut for ${currentTurnTeam.name}`}
+                                ? `🎉 ${localizeQuizTeamName(currentTurnTeam, lang)} ${qt.mimeTeamSucceeded}`
+                                : `⏰ ${qt.mimeTeamTimedOut} ${localizeQuizTeamName(currentTurnTeam, lang)}`}
                             </div>
                             <div className="font-heading font-black text-xl text-white mt-1">
-                              Ordet var: «{mimeState.word || selectedMimeCard?.word}»
+                              {qt.mimeWordWas} «{displayMimeCard?.word || mimeState.word}»
                             </div>
                           </div>
 
@@ -1851,19 +1988,18 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             onClick={handleNextMimeTeamTurn}
                             className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-amber-400 to-emerald-400 hover:brightness-110 text-slate-950 font-black text-sm cursor-pointer shadow-lg"
                           >
-                            ➡️ Neste lag: {TEAM_STYLE[nextTurnTeam.color].icon} {nextTurnTeam.name} (Velg ord hos arrangøren)
+                            {qt.mimeNextTeamBtn} {TEAM_STYLE[nextTurnTeam.color].icon} {localizeQuizTeamName(nextTurnTeam, lang)}
                           </button>
                         </div>
                       ) : (
                         <div className="space-y-3.5">
                           <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-100 leading-relaxed">
-                            <strong>🤫 Slik fungerer det:</strong> Én spiller fra{' '}
-                            <strong className="text-white">{currentTurnTeam.name}</strong> kommer bort til arrangøren og velger hvilket ord han/hun vil mime for laget sitt. Storskjermen avslører ingenting!
+                            {qt.mimeHowItWorks.replace('{team}', localizeQuizTeamName(currentTurnTeam, lang))}
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-bold text-slate-300">
-                              Velg mellom 5 tilfeldige ord ({CHRISTMAS_MIME_CARDS.length - usedMimeIds.length} ubrukte igjen):
+                              {qt.mimePick5Label} ({CHRISTMAS_MIME_CARDS.length - usedMimeIds.length}):
                             </span>
                             <div className="flex items-center gap-1.5">
                               <button
@@ -1875,7 +2011,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 }}
                                 className="px-3 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs cursor-pointer"
                               >
-                                🔄 Trekk 5 nye ord
+                                {qt.mimeDraw5Btn}
                               </button>
                               <button
                                 type="button"
@@ -1885,19 +2021,20 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 }}
                                 className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
                               >
-                                {showAllMimeCards ? 'Skjul liste' : `📖 Se alle ${CHRISTMAS_MIME_CARDS.length} ord`}
+                                {showAllMimeCards ? qt.mimeHideAllBtn : `${qt.mimeSeeAllBtn} (${CHRISTMAS_MIME_CARDS.length})`}
                               </button>
                             </div>
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {mimeCandidateCards.map((card) => {
-                              const picked = selectedMimeCard?.id === card.id;
+                            {mimeCandidateCards.map((rawCard) => {
+                              const card = (lang !== 'nb' && translatedMimeCandidates[rawCard.id]) || rawCard;
+                              const picked = selectedMimeCard?.id === rawCard.id;
                               return (
                                 <button
-                                  key={card.id}
+                                  key={rawCard.id}
                                   type="button"
-                                  onClick={() => handleSelectMimeCardAndAct(card)}
+                                  onClick={() => handleSelectMimeCardAndAct(rawCard)}
                                   className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer space-y-1 ${
                                     picked
                                       ? 'bg-emerald-500/25 border-emerald-400 text-white shadow-lg'
@@ -1909,7 +2046,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                       {card.category}
                                     </span>
                                     {picked && (
-                                      <span className="text-[11px] font-black text-emerald-300">✓ VALGT</span>
+                                      <span className="text-[11px] font-black text-emerald-300">{qt.mimeSelectedTag}</span>
                                     )}
                                   </div>
                                   <div className="font-bold text-xs sm:text-sm leading-snug">{card.word}</div>
@@ -1925,7 +2062,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 type="text"
                                 value={mimeSearch}
                                 onChange={(e) => setMimeSearch(e.target.value)}
-                                placeholder={`Søk blant alle ${CHRISTMAS_MIME_CARDS.length} katolske mimeord...`}
+                                placeholder={qt.listSearchPlaceholder}
                                 className="w-full px-3 py-2 rounded-lg bg-black/60 border border-white/15 text-xs text-white outline-none focus:border-amber-400"
                               />
                               <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
@@ -1951,11 +2088,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                         <span className="text-[10px] text-slate-400">({c.category})</span>
                                       </span>
                                       {picked ? (
-                                        <span className="text-emerald-300 font-black">✓ Valgt</span>
+                                        <span className="text-emerald-300 font-black">{qt.mimeSelectedTag}</span>
                                       ) : used ? (
-                                        <span className="text-[10px] text-slate-500">Brukt</span>
+                                        <span className="text-[10px] text-slate-500">{qt.mimeUsedTag}</span>
                                       ) : (
-                                        <span className="text-amber-300 font-bold">Velg</span>
+                                        <span className="text-amber-300 font-bold">{qt.mimePickTag}</span>
                                       )}
                                     </button>
                                   );
@@ -1971,8 +2108,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 onClick={handleLaunchSelectedMime60s}
                                 className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 text-slate-950 font-black text-sm cursor-pointer shadow-xl"
                               >
-                                ▶️ Start 60 sek Mimelek for {currentTurnTeam.name}!{' '}
-                                {hideSecretsOnHostDesktop ? '(Hemmelig ord valgt)' : `(«${selectedMimeCard.word}»)`}
+                                {qt.mimeLaunchBtn} {localizeQuizTeamName(currentTurnTeam, lang)}!{' '}
+                                {hideSecretsOnHostDesktop ? '(•••)' : `(«${displayMimeCard?.word || selectedMimeCard.word}»)`}
                               </button>
                             </div>
                           )}
@@ -2012,14 +2149,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     <div className="p-4 rounded-2xl bg-black/50 border border-amber-400/30 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="text-xs font-bold text-amber-300">
-                          Arrangørens oversikt &amp; fasit ({filteredEntries.length} av {questions.length} ·{' '}
-                          {activeEdition === 'adult'
-                            ? 'QUIZ'
-                            : activeEdition === 'family'
-                              ? 'Familie & Barn'
-                              : activeEdition === 'senior'
-                                ? 'Senior Grenland Quiz'
-                                : 'JuleQuiz — Katolsk Familiequiz'})
+                          {qt.listAllPrefix} ({filteredEntries.length} / {questions.length} · {editionShortTitle})
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {activeEdition === 'senior' && (
@@ -2031,7 +2161,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               }}
                               className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
                             >
-                              🎵 Tilfeldig Musikkspørsmål
+                              {qt.randomMusicBtn}
                             </button>
                           )}
                           <button
@@ -2042,7 +2172,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             }}
                             className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
                           >
-                            ☑️ Tilfeldig A–D
+                            {qt.randomMcBtn}
                           </button>
                           <button
                             type="button"
@@ -2052,7 +2182,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             }}
                             className="px-3 py-1.5 rounded-lg bg-fuchsia-400 hover:bg-fuchsia-300 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
                           >
-                            ✍️ Tilfeldig Skriv-svar
+                            {qt.randomOpenBtn}
                           </button>
                           <button
                             type="button"
@@ -2061,24 +2191,23 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               handleRandomQuestion('all');
                             }}
                             className="px-3 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
-                            title="Trekk tilfeldig mellom musikkspørsmål, flervalg og skriv-svar i denne quizen"
                           >
-                            🎲 Tilfeldig (Blandet)
+                            {qt.drawRandomBtn.replace('{sec}', String(hostDurationSec))}
                           </button>
                         </div>
                       </div>
 
-                      {/* Format Filter: All / AhaSlides Open-Text (50) / Multiple Choice (100) */}
+                      {/* Format Filter: All / Open-Text / Multiple Choice */}
                       <div className="flex flex-wrap items-center gap-1.5">
                         {[
-                          { id: 'all' as const, label: `Alle (${questions.length})` },
+                          { id: 'all' as const, label: `${qt.listAllFilter} (${questions.length})` },
                           {
                             id: 'open_text' as const,
-                            label: `✍️ Skriv svar / AhaSlides (${questions.filter((q) => q.questionType === 'open_text').length})`,
+                            label: `${qt.listOpenFilter} (${questions.filter((q) => q.questionType === 'open_text').length})`,
                           },
                           {
                             id: 'multiple_choice' as const,
-                            label: `☑️ Flervalg A–D (${questions.filter((q) => (q.questionType || 'multiple_choice') === 'multiple_choice').length})`,
+                            label: `${qt.listMcFilter} (${questions.filter((q) => (q.questionType || 'multiple_choice') === 'multiple_choice').length})`,
                           },
                         ].map((tab) => (
                           <button
@@ -2117,14 +2246,14 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         type="text"
                         value={questionSearch}
                         onChange={(e) => setQuestionSearch(e.target.value)}
-                        placeholder={`Søk i alle ${questions.length} spørsmål eller svar...`}
+                        placeholder={qt.listSearchPlaceholder}
                         className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 focus:border-amber-400 text-xs text-white outline-none"
                       />
 
                       <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
                         {filteredEntries.length === 0 ? (
                           <div className="text-xs text-slate-400 py-4 text-center">
-                            Ingen spørsmål matchet søket. Prøv et annet ord eller velg «Alle».
+                            {qt.listNoMatch}
                           </div>
                         ) : (
                           filteredEntries.map(({ q, idx }) => {
@@ -2136,9 +2265,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               >
                                 <div className="space-y-1 text-xs">
                                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-                                    <span className="text-amber-300/90">#{idx + 1} · {q.category}</span>
+                                    <span className="text-amber-300/90">
+                                      #{idx + 1} · {localizeQuizCategory(q.category, activeEdition, lang)}
+                                    </span>
                                     <span className={isOpenType ? 'text-fuchsia-300' : 'text-cyan-300'}>
-                                      {isOpenType ? '✍️ Skriv svar (AhaSlides)' : '☑️ Flervalg'}
+                                      {isOpenType ? qt.openTextTag : qt.multipleChoiceTag}
                                     </span>
                                   </div>
                                   <div className="font-bold text-white">
@@ -2146,14 +2277,14 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   </div>
                                   {hideSecretsOnHostDesktop ? (
                                     <div className="text-slate-400 italic text-[11px]">
-                                      🙈 Fasit skjult (Prosjektormaske PÅ)
+                                      {qt.listHiddenAns}
                                     </div>
                                   ) : (
                                     <>
                                       <div className="text-emerald-300 font-bold">
                                         {isOpenType
                                           ? q.hostAnswerNote
-                                          : `Fasit: ${OPTION_LETTERS[q.correctIndex]}) ${q.options[q.correctIndex]}`}
+                                          : `${OPTION_LETTERS[q.correctIndex]}) ${q.options[q.correctIndex]}`}
                                       </div>
                                       <div className="text-slate-400 text-[11px]">{q.wordplayJoke}</div>
                                     </>
@@ -2167,7 +2298,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   }}
                                   className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
                                 >
-                                  Kjør nå
+                                  {qt.listRunNowBtn}
                                 </button>
                               </div>
                             );
@@ -2186,7 +2317,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     activePreparedQ && activePreparedQ.id === fallbackHostQ.id
                       ? activePreparedQ
                       : fallbackHostQ;
-                  const isOpenTextQ = activeHostQ.questionType === 'open_text';
+                  const displayHostQ: QuizQuestion =
+                    lang !== 'nb' && translatedHostQ && translatedHostQ.id === activeHostQ.id
+                      ? translatedHostQ
+                      : activeHostQ;
+                  const isOpenTextQ = displayHostQ.questionType === 'open_text';
                   const liveEntries = snapshot?.liveOpenAnswers || [];
                   const showLiveWall = snapshot?.showLiveAnswersOnScreen ?? true;
 
@@ -2195,10 +2330,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                           <span className="text-amber-300">
-                            Spørsmål {displayIdx + 1} av {questions.length} · {getCategoryDisplayLabel(activeHostQ.category)}
+                            {qt.questionOf.replace('{cur}', String(displayIdx + 1)).replace('{total}', String(questions.length))} · {getCategoryDisplayLabel(displayHostQ.category)}
                           </span>
                           <span className={isOpenTextQ ? 'text-fuchsia-300' : 'text-cyan-300'}>
-                            {isOpenTextQ ? '· ✍️ Skriv svar (AhaSlides)' : '· ☑️ Flervalg A–D'}
+                            {isOpenTextQ ? `· ${qt.openTextTag}` : `· ${qt.multipleChoiceTag}`}
                           </span>
                         </div>
                         <div className="font-mono tabular-nums font-black text-base text-white">
@@ -2207,11 +2342,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               ⏱️ {remainingSec}s / {effectiveDurationSec}s
                             </span>
                           ) : phase === 'reveal' ? (
-                            <span className="text-emerald-300">✓ Fasit vist</span>
+                            <span className="text-emerald-300">{qt.answerShownStatus}</span>
                           ) : phase === 'finished' ? (
-                            <span className="text-amber-300">🏆 Finale</span>
+                            <span className="text-amber-300">{qt.finaleStatus}</span>
                           ) : (
-                            <span className="text-slate-400">Klar til start ({effectiveDurationSec}s runde)</span>
+                            <span className="text-slate-400">{qt.readyStatusPrefix} ({effectiveDurationSec}s {qt.roundSuffix})</span>
                           )}
                         </div>
                       </div>
@@ -2227,8 +2362,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         </div>
                       )}
 
-                      {activeHostQ.musicSongId && (() => {
-                        const linkedSong = MUSIC_BINGO_SONGS.find((s) => s.id === activeHostQ.musicSongId);
+                      {displayHostQ.musicSongId && (() => {
+                        const linkedSong = MUSIC_BINGO_SONGS.find((s) => s.id === displayHostQ.musicSongId);
                         if (!linkedSong) return null;
                         const isThisPlaying = clipPlayer.currentSongId === linkedSong.id && clipPlayer.isPlaying;
                         const isThisLoading = clipPlayer.currentSongId === linkedSong.id && clipPlayer.isLoading;
@@ -2259,23 +2394,23 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <div>
                                 <div className="font-black text-amber-300 uppercase tracking-wider">
-                                  🎵 Musikk-gjettespørsmål · Lydklipp i appen ({quizClipDurationSec} sek)
+                                  {qt.musicQuestionHeader} ({quizClipDurationSec}s)
                                 </div>
-                                {activeHostQ.musicHint && (
+                                {displayHostQ.musicHint && (
                                   <div className="text-amber-100/80 text-[11px] mt-0.5">
-                                    Hint som vises på skjerm: {activeHostQ.musicHint}
+                                    {qt.musicHintScreenPrefix} {displayHostQ.musicHint}
                                   </div>
                                 )}
                                 {!hideSecretsOnHostDesktop && (
                                   <div className="text-emerald-300 font-bold text-[11px] mt-0.5">
-                                    Låt: «{linkedSong.title}» — {linkedSong.artist}
+                                    {qt.songLabel} «{linkedSong.title}» — {linkedSong.artist}
                                   </div>
                                 )}
                               </div>
 
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <div className="flex items-center gap-1 bg-black/45 p-1 rounded-lg border border-amber-400/30">
-                                  <span className="text-[10px] font-bold text-amber-200 px-1">Klipp:</span>
+                                  <span className="text-[10px] font-bold text-amber-200 px-1">{qt.clipLabel}</span>
                                   {[20, 30, 60, 90].map((sec) => (
                                     <button
                                       key={sec}
@@ -2311,19 +2446,18 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   }`}
                                 >
                                   {isThisLoading
-                                    ? '⏳ Laster klipp...'
+                                    ? qt.loadingClipBtn
                                     : isThisPlaying
-                                      ? '⏸️ Pause klipp'
-                                      : `▶️ Spill lydklipp (${quizClipDurationSec}s)`}
+                                      ? qt.pauseClipBtn
+                                      : `${qt.playClipBtn} (${quizClipDurationSec}s)`}
                                 </button>
                                 {(isThisPlaying || clipPlayer.currentSongId === linkedSong.id) && clipPlayer.currentTimeSec > 0 && (
                                   <button
                                     type="button"
                                     onClick={() => musicClipPlayer.stop()}
                                     className="px-2.5 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 text-rose-100 font-bold text-xs cursor-pointer"
-                                    title="Stopp lydavspilling"
                                   >
-                                    ⏹️ Stopp
+                                    {qt.stopClipBtn}
                                   </button>
                                 )}
                                 <button
@@ -2333,9 +2467,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                     quizAudioFileInputRef.current?.click();
                                   }}
                                   className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-amber-100 font-bold text-[11px] cursor-pointer"
-                                  title="Last opp din egen MP3/M4A/WAV til denne sangen"
                                 >
-                                  📁 {customClip ? 'Bytt lydfil' : 'Egen lydfil'}
+                                  📁 {customClip ? qt.replaceAudioBtn : qt.customAudioBtn}
                                 </button>
                               </div>
                             </div>
@@ -2349,10 +2482,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   value={Math.floor(clipPlayer.currentTimeSec)}
                                   onChange={(e) => musicClipPlayer.seekTo(Number(e.target.value))}
                                   className="w-full accent-emerald-400 cursor-pointer h-1.5"
-                                  aria-label="Spol i lydklipp"
+                                  aria-label={qt.clipLabel}
                                 />
                                 <div className="flex items-center justify-between text-[11px] font-mono text-emerald-200/90">
-                                  <span>{clipPlayer.sourceLabel || 'Lydklipp i appen'}</span>
+                                  <span>{clipPlayer.sourceLabel || qt.songLabel}</span>
                                   <span>
                                     {fmtSec(clipPlayer.currentTimeSec)} / {fmtSec(clipPlayer.durationSec)}
                                   </span>
@@ -2376,15 +2509,32 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         );
                       })()}
 
-                      <h3 className="font-heading font-bold text-base sm:text-lg text-white leading-snug">
-                        {activeHostQ.question}
-                      </h3>
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <h3 className="font-heading font-bold text-base sm:text-lg text-white leading-snug">
+                            {displayHostQ.question}
+                          </h3>
+                          {isTranslatingQuiz && lang !== 'nb' && (
+                            <div className="text-[11px] text-cyan-300 font-bold animate-pulse">
+                              {qt.translatingHint}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => sounds.speakText(displayHostQ.question)}
+                          className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-xs font-black cursor-pointer shrink-0 transition-colors"
+                          title={qt.readAloudBtn}
+                        >
+                          {qt.readAloudBtn}
+                        </button>
+                      </div>
 
                       {isOpenTextQ ? (
                         <div className="space-y-3">
                           <div className="p-3.5 rounded-xl bg-fuchsia-950/30 border border-fuchsia-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
                             <span className="text-fuchsia-200 font-semibold">
-                              ✍️ Deltakerne skriver inn egne svar på mobilen og de vises på storskjermen!
+                              {qt.openTextHostNote}
                             </span>
                             <button
                               type="button"
@@ -2398,7 +2548,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   : 'bg-white/10 text-slate-200 border border-white/20'
                               }`}
                             >
-                              {showLiveWall ? '👁️ Vises live på Storskjerm: PÅ' : '🙈 Skjult til fasit: AV'}
+                              {showLiveWall ? qt.showLiveOnBtn : qt.showLiveOffBtn}
                             </button>
                           </div>
 
@@ -2406,7 +2556,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           {liveEntries.length > 0 && (
                             <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                               <div className="text-xs font-bold text-slate-300">
-                                Innsendte svar ({liveEntries.length}):
+                                {qt.submittedAnswersCount} ({liveEntries.length}):
                               </div>
                               {liveEntries.map((entry) => {
                                 const tStyle = TEAM_STYLE[entry.teamColor] || TEAM_STYLE.red;
@@ -2421,7 +2571,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                       </span>{' '}
                                       <span className="text-amber-200 font-black">«{entry.text}»</span>
                                       {phase === 'reveal' && entry.isCorrect && (
-                                        <span className="ml-2 text-emerald-300 font-black">✓ RIKTIG</span>
+                                        <span className="ml-2 text-emerald-300 font-black">{qt.correctBadge}</span>
                                       )}
                                     </div>
                                     <div className="flex items-center gap-1.5 shrink-0">
@@ -2433,9 +2583,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                             quizService.awardTeamAnswer(entry.teamId);
                                           }}
                                           className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 font-black text-[11px] cursor-pointer"
-                                          title="Godkjenn svar manuelt og gi +100 poeng"
                                         >
-                                          ✓ Godkjenn (+100 p)
+                                          {qt.approvePlus100Btn}
                                         </button>
                                       )}
                                       <button
@@ -2445,7 +2594,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                           quizService.removeOpenEntry(entry.id);
                                         }}
                                         className="px-2 py-1 rounded-lg bg-black/40 text-rose-300 hover:text-rose-100 font-bold text-[11px] cursor-pointer"
-                                        title="Fjern svar fra skjermen"
                                       >
                                         ✕
                                       </button>
@@ -2459,8 +2607,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       ) : (
                         /* 4 Options with Host's Fasit Highlighted (hidden when Prosjektormaske is ON) */
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {activeHostQ.options.map((opt, oIdx) => {
-                            const isAnswer = !hideSecretsOnHostDesktop && oIdx === activeHostQ.correctIndex;
+                          {displayHostQ.options.map((opt, oIdx) => {
+                            const isAnswer = !hideSecretsOnHostDesktop && oIdx === displayHostQ.correctIndex;
                             return (
                               <div
                                 key={oIdx}
@@ -2476,7 +2624,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 </span>
                                 {isAnswer && (
                                   <span className="text-[11px] font-black text-emerald-300 shrink-0">
-                                    ✓ FASIT
+                                    {qt.fasitBadge}
                                   </span>
                                 )}
                               </div>
@@ -2489,26 +2637,43 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-400/30 space-y-1.5 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="font-bold text-amber-300">
-                            🎙️ Arrangørens Fasit & Ordlek-manus (skjult for publikum til du aktivt deler den):
+                            {qt.hostGuideHeading}
                           </div>
-                          {hideSecretsOnHostDesktop && (
-                            <button
-                              type="button"
-                              onClick={() => setHideSecretsOnHostDesktop(false)}
-                              className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-black text-[11px] cursor-pointer"
-                            >
-                              👁️ Vis fasit her
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {!hideSecretsOnHostDesktop && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  sounds.speakText(
+                                    displayHostQ.hostAnswerNote ||
+                                      displayHostQ.options[displayHostQ.correctIndex] ||
+                                      ''
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 font-bold text-[11px] cursor-pointer"
+                              >
+                                {qt.readAnswerBtn}
+                              </button>
+                            )}
+                            {hideSecretsOnHostDesktop && (
+                              <button
+                                type="button"
+                                onClick={() => setHideSecretsOnHostDesktop(false)}
+                                className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-black text-[11px] cursor-pointer"
+                              >
+                                {qt.showAnswerHereBtn}
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {hideSecretsOnHostDesktop ? (
                           <p className="text-slate-400 italic">
-                            🙈 Skjult på din skjerm (Prosjektormaske PÅ) — publikum kan ikke smuglese fasiten.
+                            {qt.hiddenMaskNote}
                           </p>
                         ) : (
                           <>
-                            <p className="text-amber-100 font-semibold">{activeHostQ.hostAnswerNote}</p>
-                            <p className="text-slate-300 italic">{activeHostQ.wordplayJoke}</p>
+                            <p className="text-amber-100 font-semibold">{displayHostQ.hostAnswerNote}</p>
+                            <p className="text-slate-300 italic">{displayHostQ.wordplayJoke}</p>
                           </>
                         )}
                       </div>
@@ -2527,9 +2692,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           >
                             {randomOrderEnabled
                               ? activeEdition === 'senior'
-                                ? `🎲 Trekk blandet (Musikk + Quiz · ${hostDurationSec} sek)`
-                                : `🎲 Trekk neste spørsmål (Tilfeldig · ${hostDurationSec} sek)`
-                              : `▶ Start Spørsmål ${selectedQuestionIdx + 1} (${hostDurationSec} sek)`}
+                                ? qt.drawMixedSeniorBtn.replace('{sec}', String(hostDurationSec))
+                                : qt.drawRandomBtn.replace('{sec}', String(hostDurationSec))
+                              : qt.startQuestionBtn
+                                  .replace('{n}', String(selectedQuestionIdx + 1))
+                                  .replace('{sec}', String(hostDurationSec))}
                           </button>
                         )}
 
@@ -2543,9 +2710,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                             }`}
                           >
-                            {remainingSec === 0
-                              ? '⏰ Tiden er ute! Vis fasit & Poeng'
-                              : '✨ Vis fasit til publikum & Poeng'}
+                            {remainingSec === 0 ? qt.timeUpRevealBtn : qt.revealAnswerBtn}
                           </button>
                         )}
 
@@ -2558,9 +2723,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 quizService.hideAnswer();
                               }}
                               className="px-4 py-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-black text-xs sm:text-sm cursor-pointer transition-colors"
-                              title="Skjul fasiten igjen for publikum og Storskjerm"
                             >
-                              🙈 Skjul fasit fra publikum
+                              {qt.hideAnswerBtn}
                             </button>
                             <button
                               type="button"
@@ -2569,11 +2733,17 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             >
                               {randomOrderEnabled
                                 ? activeEdition === 'senior'
-                                  ? `🎲 Neste tilfeldige (Musikk + Quiz · ${drawnQuestionIds.length}/${questions.length})`
-                                  : `🎲 Neste tilfeldige spørsmål (${drawnQuestionIds.length}/${questions.length} trukket)`
+                                  ? qt.nextRandomSeniorBtn
+                                      .replace('{done}', String(drawnQuestionIds.length))
+                                      .replace('{total}', String(questions.length))
+                                  : qt.nextRandomBtn
+                                      .replace('{done}', String(drawnQuestionIds.length))
+                                      .replace('{total}', String(questions.length))
                                 : (snapshot?.questionIndex ?? 0) + 1 < questions.length
-                                ? `➔ Neste spørsmål (${(snapshot?.questionIndex ?? 0) + 2} av ${questions.length})`
-                                : '🏆 Avslutt & Vis Vinnerpodium'}
+                                  ? qt.nextQuestionBtn
+                                      .replace('{next}', String((snapshot?.questionIndex ?? 0) + 2))
+                                      .replace('{total}', String(questions.length))
+                                  : qt.finishPodiumBtn}
                             </button>
                           </>
                         )}
@@ -2586,7 +2756,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 onClick={() => handleRandomQuestion('music')}
                                 className="px-3.5 py-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-xs font-bold text-amber-200 cursor-pointer transition-colors"
                               >
-                                🎵 Tilfeldig Musikk
+                                {qt.randomMusicBtn}
                               </button>
                             )}
                             <button
@@ -2594,14 +2764,14 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               onClick={() => handleRandomQuestion('multiple_choice')}
                               className="px-3.5 py-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-xs font-bold text-cyan-200 cursor-pointer transition-colors"
                             >
-                              ☑️ Tilfeldig A–D
+                              {qt.randomMcBtn}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleRandomQuestion('open_text')}
                               className="px-3.5 py-3 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/40 text-xs font-bold text-fuchsia-200 cursor-pointer transition-colors"
                             >
-                              ✍️ Tilfeldig Skriv-svar
+                              {qt.randomOpenBtn}
                             </button>
                           </>
                         )}
@@ -2617,9 +2787,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               quizService.resetGame(activeEdition);
                             }}
                             className="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer transition-colors"
-                            title="Nullstiller poeng og runde uten å gjenta allerede brukte spørsmål"
                           >
-                            ↺ Nullstill poeng & ny runde
+                            {qt.resetRoundBtn}
                           </button>
                         )}
                       </div>
@@ -2634,10 +2803,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="font-heading font-black text-sm text-amber-200 flex items-center gap-1.5">
                       <span>🏆</span>
-                      <span>Stillingsliste (Live)</span>
+                      <span>{qt.leaderboardLiveTitle}</span>
                     </h4>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-black">
-                      👥 {(snapshot?.participants || []).length} deltakere med kode
+                      👥 {(snapshot?.participants || []).length} {qt.participantsWithCodeSuffix}
                     </span>
                   </div>
                   <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
@@ -2655,13 +2824,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               {rankIdx === 0 && score > 0 ? '🥇' : rankIdx === 1 && score > 0 ? '🥈' : rankIdx === 2 && score > 0 ? '🥉' : `${rankIdx + 1}.`}
                             </span>
                             <span>{style.icon}</span>
-                            <span className="font-bold text-white truncate">{team.name}</span>
+                            <span className="font-bold text-white truncate">{localizeQuizTeamName(team, lang)}</span>
                             {memberCount > 0 && (
                               <span className="text-[10px] text-slate-400">({memberCount})</span>
                             )}
                           </div>
                           <span className="font-mono font-black text-amber-200 shrink-0 tabular-nums">
-                            {score} p
+                            {score} {qt.pointsShort}
                           </span>
                         </div>
                       );
@@ -2674,18 +2843,18 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-heading font-bold text-sm text-white">
-                      Lag &amp; Bordoppsett ({teams.length} bord/lag)
+                      {qt.teamsSetupTitle} ({teams.length})
                     </h4>
-                    <span className="text-[11px] text-slate-300">4–5 personer per bordskjerm</span>
+                    <span className="text-[11px] text-slate-300">{qt.teamsPerTableHint}</span>
                   </div>
 
-                  {/* Quick Hall Presets for 50+ hall */}
+                  {/* Quick Hall Presets */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
-                      { count: 4, label: '4 lag' },
-                      { count: 8, label: '8 bord' },
-                      { count: 12, label: '12 bord (50+ sal)' },
-                      { count: 15, label: '15 bord' },
+                      { count: 4, label: '4' },
+                      { count: 8, label: `8 ${qt.tablePrefix}` },
+                      { count: 12, label: `12 ${qt.tablePrefix}` },
+                      { count: 15, label: `15 ${qt.tablePrefix}` },
                     ].map((preset) => (
                       <button
                         key={preset.count}
@@ -2706,7 +2875,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       disabled={teams.length >= 25}
                       className="px-2.5 py-1 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 text-[11px] font-black cursor-pointer disabled:opacity-40"
                     >
-                      + Bord
+                      {qt.addTableBtn}
                     </button>
                   </div>
 
@@ -2731,29 +2900,28 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 value={team.name}
                                 onChange={(e) => handleTeamRename(team.id, e.target.value)}
                                 className="bg-black/40 border border-white/15 rounded-lg px-2.5 py-1 text-xs font-bold text-white w-full max-w-[160px] outline-none focus:border-amber-400"
-                                title="Endre lagnavn"
                               />
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               {phase === 'question' && (
                                 <span className={`text-[11px] font-bold ${hasAnswered ? 'text-emerald-300' : 'text-slate-400'}`}>
-                                  {hasAnswered ? '✓ Svart' : 'Tenker...'}
+                                  {hasAnswered ? qt.answeredTag : qt.thinkingTag}
                                 </span>
                               )}
                               {phase === 'reveal' && revealedPick && (
                                 <span className="text-[11px] font-mono font-bold text-amber-200">
-                                  Valgte {OPTION_LETTERS[revealedPick.optionIndex]}
+                                  {qt.chosePrefix} {OPTION_LETTERS[revealedPick.optionIndex]}
                                 </span>
                               )}
                               <span className="font-mono tabular-nums font-black text-sm text-white min-w-[44px] text-right">
-                                {score} p
+                                {score} {qt.pointsShort}
                               </span>
                             </div>
                           </div>
 
-                          {/* Host direct score controls (Arrangøren styrer poengstillingen) */}
+                          {/* Host direct score controls */}
                           <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-white/10">
-                            <span className="text-[10px] font-bold text-slate-300">Poengstilling:</span>
+                            <span className="text-[10px] font-bold text-slate-300">{qt.scoringLabel}</span>
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
@@ -2762,7 +2930,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   quizService.adjustTeamScore(team.id, -50);
                                 }}
                                 className="px-2 py-0.5 rounded bg-black/40 hover:bg-rose-500/30 border border-white/15 text-[11px] font-mono font-bold text-rose-200 cursor-pointer"
-                                title={`Trekk 50 poeng fra ${team.name}`}
                               >
                                 -50
                               </button>
@@ -2773,7 +2940,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   quizService.adjustTeamScore(team.id, 50);
                                 }}
                                 className="px-2 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/40 text-[11px] font-mono font-bold text-amber-200 cursor-pointer"
-                                title={`Gi +50 poeng til ${team.name}`}
                               >
                                 +50
                               </button>
@@ -2784,7 +2950,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   quizService.adjustTeamScore(team.id, 100);
                                 }}
                                 className="px-2 py-0.5 rounded bg-emerald-400/25 hover:bg-emerald-400/40 border border-emerald-400/50 text-[11px] font-mono font-bold text-emerald-200 cursor-pointer"
-                                title={`Gi +100 poeng til ${team.name}`}
                               >
                                 +100
                               </button>
@@ -2806,7 +2971,6 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                       quizService.kickParticipant(m.id, m.name);
                                     }}
                                     className="text-rose-400 hover:text-rose-200 font-bold cursor-pointer"
-                                    title={`Utesteng ${m.name} for forstyrrende adferd`}
                                   >
                                     ✕
                                   </button>
@@ -2823,13 +2987,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
             const renderTipsCard = () => (
                 <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-xs text-slate-300 space-y-1.5 leading-relaxed">
-                  <div className="font-bold text-amber-300">💡 Slik kjører dere quizen sammen:</div>
+                  <div className="font-bold text-amber-300">{qt.tipsHeading}</div>
                   <p>
-                    <strong>Fysisk sal / fest:</strong> Åpne <strong>📺 TV / Prosjektor-lenken</strong> på TV-en (fasit og kode er skjult der til du deler dem aktivt), og gi hvert bord én mobil med koden <strong className="font-mono text-amber-300">{hideSecretsOnHostDesktop ? '••••' : roomCode}</strong>.
+                    {qt.tipsPhysical} <strong className="font-mono text-amber-300">({hideSecretsOnHostDesktop ? '••••' : roomCode})</strong>
                   </p>
-                  <p>
-                    <strong>Online / Hybrid:</strong> Deltakerne logger inn gratis med koden fra mobilen sin, velger lagfarge og stemmer innen 60 sekunder!
-                  </p>
+                  <p>{qt.tipsOnline}</p>
                 </div>
             );
 
@@ -2895,7 +3057,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           : 'bg-black/40 border-white/15 text-amber-200 hover:bg-white/10'
                       }`}
                     >
-                      {showLayoutToolbar ? '✅ Ferdig med visning' : '🎛️ Tilpass & flytt paneler'}
+                      {showLayoutToolbar ? qt.doneLayoutBtn : qt.customizeLayoutBtn}
                     </button>
                     {globalLayoutFeedback && (
                       <span className="text-emerald-300 font-bold text-[11px]">
@@ -2907,11 +3069,11 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   {showLayoutToolbar && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <div className="flex items-center gap-1 bg-black/45 p-1 rounded-lg border border-white/10">
-                        <span className="text-[10px] text-slate-300 font-bold px-1">Kolonner:</span>
+                        <span className="text-[10px] text-slate-300 font-bold px-1">{qt.columnsLabel}</span>
                         {[
                           { id: '60_40' as const, label: '60/40' },
                           { id: '50_50' as const, label: '50/50' },
-                          { id: 'stacked' as const, label: '1 kolonne' },
+                          { id: 'stacked' as const, label: qt.colOneLabel },
                         ].map((sp) => (
                           <button
                             key={sp.id}
@@ -2943,7 +3105,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             : 'bg-black/40 border-white/15 text-slate-200 hover:bg-white/10'
                         }`}
                       >
-                        ⇄ Bytt side
+                        {qt.swapColsBtn}
                       </button>
 
                       <button
@@ -2951,7 +3113,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         onClick={resetQuizDashboardLayout}
                         className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-bold cursor-pointer"
                       >
-                        ↺ Tilbakestill
+                        {qt.resetLayoutBtn}
                       </button>
 
                       {isOwnerUnlocked && (
@@ -2960,9 +3122,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           disabled={isSavingGlobalLayout}
                           onClick={() => void handleSaveQuizLayoutAsGlobalDefault()}
                           className="px-3 py-1 rounded-lg bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 text-slate-950 font-black text-[11px] cursor-pointer shadow disabled:opacity-60"
-                          title="Eier: lagre denne størrelsen, plasseringen og panelrekkefølgen som standard for alle"
                         >
-                          {isSavingGlobalLayout ? '⏳ Lagrer...' : '💾 Lagre som global standard'}
+                          {isSavingGlobalLayout ? qt.savingGlobalBtn : qt.saveGlobalBtn}
                         </button>
                       )}
                     </div>
@@ -2987,18 +3148,20 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   <div>
                     <div className="text-xs font-bold text-amber-300">
                       {activeEdition === 'adult'
-                        ? '🎭 QUIZ — Kultur-, Musikk- & Fanquiz'
+                        ? qt.titleAdult
                         : activeEdition === 'family'
-                          ? '🎈 Familie- & Barnequiz — Kultur, Musikk & Ordlek'
+                          ? qt.titleFamily
                           : activeEdition === 'senior'
-                            ? '👵🎵 Senior Grenland Quiz — Musikk-gjetting, Lokalhistorie & Skriv-svar'
-                            : `🎄 JuleQuiz — Katolsk Familiequiz & ${CHRISTMAS_MIME_CARDS.length} Mimelek`}
+                            ? qt.titleSenior
+                            : qt.titleChristmas}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      Vert: {snapshot?.hostName || 'Arrangør'} ·{' '}
+                      {qt.bigScreenHostPrefix} {snapshot?.hostName || '---'} ·{' '}
                       {activeEdition === 'christmas' && snapshot?.mimeState?.active
-                        ? `🎭 Mimelek Runde ${snapshot.mimeState.roundNumber}`
-                        : `Spørsmål ${Math.min((snapshot?.questionIndex ?? 0) + 1, questions.length)} av ${questions.length}`}
+                        ? `${qt.bigScreenMimeRound} ${snapshot.mimeState.roundNumber}`
+                        : qt.questionOf
+                            .replace('{cur}', String(Math.min((snapshot?.questionIndex ?? 0) + 1, questions.length)))
+                            .replace('{total}', String(questions.length))}
                     </div>
                   </div>
 
@@ -3006,14 +3169,14 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     <div className="text-right">
                       {showCodeOnBigScreen ? (
                         <>
-                          <div className="text-[11px] text-slate-400">📡 Deltakerkode (åpen for alle):</div>
+                          <div className="text-[11px] text-slate-400">{qt.codeOpenShort}</div>
                           <div className="font-mono font-black text-2xl text-amber-300 tracking-widest">
                             {roomCode}
                           </div>
                         </>
                       ) : (
                         <div className="px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-xs font-bold text-slate-300">
-                          🔒 Deltakerkode midlertidig skjult av arrangør
+                          {qt.codeHiddenTvNotice}
                         </div>
                       )}
                     </div>
@@ -3022,7 +3185,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       onClick={toggleBigScreenFullscreen}
                       className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer"
                     >
-                      {isBigScreenFullscreen ? '⛶ Lukk Fullskjerm' : '⛶ Fullskjerm TV'}
+                      {isBigScreenFullscreen ? qt.fullscreenExit : qt.fullscreenEnter}
                     </button>
                     {(phase === 'question' || (snapshot?.mimeState?.active && snapshot.mimeState.status === 'acting')) && (
                       <div
@@ -3045,13 +3208,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       <>
                         <div className="text-5xl">🤫</div>
                         <div className="inline-block px-4 py-1.5 rounded-full bg-rose-500/25 border border-rose-400 text-rose-200 text-xs font-black uppercase tracking-wider">
-                          Katolsk Jule-Mimelek · Runde {snapshot.mimeState.roundNumber}
+                          {qt.bigScreenMimeRound} {snapshot.mimeState.roundNumber}
                         </div>
                         <h3 className="font-heading font-black text-2xl sm:text-3xl text-white">
-                          Tur: {TEAM_STYLE[snapshot.mimeState.activeTeamColor]?.icon} {snapshot.mimeState.activeTeamName}
+                          {qt.turnNowLabel} {TEAM_STYLE[snapshot.mimeState.activeTeamColor]?.icon} {snapshot.mimeState.activeTeamName}
                         </h3>
                         <p className="text-sm sm:text-base text-slate-200 max-w-xl mx-auto">
-                          Én spiller fra <strong>{snapshot.mimeState.activeTeamName}</strong> går bort til arrangøren og velger et hemmelig ord til mimeleken!
+                          {qt.mimeTurnChooseDesc}
                         </p>
                       </>
                     )}
@@ -3068,13 +3231,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         </div>
                         <div className="text-5xl">🎭</div>
                         <div className="inline-block px-4 py-1.5 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 text-xs font-black uppercase">
-                          Katolsk Jule-Mimelek · Kategori: {snapshot.mimeState.category || 'Tro & Jul'}
+                          {qt.bigScreenMimeRound} · {snapshot.mimeState.category || ''}
                         </div>
                         <h3 className="font-heading font-black text-2xl sm:text-3xl text-white">
-                          {TEAM_STYLE[snapshot.mimeState.activeTeamColor]?.icon} {snapshot.mimeState.activeTeamName} mimer nå!
+                          {TEAM_STYLE[snapshot.mimeState.activeTeamColor]?.icon} {snapshot.mimeState.activeTeamName} — {qt.mimeActingTitle}
                         </h3>
                         <p className="text-base text-emerald-300 font-bold">
-                          Laget har 60 sekunder på å rope ut riktig svar!
+                          {qt.mimeActingMineDesc}
                         </p>
                       </>
                     )}
@@ -3084,13 +3247,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         <div className="text-5xl">{snapshot.mimeState.guessedCorrect ? '🎉' : '⏰'}</div>
                         <div className="text-xs font-black uppercase text-amber-300">
                           {snapshot.mimeState.guessedCorrect
-                            ? `Riktig gjettet av ${snapshot.mimeState.activeTeamName}!`
-                            : `Tiden løp ut for ${snapshot.mimeState.activeTeamName}`}
+                            ? `${snapshot.mimeState.activeTeamName} ${qt.mimeTeamSucceeded}`
+                            : `${qt.mimeTeamTimedOut} ${snapshot.mimeState.activeTeamName}`}
                         </div>
                         <div className="p-5 rounded-2xl bg-emerald-500/20 border-2 border-emerald-400 max-w-xl mx-auto">
-                          <div className="text-xs font-bold text-emerald-300">Hemmelig mimeord var:</div>
+                          <div className="text-xs font-bold text-emerald-300">{qt.mimeWasTitle}</div>
                           <div className="font-heading font-black text-2xl sm:text-3xl text-white mt-1">
-                            «{snapshot.mimeState.word}»
+                            «{translatedMimeCard?.word || snapshot.mimeState.word}»
                           </div>
                         </div>
                       </>
@@ -3112,26 +3275,26 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     </div>
                     <h3 className="font-heading font-black text-2xl sm:text-3xl text-white">
                       {activeEdition === 'christmas'
-                        ? 'Velkommen til JuleQuiz!'
+                        ? qt.welcomeChristmas
                         : activeEdition === 'senior'
-                        ? 'Velkommen til Senior Grenland Quiz!'
-                        : 'Velkommen til lagquiz!'}
+                        ? qt.welcomeSenior
+                        : qt.welcomeQuiz}
                       {showCodeOnBigScreen && roomCode && (
                         <>
-                          {' '}Koble til med kode <span className="font-mono text-amber-300">{roomCode}</span>
+                          {' '}{qt.joinWithCodePrefix} <span className="font-mono text-amber-300">{roomCode}</span>
                         </>
                       )}
                     </h3>
                     <p className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto">
-                      Samle <strong>4–5 personer rundt én skjerm</strong> (f.eks. Bord 1, Bord 2 eller et fargelag). Dere får <strong>{effectiveDurationSec} sekunder</strong> til å snakke sammen og svare på hvert spørsmål!
+                      {qt.lobbyDesc.replace('{sec}', String(effectiveDurationSec))}
                     </p>
                     <div className="text-xs text-emerald-300 font-bold">
-                      Tilkoblede deltakere: {(snapshot?.participants || []).length}
+                      {qt.connectedParticipantsLabel} {(snapshot?.participants || []).length}
                     </div>
                   </div>
                 )}
 
-                {(phase === 'question' || phase === 'reveal') && publicQuestion && (
+                {(phase === 'question' || phase === 'reveal') && displayPublicQuestion && (
                   <div className="space-y-5">
                     {phase === 'question' && (
                       <div className="w-full h-3 rounded-full bg-white/10 overflow-hidden">
@@ -3145,18 +3308,27 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                      <span className="text-amber-300">{getCategoryDisplayLabel(publicQuestion.category as QuizCategory)}</span>
-                      {publicQuestion.questionType === 'open_text' && (
-                        <span className="text-fuchsia-300">
-                          ✍️ Skriv-svar (AhaSlides Live på Storskjerm)
-                        </span>
-                      )}
+                      <span className="text-amber-300">{getCategoryDisplayLabel(displayPublicQuestion.category as QuizCategory)}</span>
+                      <div className="flex items-center gap-2">
+                        {displayPublicQuestion.questionType === 'open_text' && (
+                          <span className="text-fuchsia-300">
+                            {qt.bigScreenWriteTag}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => sounds.speakText(displayPublicQuestion.question)}
+                          className="px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-xs font-black cursor-pointer"
+                        >
+                          {qt.readAloudBtn}
+                        </button>
+                      </div>
                     </div>
 
-                    {publicQuestion.musicSongId && (() => {
+                    {displayPublicQuestion.musicSongId && (() => {
                       const revealedSong =
                         phase === 'reveal'
-                          ? MUSIC_BINGO_SONGS.find((s) => s.id === publicQuestion.musicSongId)
+                          ? MUSIC_BINGO_SONGS.find((s) => s.id === displayPublicQuestion.musicSongId)
                           : null;
                       return (
                         <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/20 via-emerald-500/15 to-amber-500/20 border-2 border-amber-400/60 flex flex-wrap items-center justify-between gap-2">
@@ -3165,12 +3337,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             <div>
                               <div className="text-xs sm:text-sm font-black text-amber-200 uppercase tracking-wider">
                                 {phase === 'reveal' && revealedSong
-                                  ? `🎶 Låten var: «${revealedSong.title}» — ${revealedSong.artist} (${revealedSong.decade})`
-                                  : '🎵 LYDSPØRSMÅL · Lytt til melodien & les spørsmålet under!'}
+                                  ? `${qt.songWasPrefix} «${revealedSong.title}» — ${revealedSong.artist} (${revealedSong.decade})`
+                                  : qt.audioQuestionBanner}
                               </div>
-                              {publicQuestion.musicHint && (
+                              {displayPublicQuestion.musicHint && (
                                 <div className="text-xs sm:text-sm text-amber-100/90 font-semibold">
-                                  💡 Hint: {publicQuestion.musicHint}
+                                  {qt.hintPrefix} {displayPublicQuestion.musicHint}
                                 </div>
                               )}
                             </div>
@@ -3180,17 +3352,17 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     })()}
 
                     <h3 className="font-heading font-black text-xl sm:text-3xl text-white leading-snug">
-                      {publicQuestion.question}
+                      {displayPublicQuestion.question}
                     </h3>
 
-                    {publicQuestion.questionType === 'open_text' ? (
+                    {displayPublicQuestion.questionType === 'open_text' ? (
                       <div className="space-y-4">
                         {(snapshot?.showLiveAnswersOnScreen || phase === 'reveal') ? (
                           <div className="space-y-3">
                             <div className="text-xs font-bold text-slate-300">
                               {(snapshot?.liveOpenAnswers || []).length > 0
-                                ? `Innsendte svar fra lagene (${(snapshot?.liveOpenAnswers || []).length}):`
-                                : 'Venter på at lagene skriver inn sine svar på mobilen...'}
+                                ? `${qt.submittedFromTeams} (${(snapshot?.liveOpenAnswers || []).length}):`
+                                : qt.waitingTeamWrite}
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                               {(snapshot?.liveOpenAnswers || []).map((entry) => {
@@ -3210,7 +3382,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                         {style.icon} {entry.teamName} · {entry.submittedBy}
                                       </span>
                                       {isRevealed && entry.isCorrect && (
-                                        <span className="text-emerald-300 font-black shrink-0">✓ RIKTIG!</span>
+                                        <span className="text-emerald-300 font-black shrink-0">{qt.correctBadge}</span>
                                       )}
                                     </div>
                                     <div className="font-heading font-black text-lg sm:text-xl text-white break-words">
@@ -3225,28 +3397,28 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           <div className="p-6 rounded-2xl bg-black/50 border border-fuchsia-400/30 text-center space-y-2">
                             <div className="text-3xl">🔒</div>
                             <div className="font-bold text-base text-white">
-                              Hemmelig runde — svarene vises når fasiten åpnes!
+                              {qt.secretRoundLocked}
                             </div>
                             <div className="text-xs text-amber-300 font-mono font-bold">
-                              {snapshot?.liveOpenAnswerCount || 0} svar mottatt så langt
+                              {snapshot?.liveOpenAnswerCount || 0} {qt.answersReceivedSuffix}
                             </div>
                           </div>
                         )}
 
                         {phase === 'reveal' && (
                           <div className="p-4 sm:p-5 rounded-2xl bg-emerald-500/20 border-2 border-emerald-400 text-white">
-                            <div className="text-xs font-bold text-emerald-300">✓ RIKTIG SVAR (FASIT):</div>
+                            <div className="text-xs font-bold text-emerald-300">{qt.rightAnswerHeader}</div>
                             <div className="font-heading font-black text-xl sm:text-2xl mt-0.5">
-                              {publicQuestion.options[0] || publicQuestion.acceptedAnswers?.[0]}
+                              {displayPublicQuestion.options[0] || displayPublicQuestion.acceptedAnswers?.[0]}
                             </div>
                           </div>
                         )}
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        {publicQuestion.options.map((opt, idx) => {
+                        {displayPublicQuestion.options.map((opt, idx) => {
                           const isRevealed = phase === 'reveal';
-                          const isCorrect = isRevealed && publicQuestion.correctIndex === idx;
+                          const isCorrect = isRevealed && displayPublicQuestion.correctIndex === idx;
                           return (
                             <div
                               key={idx}
@@ -3262,16 +3434,25 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 <span className="font-mono text-amber-300 mr-2.5">{OPTION_LETTERS[idx]}.</span>
                                 {opt}
                               </span>
-                              {isCorrect && <span className="text-emerald-300 font-black">✓ RIKTIG!</span>}
+                              {isCorrect && <span className="text-emerald-300 font-black">{qt.correctBadge}</span>}
                             </div>
                           );
                         })}
                       </div>
                     )}
 
-                    {phase === 'reveal' && publicQuestion.wordplayJoke && (
-                      <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-sm sm:text-base font-medium leading-relaxed">
-                        😄 <strong>Kveldens ordlek:</strong> {publicQuestion.wordplayJoke}
+                    {phase === 'reveal' && displayPublicQuestion.wordplayJoke && (
+                      <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-sm sm:text-base font-medium leading-relaxed flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          <strong>{qt.eveningWordplayPrefix}</strong> {displayPublicQuestion.wordplayJoke}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => sounds.speakText(displayPublicQuestion.wordplayJoke || '')}
+                          className="px-3 py-1 rounded-lg bg-amber-400/25 hover:bg-amber-400/40 text-amber-100 text-xs font-bold cursor-pointer shrink-0"
+                        >
+                          {qt.readAnswerBtn}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -3281,7 +3462,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   <div className="py-8 text-center space-y-5">
                     <div className="text-5xl">🏆</div>
                     <h3 className="font-heading font-black text-2xl sm:text-3xl text-amber-300">
-                      Quizkvelden er ferdig — Her er Vinnerlaget!
+                      {qt.finishedHeadline}
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl mx-auto">
                       {sortedLeaderboard.map((team, rank) => {
@@ -3294,10 +3475,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             <div className="flex items-center gap-2.5">
                               <span className="font-mono font-black text-lg text-amber-300">#{rank + 1}</span>
                               <span>{style.icon}</span>
-                              <span className="font-bold text-white">{team.name}</span>
+                              <span className="font-bold text-white">{localizeQuizTeamName(team, lang)}</span>
                             </div>
                             <span className="font-mono tabular-nums font-black text-xl text-white">
-                              {snapshot?.teamScores?.[team.id] || 0} p
+                              {snapshot?.teamScores?.[team.id] || 0} {qt.pointsShort}
                             </span>
                           </div>
                         );
@@ -3326,7 +3507,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         className={`p-3 rounded-xl border ${style.bg} ${style.border} flex flex-col justify-between gap-1`}
                       >
                         <div className="flex items-center justify-between text-xs font-bold">
-                          <span className="truncate">{style.icon} {team.name}</span>
+                          <span className="truncate">{style.icon} {localizeQuizTeamName(team, lang)}</span>
                           {phase === 'question' && (
                             <span className={answered ? 'text-emerald-300' : 'text-slate-400'}>
                               {answered ? '✓' : '…'}
@@ -3334,7 +3515,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           )}
                         </div>
                         <div className="font-mono tabular-nums font-black text-lg text-white">
-                          {score} poeng
+                          {score} {qt.pointsFull}
                         </div>
                       </div>
                     );
@@ -3354,10 +3535,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300 font-bold">
                     {isRemoteParticipant
-                      ? `Pålogget som ${quizService.getMyPlayerName()}`
-                      : 'Velg hvilket lag denne skjermen styrer:'}
+                      ? `${qt.loggedInAsPrefix} ${quizService.getMyPlayerName()}`
+                      : qt.chooseWhichTeamHint}
                   </span>
-                  <span className="font-mono font-bold text-amber-300">Kode: {roomCode}</span>
+                  <span className="font-mono font-bold text-amber-300">{qt.codeLabel} {roomCode}</span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -3374,7 +3555,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           if (isRemoteParticipant) {
                             quizService.joinQuizWithCode(
                               roomCode,
-                              quizService.getMyPlayerName() || 'Spiller',
+                              quizService.getMyPlayerName() || 'Player',
                               t.id,
                               t.name,
                               t.color
@@ -3388,7 +3569,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         }`}
                       >
                         <span>{style.icon}</span>
-                        <span className="truncate">{t.name}</span>
+                        <span className="truncate">{localizeQuizTeamName(t, lang)}</span>
                       </button>
                     );
                   })}
@@ -3406,9 +3587,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 <div className="flex items-center justify-between">
                   <div className="font-bold text-sm text-white flex items-center gap-2">
                     <span>{TEAM_STYLE[myTeam.color].icon}</span>
-                    <span>{myTeam.name}</span>
+                    <span>{localizeQuizTeamName(myTeam, lang)}</span>
                     <span className="text-slate-300 font-mono tabular-nums">
-                      · {snapshot?.teamScores?.[myTeam.id] || 0} p
+                      · {snapshot?.teamScores?.[myTeam.id] || 0} {qt.pointsShort}
                     </span>
                   </div>
                   {(phase === 'question' || (snapshot?.mimeState?.active && snapshot.mimeState.status === 'acting')) && (
@@ -3435,19 +3616,19 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     </div>
                     <h4 className="font-heading font-black text-lg text-white">
                       {snapshot.mimeState.status === 'choosing'
-                        ? `Mimelek · ${snapshot.mimeState.activeTeamName} velger ord hos arrangøren`
+                        ? `${snapshot.mimeState.activeTeamName} ${qt.mimeChoosingTitle}`
                         : snapshot.mimeState.status === 'acting'
-                          ? `${snapshot.mimeState.activeTeamName} mimer nå! (${remainingSec}s)`
-                          : `Mimeordet var: «${snapshot.mimeState.word}»`}
+                          ? `${snapshot.mimeState.activeTeamName} ${qt.mimeActingTitle} (${remainingSec}s)`
+                          : `${qt.mimeWasTitle} «${translatedMimeCard?.word || snapshot.mimeState.word}»`}
                     </h4>
                     <p className="text-xs text-slate-300">
                       {snapshot.mimeState.status === 'acting'
                         ? snapshot.mimeState.activeTeamId === myTeam.id
-                          ? 'Gjett ordet høyt sammen med laget ditt før klokka når 0!'
-                          : `Følg med når ${snapshot.mimeState.activeTeamName} mimer! Neste runde er snart deres tur.`
+                          ? qt.mimeActingMineDesc
+                          : qt.mimeActingOtherDesc
                         : snapshot.mimeState.status === 'choosing'
-                          ? 'Én fra laget går bort til arrangøren og velger sitt katolske jule-mimeord.'
-                          : 'Arrangøren oppdaterer poengstillingen og sender turen videre.'}
+                          ? qt.mimeTurnChooseDesc
+                          : qt.mimeAfterRevealDesc}
                     </p>
                   </div>
                 ) : (
@@ -3456,15 +3637,15 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   <div className="py-8 text-center space-y-2">
                     <div className="text-4xl">⏳</div>
                     <h4 className="font-heading font-bold text-lg text-white">
-                      Gjør laget klart!
+                      {qt.teamLobbyTitle}
                     </h4>
                     <p className="text-xs text-slate-300">
-                      Arrangøren starter første spørsmål snart. Diskuter svaret sammen på laget — dere har 60 sekunder per spørsmål.
+                      {qt.teamLobbyDesc}
                     </p>
                   </div>
                 )}
 
-                {(phase === 'question' || phase === 'reveal') && publicQuestion && (
+                {(phase === 'question' || phase === 'reveal') && displayPublicQuestion && (
                   <div className="space-y-4">
                     {phase === 'question' && (
                       <div className="w-full h-2.5 rounded-full bg-black/40 overflow-hidden">
@@ -3479,17 +3660,28 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                     <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-bold">
                       <span className="text-amber-300">
-                        Spørsmål {(snapshot?.questionIndex ?? 0) + 1} av {questions.length} · {getCategoryDisplayLabel(publicQuestion.category as QuizCategory)}
+                        {qt.questionOf
+                          .replace('{cur}', String((snapshot?.questionIndex ?? 0) + 1))
+                          .replace('{total}', String(questions.length))} · {getCategoryDisplayLabel(displayPublicQuestion.category as QuizCategory)}
                       </span>
-                      {publicQuestion.questionType === 'open_text' && (
-                        <span className="text-fuchsia-300">✍️ Skriv svar (AhaSlides)</span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {displayPublicQuestion.questionType === 'open_text' && (
+                          <span className="text-fuchsia-300">{qt.openTextTag}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => sounds.speakText(displayPublicQuestion.question)}
+                          className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-[11px] font-black cursor-pointer"
+                        >
+                          {qt.readAloudBtn}
+                        </button>
+                      </div>
                     </div>
 
-                    {publicQuestion.musicSongId && (() => {
+                    {displayPublicQuestion.musicSongId && (() => {
                       const revealedSong =
                         phase === 'reveal'
-                          ? MUSIC_BINGO_SONGS.find((s) => s.id === publicQuestion.musicSongId)
+                          ? MUSIC_BINGO_SONGS.find((s) => s.id === displayPublicQuestion.musicSongId)
                           : null;
                       return (
                         <div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-400/60 flex items-start gap-2.5">
@@ -3497,12 +3689,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           <div className="text-xs">
                             <div className="font-black text-amber-200 uppercase tracking-wide">
                               {phase === 'reveal' && revealedSong
-                                ? `🎶 Låten var: «${revealedSong.title}» — ${revealedSong.artist}`
-                                : '🎵 Musikk-gjetting · Lytt & svar på spørsmålet under!'}
+                                ? `${qt.songWasPrefix} «${revealedSong.title}» — ${revealedSong.artist}`
+                                : qt.audioQuestionBanner}
                             </div>
-                            {publicQuestion.musicHint && (
+                            {displayPublicQuestion.musicHint && (
                               <div className="text-amber-100/90 mt-0.5 font-medium">
-                                💡 {publicQuestion.musicHint}
+                                💡 {displayPublicQuestion.musicHint}
                               </div>
                             )}
                           </div>
@@ -3511,10 +3703,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     })()}
 
                     <h4 className="font-heading font-bold text-lg sm:text-xl text-white leading-snug">
-                      {publicQuestion.question}
+                      {displayPublicQuestion.question}
                     </h4>
 
-                    {publicQuestion.questionType === 'open_text' ? (
+                    {displayPublicQuestion.questionType === 'open_text' ? (
                       <div className="space-y-3">
                         {phase === 'question' ? (
                           <form onSubmit={handleTeamOpenTextSubmit} className="space-y-2.5">
@@ -3527,7 +3719,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               }}
                               disabled={remainingSec <= 0}
                               maxLength={120}
-                              placeholder={publicQuestion.samplePlaceholder || 'Skriv lagets svar her...'}
+                              placeholder={displayPublicQuestion.samplePlaceholder || qt.writePlaceholderFallback}
                               className="w-full px-4 py-3.5 rounded-xl bg-black/60 border-2 border-white/25 focus:border-amber-400 text-sm sm:text-base font-bold text-white outline-none disabled:opacity-60"
                             />
                             {openTextError && (
@@ -3538,7 +3730,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               disabled={remainingSec <= 0 || !openTextInput.trim()}
                               className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm cursor-pointer transition-colors disabled:opacity-50"
                             >
-                              {submittedOpenText ? '✏️ Oppdater svar på Storskjerm' : '📤 Send svar til Storskjerm ➔'}
+                              {submittedOpenText ? qt.updateAnswerBtn : qt.sendAnswerBtn}
                             </button>
                           </form>
                         ) : (
@@ -3550,22 +3742,22 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   : 'bg-black/45 border-white/20 text-slate-200'
                               }`}
                             >
-                              <div className="text-xs text-slate-300">Deres innsendte svar:</div>
+                              <div className="text-xs text-slate-300">{qt.yourSubmittedAnswer}</div>
                               <div className="font-heading font-black text-base mt-0.5">
                                 {snapshot?.revealedAnswers?.[myTeam.id]?.textAnswer ||
                                   submittedOpenText ||
-                                  '(Ingen innsendt)'}
+                                  qt.noneSubmitted}
                               </div>
                               {snapshot?.revealedAnswers?.[myTeam.id]?.isCorrect && (
                                 <div className="text-xs font-black text-emerald-300 mt-1">
-                                  ✓ RIKTIG SVAR!
+                                  {qt.correctBadge}
                                 </div>
                               )}
                             </div>
                             <div className="p-3.5 rounded-xl bg-emerald-500/20 border border-emerald-400 text-white">
-                              <div className="text-[11px] font-bold text-emerald-300">✓ FASIT:</div>
+                              <div className="text-[11px] font-bold text-emerald-300">{qt.fasitBadge}:</div>
                               <div className="font-bold text-sm mt-0.5">
-                                {publicQuestion.options[0] || publicQuestion.acceptedAnswers?.[0]}
+                                {displayPublicQuestion.options[0] || displayPublicQuestion.acceptedAnswers?.[0]}
                               </div>
                             </div>
                           </div>
@@ -3573,20 +3765,22 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                         {phase === 'question' && remainingSec > 0 && submittedOpenText && (
                           <div className="text-xs text-emerald-300 font-bold text-center">
-                            ✓ Sendt inn for {myTeam.name}: «{submittedOpenText}» (kan endres før klokka når 0).
+                            {qt.sentForTeamNotice
+                              .replace('{team}', localizeQuizTeamName(myTeam, lang))
+                              .replace('{text}', submittedOpenText)}
                           </div>
                         )}
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        {publicQuestion.options.map((opt, idx) => {
+                        {displayPublicQuestion.options.map((opt, idx) => {
                           const chosenIdx =
                             phase === 'reveal'
                               ? snapshot?.revealedAnswers?.[myTeam.id]?.optionIndex ?? localPickedOption
                               : localPickedOption ?? hostLocalChoice;
                           const isPicked = chosenIdx === idx;
                           const isRevealed = phase === 'reveal';
-                          const isCorrect = isRevealed && publicQuestion.correctIndex === idx;
+                          const isCorrect = isRevealed && displayPublicQuestion.correctIndex === idx;
                           const isWrongPick = isRevealed && isPicked && !isCorrect;
 
                           return (
@@ -3609,10 +3803,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                 <strong className="font-mono mr-2">{OPTION_LETTERS[idx]}.</strong>
                                 {opt}
                               </span>
-                              {isCorrect && <span className="text-xs font-black text-emerald-300">✓ RIKTIG</span>}
-                              {isWrongPick && <span className="text-xs font-black text-rose-300">✕ FEIL</span>}
+                              {isCorrect && <span className="text-xs font-black text-emerald-300">{qt.correctBadge}</span>}
+                              {isWrongPick && <span className="text-xs font-black text-rose-300">{qt.wrongBadge}</span>}
                               {!isRevealed && isPicked && (
-                                <span className="text-xs font-black">✓ VALGT</span>
+                                <span className="text-xs font-black">{qt.pickedBadge}</span>
                               )}
                             </button>
                           );
@@ -3622,19 +3816,19 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                     {phase === 'question' && remainingSec <= 0 && (
                       <div className="p-3 rounded-xl bg-black/50 text-xs text-amber-200 font-bold text-center">
-                        ⏰ Tiden ({effectiveDurationSec} sekunder) er ute! Venter på at arrangøren viser fasit.
+                        {qt.timeExpiredWaitNotice.replace('{sec}', String(effectiveDurationSec))}
                       </div>
                     )}
 
-                    {publicQuestion.questionType !== 'open_text' && phase === 'question' && remainingSec > 0 && localPickedOption !== null && (
+                    {displayPublicQuestion.questionType !== 'open_text' && phase === 'question' && remainingSec > 0 && localPickedOption !== null && (
                       <div className="text-xs text-emerald-300 font-bold text-center">
-                        ✓ Svar registrert for {myTeam.name}! Dere kan fortsatt ombestemme dere før klokka når 0.
+                        {qt.answerRegisteredNotice.replace('{team}', localizeQuizTeamName(myTeam, lang))}
                       </div>
                     )}
 
-                    {phase === 'reveal' && publicQuestion.wordplayJoke && (
+                    {phase === 'reveal' && displayPublicQuestion.wordplayJoke && (
                       <div className="p-3.5 rounded-xl bg-black/50 border border-amber-400/40 text-xs text-amber-100 leading-relaxed">
-                        😄 <strong>Ordlek & fasit:</strong> {publicQuestion.wordplayJoke}
+                        <strong>{qt.wordplayFasitPrefix}</strong> {displayPublicQuestion.wordplayJoke}
                       </div>
                     )}
                   </div>
@@ -3644,7 +3838,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   <div className="py-6 text-center space-y-3">
                     <div className="text-4xl">🏆</div>
                     <h4 className="font-heading font-black text-xl text-amber-300">
-                      Takk for kampen, {myTeam.name}!
+                      {qt.thanksTeamTitle} {localizeQuizTeamName(myTeam, lang)}!
                     </h4>
                     <div className="space-y-2 text-left">
                       {sortedLeaderboard.map((t, r) => (
@@ -3652,9 +3846,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           key={t.id}
                           className="p-2.5 rounded-xl bg-black/40 flex items-center justify-between text-xs font-bold"
                         >
-                          <span>#{r + 1} {TEAM_STYLE[t.color].icon} {t.name}</span>
+                          <span>#{r + 1} {TEAM_STYLE[t.color].icon} {localizeQuizTeamName(t, lang)}</span>
                           <span className="font-mono tabular-nums text-amber-300">
-                            {snapshot?.teamScores?.[t.id] || 0} p
+                            {snapshot?.teamScores?.[t.id] || 0} {qt.pointsShort}
                           </span>
                         </div>
                       ))}
@@ -3678,16 +3872,16 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               >
                 <div>
                   <h3 className="font-heading font-black text-base text-white">
-                    Bli med i Quiz med kode eller lenke (Gratis · Kahoot-modus)
+                    {qt.joinTitle}
                   </h3>
                   <p className="text-xs text-slate-300 mt-1">
-                    Åpen for barn, familie og alle aldre — ingen innlogging, e-post eller betaling kreves!
+                    {qt.joinSubtitle}
                   </p>
                 </div>
 
                 <div>
                   <label className="text-xs font-bold text-amber-300 block mb-1">
-                    Koblingskode fra arrangør:
+                    {qt.joinCodeLabel}
                   </label>
                   <input
                     type="text"
@@ -3696,7 +3890,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       setJoinCode(e.target.value.toUpperCase());
                       if (joinError) setJoinError(null);
                     }}
-                    placeholder="f.eks. 4821"
+                    placeholder="4821"
                     maxLength={8}
                     required
                     className="w-full px-4 py-3 rounded-xl bg-black/60 border border-white/20 focus:border-amber-400 font-mono font-black text-lg text-center tracking-widest text-amber-200 outline-none"
@@ -3705,7 +3899,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                 <div>
                   <label className="text-xs font-bold text-amber-300 block mb-1">
-                    Kallenavn (bruk ikke e-post eller fullt navn):
+                    {qt.joinNickLabel}
                   </label>
                   <input
                     type="text"
@@ -3714,7 +3908,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       setJoinName(e.target.value);
                       if (joinError) setJoinError(null);
                     }}
-                    placeholder="f.eks. Løve, Stjerne eller Kari"
+                    placeholder={qt.joinNickPlaceholder}
                     maxLength={24}
                     required
                     className="w-full px-4 py-2.5 rounded-xl bg-black/60 border border-white/20 focus:border-amber-400 text-sm text-white outline-none"
@@ -3723,7 +3917,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                 <div>
                   <label className="text-xs font-bold text-amber-300 block mb-1.5">
-                    Velg Bord (4–5 personer per skjerm) eller Fargelag:
+                    {qt.joinTableLabel}
                   </label>
                   <div className="grid grid-cols-4 gap-1.5 mb-2.5">
                     {Array.from({ length: 16 }, (_, idx) => idx + 1).map((num) => {
@@ -3742,7 +3936,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               : 'bg-black/45 text-amber-100 border-white/15 hover:border-amber-400/60'
                           }`}
                         >
-                          Bord {num}
+                          {qt.tablePrefix} {num}
                         </button>
                       );
                     })}
@@ -3768,7 +3962,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           }`}
                         >
                           <span>{style.icon}</span>
-                          <span>{t.name}</span>
+                          <span>{localizeQuizTeamName(t, lang)}</span>
                         </button>
                       );
                     })}
@@ -3777,13 +3971,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                 <div>
                   <label className="text-xs font-bold text-slate-300 block mb-1">
-                    Valgfritt eget bord-/lagnavn (4–5 stk sammen):
+                    {qt.joinCustomTeamLabel}
                   </label>
                   <input
                     type="text"
                     value={customTeamName}
                     onChange={(e) => setCustomTeamName(e.target.value)}
-                    placeholder={selectedTableNumber ? `Bord ${selectedTableNumber} (eller skriv eget navn)` : 'f.eks. Bord 7 Skien eller Rødt lag'}
+                    placeholder={selectedTableNumber ? `${qt.tablePrefix} ${selectedTableNumber}` : qt.joinCustomPlaceholder}
                     maxLength={28}
                     className="w-full px-4 py-2 rounded-xl bg-black/60 border border-white/15 focus:border-amber-400 text-xs text-white outline-none"
                   />
@@ -3800,19 +3994,19 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   disabled={isJoining}
                   className="w-full min-h-[46px] py-3 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-sm cursor-pointer transition-colors disabled:opacity-60"
                 >
-                  {isJoining ? '⏳ Kobler til aktiv quiz...' : '🚀 Koble til Quiz nå ➔'}
+                  {isJoining ? qt.joiningBtn : qt.joinBtn}
                 </button>
               </form>
 
               {!hasFullPaid && (
                 <div className="p-4 rounded-2xl bg-amber-950/30 border border-amber-500/30 text-xs text-amber-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                  <span>Er du <strong>arrangør</strong> som vil styre quiz, få koblingskode & se fasit?</span>
+                  <span>{qt.hostPayPrompt}</span>
                   <button
                     type="button"
                     onClick={handleHostRequirePaid}
                     className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs cursor-pointer shrink-0"
                   >
-                    Betal & Aktiver spilletid
+                    {qt.hostPayBtn}
                   </button>
                 </div>
               )}

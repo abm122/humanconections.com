@@ -13,6 +13,8 @@ export interface SessionInfo {
   extendedByMinutes: number;
   hasPaidAccess: boolean; // Krever betaling for at spillere/vert kan starte
   isTrial?: boolean; // 10 minutters gratis prøvespill på alle spill for nye brukere
+  invitedPassCode?: string; // Invitert arrangør-prøvepass fra eier (1t, 2t, en kveld)
+  invitedPassEventTitle?: string;
   packageLabel?: string; // F.eks. "10 min prøvespill", "20 min prøvetid", "1 time", "2 timer"
   lastRenewalTime?: number;
   isPaused?: boolean;
@@ -25,6 +27,7 @@ const CURRENT_VERSION = '2026.3.3_DYNAMIC_EXACT_DURATION';
 const VERSION_LOCK_KEY = 'joypulse_version_lock';
 const SESSION_STORAGE_KEY = 'joypulse_event_session';
 const TRIAL_USED_KEY = 'joypulse_trial_used';
+const FEEDBACK_SUBMITTED_PASSES_KEY = 'joypulse_feedback_submitted_passes';
 const DEFAULT_MAX_MINUTES = 60; // Standard 1 time hvis uspesifisert
 
 class SessionTimerService {
@@ -33,6 +36,7 @@ class SessionTimerService {
   private listeners: Set<() => void> = new Set();
   private remoteAccessGranted: boolean = false;
   private lastExpiredWasTrial: boolean = false;
+  private lastExpiredInvitedPassCode: string | null = null;
 
   constructor() {
     this.session = this.loadSession();
@@ -92,6 +96,7 @@ class SessionTimerService {
             (parsed.isExpired === true || (parsed.hasPaidAccess && elapsed >= totalAllowedMs))
           ) {
             this.lastExpiredWasTrial = Boolean(parsed.isTrial);
+            this.lastExpiredInvitedPassCode = parsed.invitedPassCode || null;
             const expiredSession: SessionInfo = {
               ...parsed,
               version: CURRENT_VERSION,
@@ -100,6 +105,8 @@ class SessionTimerService {
               hasPaidAccess: false,
               isExpired: true,
               isTrial: Boolean(parsed.isTrial),
+              invitedPassCode: parsed.invitedPassCode,
+              invitedPassEventTitle: parsed.invitedPassEventTitle,
               isPaused: false,
               pausedAt: undefined,
             };
@@ -155,6 +162,7 @@ class SessionTimerService {
       const remaining = this.getRemainingMs();
       if (this.session.hasPaidAccess && remaining <= 0) {
         this.lastExpiredWasTrial = Boolean(this.session.isTrial);
+        this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
         this.session.isExpired = true;
         this.session.hasPaidAccess = false;
         this.saveSession(this.session);
@@ -198,6 +206,7 @@ class SessionTimerService {
       return;
     }
     this.lastExpiredWasTrial = Boolean(this.session.isTrial);
+    this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
     this.session.isExpired = true;
     this.session.hasPaidAccess = false;
     this.saveSession(this.session);
@@ -437,6 +446,7 @@ class SessionTimerService {
       localStorage.setItem(TRIAL_USED_KEY, 'true');
     }
     this.lastExpiredWasTrial = false;
+    this.lastExpiredInvitedPassCode = null;
     this.session = {
       startTime: Date.now(),
       maxDurationMinutes: minutes,
@@ -454,6 +464,80 @@ class SessionTimerService {
     this.saveSession(this.session);
     this.notify();
     return true;
+  }
+
+  /**
+   * Aktiver et invitert arrangør-prøvepass utstedt av eier (full tilgang i 1t, 2t eller en kveld mot tilbakemelding)
+   */
+  public activateInvitedPassSession(
+    minutes: number,
+    passCode: string,
+    packageLabel?: string,
+    eventTitle?: string
+  ) {
+    const cleanCode = passCode.trim().toUpperCase();
+    const label = packageLabel || (minutes >= 240 ? `En kveld (${Math.round(minutes / 60)}t gratis)` : `${Math.round(minutes / 60)}t gratis prøvepass`);
+    this.lastExpiredWasTrial = false;
+    this.lastExpiredInvitedPassCode = null;
+    this.session = {
+      startTime: Date.now(),
+      maxDurationMinutes: minutes,
+      isExpired: false,
+      isExtended: false,
+      extendedByMinutes: 0,
+      hasPaidAccess: true,
+      isTrial: false,
+      invitedPassCode: cleanCode,
+      invitedPassEventTitle: eventTitle || undefined,
+      packageLabel: label,
+      lastRenewalTime: Date.now(),
+      isPaused: false,
+      totalPausedMs: 0,
+      version: CURRENT_VERSION,
+    };
+    this.saveSession(this.session);
+    this.notify();
+  }
+
+  public getInvitedPassCode(): string | null {
+    if (this.session.invitedPassCode) return this.session.invitedPassCode;
+    return this.lastExpiredInvitedPassCode;
+  }
+
+  public getInvitedPassEventTitle(): string | undefined {
+    return this.session.invitedPassEventTitle;
+  }
+
+  public wasLastExpiredInvitedPass(): boolean {
+    return Boolean(this.session.invitedPassCode || this.lastExpiredInvitedPassCode);
+  }
+
+  public markFeedbackSubmittedForPass(passCode: string) {
+    try {
+      if (typeof window === 'undefined' || !passCode) return;
+      const clean = passCode.trim().toUpperCase();
+      const raw = localStorage.getItem(FEEDBACK_SUBMITTED_PASSES_KEY);
+      const list: string[] = raw ? JSON.parse(raw) : [];
+      if (!list.includes(clean)) {
+        list.push(clean);
+        localStorage.setItem(FEEDBACK_SUBMITTED_PASSES_KEY, JSON.stringify(list));
+      }
+      this.notify();
+    } catch {
+      // Ignore
+    }
+  }
+
+  public hasSubmittedFeedbackForPass(passCode: string | null | undefined): boolean {
+    try {
+      if (typeof window === 'undefined' || !passCode) return false;
+      const clean = passCode.trim().toUpperCase();
+      const raw = localStorage.getItem(FEEDBACK_SUBMITTED_PASSES_KEY);
+      const list: string[] = raw ? JSON.parse(raw) : [];
+      return list.includes(clean);
+    } catch {
+      return false;
+    }
   }
 
   public isTrialSession(): boolean {

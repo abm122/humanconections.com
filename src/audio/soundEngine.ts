@@ -885,12 +885,30 @@ class SoundEngine {
       u.rate = opts?.rate ?? this.speechRate;
       u.pitch = opts?.pitch ?? 1.04;
       u.volume = this.speechVol * this.masterVol;
+
+      let settled = false;
+      let startWatchdog: number | null = null;
+      const clearWatchdog = () => {
+        if (startWatchdog !== null) {
+          window.clearTimeout(startWatchdog);
+          startWatchdog = null;
+        }
+      };
+
+      u.onstart = () => {
+        settled = true;
+        clearWatchdog();
+      };
       u.onend = () => {
+        settled = true;
+        clearWatchdog();
         if (this.currentUtterance === u) {
           this.currentUtterance = null;
         }
       };
       u.onerror = () => {
+        settled = true;
+        clearWatchdog();
         if (voice.voiceURI) {
           this.failedVoiceURIs.add(voice.voiceURI);
         }
@@ -908,6 +926,29 @@ class SoundEngine {
         }
       };
 
+      const armWatchdog = () => {
+        if (!allowServerFallback) return;
+        startWatchdog = window.setTimeout(() => {
+          startWatchdog = null;
+          if (settled) return;
+          if (seq !== this.speechSequence || this.isMuted || !this.isSpeechEnabled) return;
+          if (this.getActiveLanguage() !== lang) return;
+          // Browser voice silently failed to start (common on missing OS voice packs for nb/sv/ar/ti)
+          if (voice.voiceURI) {
+            this.failedVoiceURIs.add(voice.voiceURI);
+          }
+          try {
+            synth.cancel();
+          } catch {
+            // ignore
+          }
+          if (this.currentUtterance === u) {
+            this.currentUtterance = null;
+          }
+          void this.speakViaServerTts(text, lang, seq, opts);
+        }, 850);
+      };
+
       if (synth.paused) {
         synth.resume();
       }
@@ -921,8 +962,10 @@ class SoundEngine {
           try {
             if (synth.paused) synth.resume();
             this.currentUtterance = u;
+            armWatchdog();
             synth.speak(u);
           } catch {
+            clearWatchdog();
             if (allowServerFallback) {
               void this.speakViaServerTts(text, lang, seq, opts);
             }
@@ -930,6 +973,7 @@ class SoundEngine {
         }, 65);
       } else {
         this.currentUtterance = u;
+        armWatchdog();
         synth.speak(u);
       }
       return true;
@@ -966,7 +1010,7 @@ class SoundEngine {
         const resp = await fetch('/api/tts/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, lang }),
+          body: JSON.stringify({ text: text.slice(0, 1150), lang }),
           signal: controller.signal,
         });
         if (!resp.ok) {
@@ -977,27 +1021,11 @@ class SoundEngine {
             errBody = null;
           }
 
-          if (resp.status === 429) {
-            const headerRetry = Number(resp.headers.get('Retry-After') || 0);
-            const retrySec = Math.max(
-              2,
-              Math.min(120, Number(errBody?.retryAfterSec || headerRetry || 15))
-            );
-            this.serverTtsCooldownUntil = Date.now() + retrySec * 1000;
+          if (resp.status >= 500) {
+            this.serverTtsCooldownUntil = Date.now() + 3000;
             this.emitSpeechNotice({
-              type: 'quota',
-              retryAfterSec: retrySec,
-              message:
-                errBody?.error ||
-                `Kvoten for servertale (3/min) er midlertidig nådd. Prøv igjen om ${retrySec}s eller oppgrader API-nøkkel i Settings > Secrets.`,
-            });
-          } else if (resp.status === 403 || resp.status === 503) {
-            this.serverTtsCooldownUntil = Date.now() + 30000;
-            this.emitSpeechNotice({
-              type: 'key',
-              message:
-                errBody?.error ||
-                'Servertale krever en gyldig Gemini API-nøkkel i Settings > Secrets.',
+              type: 'error',
+              message: errBody?.error || 'Kunne ikke spille av servertale akkurat nå.',
             });
           }
 
@@ -1015,6 +1043,9 @@ class SoundEngine {
           this.emitSpeechNotice(null);
         }
       } catch {
+        if (fallbackVoice && seq === this.speechSequence && this.getActiveLanguage() === lang) {
+          this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
+        }
         return;
       } finally {
         if (this.serverTtsAbort === controller) {
@@ -1042,11 +1073,16 @@ class SoundEngine {
         if (this.currentTtsAudio === audio) {
           this.currentTtsAudio = null;
         }
+        if (fallbackVoice && seq === this.speechSequence && this.getActiveLanguage() === lang) {
+          this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
+        }
       };
       this.currentTtsAudio = audio;
       await audio.play();
     } catch {
-      // playback blocked or aborted
+      if (fallbackVoice && seq === this.speechSequence && this.getActiveLanguage() === lang) {
+        this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
+      }
     }
   }
 
@@ -1057,6 +1093,8 @@ class SoundEngine {
   ) {
     if (this.isMuted || !this.isSpeechEnabled) return;
     if (typeof window === 'undefined') return;
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return;
 
     const seq = ++this.speechSequence;
     if (this.speechDispatchTimer !== null) {
@@ -1071,7 +1109,7 @@ class SoundEngine {
       if (this.getActiveLanguage() !== lang) return;
 
       if (!('speechSynthesis' in window)) {
-        void this.speakViaServerTts(text, lang, seq, opts);
+        void this.speakViaServerTts(cleanText, lang, seq, opts);
         return;
       }
 
@@ -1082,21 +1120,21 @@ class SoundEngine {
         const isDedicatedVoice = Boolean(matchedVoice && !/multilingual/i.test(matchedVoice.name || ''));
 
         // If the browser lacks a dedicated single-language voice for the selected menu language
-        // (e.g. nb, ti, ar, sv on desktop Chrome), synthesize authentic speech via server TTS.
+        // (common for nb, ti, ar, sv), synthesize authentic speech directly via server TTS.
         if (!isDedicatedVoice || !matchedVoice) {
           if (synth.speaking || synth.pending) {
             synth.cancel();
           }
-          void this.speakViaServerTts(text, lang, seq, opts, matchedVoice);
+          void this.speakViaServerTts(cleanText, lang, seq, opts, matchedVoice);
           return;
         }
 
-        const started = this.trySpeakWithBrowserVoice(text, lang, matchedVoice, seq, opts, true);
+        const started = this.trySpeakWithBrowserVoice(cleanText, lang, matchedVoice, seq, opts, true);
         if (!started) {
-          void this.speakViaServerTts(text, lang, seq, opts, matchedVoice);
+          void this.speakViaServerTts(cleanText, lang, seq, opts, matchedVoice);
         }
       } catch {
-        void this.speakViaServerTts(text, lang, seq, opts);
+        void this.speakViaServerTts(cleanText, lang, seq, opts);
       }
     };
 
@@ -1113,8 +1151,21 @@ class SoundEngine {
   }
 
   /**
+   * Speak any UI / Quiz / game announcement strictly in the currently selected menu language.
+   */
+  public speakText(text: string, opts?: { rate?: number; pitch?: number }) {
+    if (this.isMuted || !this.isSpeechEnabled) return;
+    if (typeof window === 'undefined') return;
+    const currentLang = this.getActiveLanguage();
+    this.dispatchSpeech(text, currentLang, {
+      rate: opts?.rate ?? Math.min(this.speechRate, 1.02),
+      pitch: opts?.pitch ?? 1.04,
+    });
+  }
+
+  /**
    * Speak ball announcement strictly in the currently selected menu language.
-   * Uses full localized number words + exact voice binding (or server neural TTS) so drawn numbers are NEVER spoken in another language.
+   * Uses full localized number words + exact voice binding (or server TTS) so drawn numbers are NEVER spoken in another language.
    */
   public speakBall(letter: string, number: number, _affirmation?: string) {
     if (this.isMuted || !this.isSpeechEnabled) return;

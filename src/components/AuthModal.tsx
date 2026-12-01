@@ -8,6 +8,7 @@ import { authService, AuthUser } from '../services/authService';
 import { sounds } from '../audio/soundEngine';
 import { sessionTimer } from '../services/sessionTimer';
 import { remoteBingo } from '../services/remoteBingo';
+import { freePassService } from '../services/freePassService';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -46,6 +47,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [hasPaid, setHasPaid] = useState<boolean>(() => sessionTimer.hasPaidAccess());
   const [sessionRemaining, setSessionRemaining] = useState<string>(() => sessionTimer.getFormattedRemaining());
   const [maskPrivateProfile, setMaskPrivateProfile] = useState<boolean>(false);
+  const [freePassCode, setFreePassCode] = useState<string>('');
+  const [freePassLoading, setFreePassLoading] = useState<boolean>(false);
+  const [freePassError, setFreePassError] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = authService.subscribe(() => {
@@ -133,6 +137,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     sounds.playPop(0.9);
     authService.logout();
     showToast('Du er nå logget ut.');
+  };
+
+  const handleRedeemFreePass = async () => {
+    if (!freePassCode.trim()) {
+      setFreePassError('Skriv inn prøvepass-koden du fikk av eier.');
+      return;
+    }
+    setFreePassLoading(true);
+    setFreePassError(null);
+    sounds.playClick();
+    try {
+      const pass = await freePassService.redeemPass(freePassCode, hostName || playerName);
+      sounds.playBingoWin();
+      showToast(`Gratis prøvepass aktivert: ${pass.label}!`);
+      setFreePassCode('');
+      setTimeout(() => {
+        onClose();
+      }, 650);
+    } catch (err: any) {
+      setFreePassError(err?.message || 'Kunne ikke aktivere prøvepass-koden.');
+    } finally {
+      setFreePassLoading(false);
+    }
   };
 
   return (
@@ -377,6 +404,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 )}
               </div>
             )
+          )}
+
+          {/* Invitert arrangør: Løs inn gratis prøvepass fra eier */}
+          {(!currentUser.isAuthenticated || currentUser.role !== 'owner') && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-950/60 via-purple-950/50 to-black/70 border border-indigo-400/40 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-heading font-black text-xs text-indigo-200 flex items-center gap-1.5">
+                  <span>🎟️</span>
+                  <span>Har du fått gratis prøvepass fra eier?</span>
+                </div>
+                <span className="text-[10px] font-bold text-indigo-300/80">1t / 2t / Kveld</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={freePassCode}
+                  onChange={(e) => {
+                    setFreePassCode(e.target.value.toUpperCase());
+                    setFreePassError(null);
+                  }}
+                  placeholder="Skriv inn kode (f.eks. PROVE-A8K3)"
+                  className="flex-1 px-3 py-2 rounded-xl bg-black/65 border border-indigo-400/40 text-xs font-mono font-bold text-amber-100 uppercase outline-none focus:border-indigo-300"
+                />
+                <button
+                  type="button"
+                  disabled={freePassLoading}
+                  onClick={handleRedeemFreePass}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-400 to-purple-500 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  {freePassLoading ? 'Åpner...' : 'Aktiver gratis'}
+                </button>
+              </div>
+              {freePassError && (
+                <div className="text-[11px] font-bold text-rose-300">⚠️ {freePassError}</div>
+              )}
+            </div>
           )}
 
           {/* Role Chooser Tabs */}

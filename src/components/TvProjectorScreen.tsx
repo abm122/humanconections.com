@@ -15,8 +15,11 @@ import { BingoTvState, remoteBingo } from '../services/remoteBingo';
 import { firebasePersistence } from '../services/firebasePersistence';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
 import { formatMilestoneLabel, getBingoUiTexts } from '../services/bingoUiI18n';
+import { translateQuizQuestion } from '../services/quizTranslator';
+import { localizeQuizCategory, localizeQuizTeamName } from '../services/quizUiI18n';
 import {
   DEFAULT_QUIZ_TEAMS,
+  QuizPublicQuestion,
   QuizRoomSnapshot,
   QuizTeamColor,
   quizService,
@@ -599,6 +602,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
   const [quizSnapshot, setQuizSnapshot] = useState<QuizRoomSnapshot | null>(() =>
     quizService.getSnapshot()
   );
+  const [translatedPublicQ, setTranslatedPublicQ] = useState<QuizPublicQuestion | null>(null);
   const [remainingSec, setRemainingSec] = useState<number>(60);
   const tvSpeechSeededRef = useRef<boolean>(false);
   const prevTvBallCountRef = useRef<number>(0);
@@ -784,6 +788,29 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
     }
   }, [connectedCode, activeGame, bingoTvState?.calledBalls]);
 
+  // Translate Quiz question on TV / Projector strictly into the selected menu language
+  useEffect(() => {
+    const rawQ = quizSnapshot?.currentQuestion || null;
+    if (!rawQ || lang === 'nb') {
+      setTranslatedPublicQ(null);
+      return;
+    }
+    let cancelled = false;
+    void translateQuizQuestion(rawQ, lang).then((res) => {
+      if (!cancelled) {
+        setTranslatedPublicQ(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    lang,
+    quizSnapshot?.currentQuestion?.id,
+    quizSnapshot?.phase,
+    quizSnapshot?.currentQuestion?.wordplayJoke,
+  ]);
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -897,8 +924,18 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
 
   const quizEdition = quizSnapshot?.edition || 'adult';
   const quizPhase = quizSnapshot?.phase || 'lobby';
-  const quizTeams = quizSnapshot?.teams || DEFAULT_QUIZ_TEAMS;
-  const publicQuestion = quizSnapshot?.currentQuestion || null;
+  const quizTeams = (quizSnapshot?.teams || DEFAULT_QUIZ_TEAMS).map((t) => ({
+    ...t,
+    name: localizeQuizTeamName(t, lang),
+  }));
+  const rawPublicQuestion = quizSnapshot?.currentQuestion || null;
+  const publicQuestion =
+    lang !== 'nb' &&
+    translatedPublicQ &&
+    rawPublicQuestion &&
+    translatedPublicQ.id === rawPublicQuestion.id
+      ? translatedPublicQ
+      : rawPublicQuestion;
   const quizDurationSec = quizSnapshot?.durationSec || 60;
   const timeProgressPct = Math.max(0, Math.min(100, (remainingSec / quizDurationSec) * 100));
   const sortedQuizLeaderboard = [...quizTeams].sort(
@@ -1385,13 +1422,22 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
                       <span className="text-amber-300 uppercase tracking-wider">
-                        {publicQuestion.category === 'Musikk-gjetting'
-                          ? ex.quizMusicGuessBadge
-                          : publicQuestion.category}
+                        {localizeQuizCategory(publicQuestion.category, quizEdition, lang)}
                       </span>
-                      {publicQuestion.questionType === 'open_text' && (
-                        <span className="text-fuchsia-300">{ex.quizWriteAnswerBadge}</span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {publicQuestion.questionType === 'open_text' && (
+                          <span className="text-fuchsia-300">{ex.quizWriteAnswerBadge}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sounds.speakText(publicQuestion.question);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/50 text-amber-100 text-[11px] font-bold cursor-pointer"
+                        >
+                          🔊
+                        </button>
+                      </div>
                     </div>
 
                     {publicQuestion.musicSongId && (() => {

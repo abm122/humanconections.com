@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { sounds } from '../audio/soundEngine';
 import { monetization } from '../services/monetization';
 import { authService } from '../services/authService';
+import { freePassService } from '../services/freePassService';
 
 interface VippsPaymentModalProps {
   isOpen: boolean;
@@ -53,6 +54,9 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
   const [stripeLoading, setStripeLoading] = useState<boolean>(false);
   const [stripeError, setStripeError] = useState<string | null>(null);
   const [stripeCheckoutUrl, setStripeCheckoutUrl] = useState<string | null>(null);
+  const [freePassCode, setFreePassCode] = useState<string>('');
+  const [freePassLoading, setFreePassLoading] = useState<boolean>(false);
+  const [freePassFeedbackMsg, setFreePassFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -356,6 +360,74 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
             {stripeError && (
               <div className="p-3 rounded-2xl bg-rose-950/70 border border-rose-500/60 text-rose-200 font-bold text-xs animate-fadeIn">
                 ⚠️ {stripeError}
+              </div>
+            )}
+          </div>
+
+          {/* Invitert arrangør: Gratis prøvepass fra eier */}
+          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-950/60 via-purple-950/40 to-black/70 border border-indigo-400/40 space-y-2">
+            <div className="font-heading font-black text-xs text-indigo-200 flex items-center gap-1.5">
+              <span>🎟️</span>
+              <span>Invitert arrangør? Løs inn gratis prøvepass fra eier</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={freePassCode}
+                onChange={(e) => {
+                  setFreePassCode(e.target.value.toUpperCase());
+                  setFreePassFeedbackMsg(null);
+                }}
+                placeholder="Kode f.eks. PROVE-A8K3"
+                className="flex-1 px-3 py-2 rounded-xl bg-black/65 border border-indigo-400/40 text-xs font-mono font-bold text-amber-100 uppercase outline-none focus:border-indigo-300"
+              />
+              <button
+                type="button"
+                disabled={freePassLoading}
+                onClick={async () => {
+                  if (!freePassCode.trim()) {
+                    setFreePassFeedbackMsg({ type: 'error', text: 'Skriv inn prøvepass-koden først.' });
+                    return;
+                  }
+                  setFreePassLoading(true);
+                  setFreePassFeedbackMsg(null);
+                  sounds.playClick();
+                  try {
+                    const pass = await freePassService.redeemPass(
+                      freePassCode,
+                      currentUser.isAuthenticated && currentUser.name !== 'Gjest' ? currentUser.name : undefined
+                    );
+                    sounds.playBingoWin();
+                    setFreePassFeedbackMsg({
+                      type: 'success',
+                      text: `Aktivert! Du har nå ${pass.label}.`,
+                    });
+                    setFreePassCode('');
+                    setTimeout(() => {
+                      handleClose();
+                    }, 700);
+                  } catch (err: any) {
+                    setFreePassFeedbackMsg({
+                      type: 'error',
+                      text: err?.message || 'Kunne ikke aktivere koden.',
+                    });
+                  } finally {
+                    setFreePassLoading(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-400 to-purple-500 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {freePassLoading ? 'Åpner...' : 'Bruk kode'}
+              </button>
+            </div>
+            {freePassFeedbackMsg && (
+              <div
+                className={`text-[11px] font-bold ${
+                  freePassFeedbackMsg.type === 'success' ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {freePassFeedbackMsg.type === 'success' ? '✓ ' : '⚠️ '}
+                {freePassFeedbackMsg.text}
               </div>
             )}
           </div>
