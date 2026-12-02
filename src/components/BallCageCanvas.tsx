@@ -9,6 +9,10 @@ import { sounds } from '../audio/soundEngine';
 import { progression } from '../services/progression';
 import { useTranslation } from '../services/i18n';
 import { getBingoUiTexts } from '../services/bingoUiI18n';
+import {
+  getCachedBingoPromptTranslation,
+  translateBingoPromptsBatch,
+} from '../services/bingoPromptTranslator';
 
 interface BallCageCanvasProps {
   onBallDrawn?: (ball: CalledBall) => void;
@@ -77,6 +81,38 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
   const [currentBall, setCurrentBall] = useState<CalledBall | null>(
     calledBalls.length > 0 ? calledBalls[calledBalls.length - 1] : null
   );
+  const [promptTranslations, setPromptTranslations] = useState<Record<string, string>>({});
+  const translatedCurrentAffRef = useRef<string>('');
+
+  const txPrompt = (raw?: string | null): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (lang === 'en') return clean;
+    return promptTranslations[clean] || getCachedBingoPromptTranslation(clean, lang);
+  };
+
+  translatedCurrentAffRef.current = currentBall ? txPrompt(currentBall.affirmation) : '';
+
+  useEffect(() => {
+    if (lang === 'en') return;
+    const rawTexts: string[] = [];
+    if (currentBall?.affirmation) rawTexts.push(currentBall.affirmation);
+    for (const b of calledBalls.slice(-4)) {
+      if (b.affirmation) rawTexts.push(b.affirmation);
+    }
+    const unique = Array.from(new Set(rawTexts.map((t) => t.trim()).filter(Boolean)));
+    if (unique.length === 0) return;
+
+    let cancelled = false;
+    void translateBingoPromptsBatch(unique, lang).then((map) => {
+      if (!cancelled) {
+        setPromptTranslations((prev) => ({ ...prev, ...map }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, currentBall?.affirmation, calledBalls]);
 
   // Keep ref to latest props for 60fps render loop
   const uncalledRef = useRef(uncalledBalls);
@@ -622,7 +658,8 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
       if (state.isDrawing) {
         ctx.fillText(`🌪️ ${ui.drumSpinning}`, 18, 21);
       } else if (currentBall) {
-        ctx.fillText(`🎲 ${currentBall.letter}-${currentBall.number}: "${currentBall.affirmation.slice(0, 18)}"`, 18, 21);
+        const displayAff = (translatedCurrentAffRef.current || currentBall.affirmation || '').slice(0, 18);
+        ctx.fillText(`🎲 ${currentBall.letter}-${currentBall.number}: "${displayAff}"`, 18, 21);
       } else if (!canDraw) {
         ctx.fillText(`⏳ ${ui.waitingForHostShort}`, 18, 21);
       } else {
@@ -785,7 +822,7 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
                     isCompact ? 'text-sm' : isTv ? 'text-lg sm:text-xl' : 'text-base sm:text-lg'
                   }`}
                 >
-                  &ldquo;{currentBall.affirmation}&rdquo;
+                  &ldquo;{txPrompt(currentBall.affirmation)}&rdquo;
                 </span>
                 <span className={`text-amber-100/75 font-mono mt-0.5 block ${isTv ? 'text-xs' : 'text-[10px]'}`}>
                   #{calledBalls.length}/75 ({currentBall.letter}-{currentBall.number})
@@ -804,7 +841,7 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
                       <span
                         key={`${b.letter}-${b.number}-${idx}`}
                         className="px-1.5 py-0.5 rounded text-[10px] font-bold text-amber-200 bg-black/50 border border-amber-500/20"
-                        title={b.affirmation}
+                        title={txPrompt(b.affirmation)}
                       >
                         {b.letter}-{b.number}
                       </span>
@@ -912,7 +949,7 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
               title={ui.pauseTitle}
             >
               <span>{isPaused ? '▶️' : '⏸️'}</span>
-              <span>{isPaused ? ui.resumeGameBtn : 'Pause'}</span>
+              <span>{isPaused ? ui.resumeGameBtn : ui.pauseBtn}</span>
             </button>
           )}
 

@@ -6,7 +6,7 @@
 import React, { useState } from 'react';
 import { sounds } from '../audio/soundEngine';
 import { useTranslation } from '../services/i18n';
-import { getBingoUiTexts } from '../services/bingoUiI18n';
+import { getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
 
 interface ParticipantsModalProps {
   isOpen: boolean;
@@ -200,7 +200,7 @@ export const ParticipantsModal: React.FC<ParticipantsModalProps> = ({
                       </div>
                     ) : (
                       <span className="text-xs font-bold text-amber-100 truncate">
-                        {name}
+                        {localizeDefaultPlayerName(name, lang)}
                       </span>
                     )}
                   </div>
@@ -209,9 +209,9 @@ export const ParticipantsModal: React.FC<ParticipantsModalProps> = ({
                     {editingIdx !== idx && (
                       <button
                         type="button"
-                        onClick={() => handleStartEditing(idx, name)}
+                        onClick={() => handleStartEditing(idx, localizeDefaultPlayerName(name, lang))}
                         className="p-1 rounded text-amber-400/80 hover:text-amber-200 text-2xs cursor-pointer"
-                        title={name}
+                        title={localizeDefaultPlayerName(name, lang)}
                       >
                         ✎
                       </button>

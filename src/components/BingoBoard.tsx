@@ -3,12 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BingoCell, CardDisplayMode, CalledBall } from '../types/bingo';
 import { sounds } from '../audio/soundEngine';
 import { GoldenCoinLogo } from './GoldenCoinLogo';
 import { useTranslation } from '../services/i18n';
-import { getBingoUiTexts } from '../services/bingoUiI18n';
+import { getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
+import {
+  getCachedBingoPromptTranslation,
+  translateBingoPromptsBatch,
+} from '../services/bingoPromptTranslator';
 
 interface BingoBoardProps {
   card: BingoCell[][];
@@ -45,6 +49,40 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
   const [selectedCell, setSelectedCell] = useState<BingoCell | null>(null);
   const [partnerInput, setPartnerInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
+  const [promptTranslations, setPromptTranslations] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (lang === 'en') return;
+    const rawTexts: string[] = [];
+    if (currentBall?.affirmation) rawTexts.push(currentBall.affirmation);
+    for (const row of card) {
+      for (const cell of row) {
+        if (!cell.isFreeSpace && cell.text) rawTexts.push(cell.text);
+      }
+    }
+    if (selectedCell?.text) rawTexts.push(selectedCell.text);
+    const unique = Array.from(new Set(rawTexts.map((t) => t.trim()).filter(Boolean)));
+    if (unique.length === 0) return;
+
+    let cancelled = false;
+    void translateBingoPromptsBatch(unique, lang).then((map) => {
+      if (!cancelled) {
+        setPromptTranslations((prev) => ({ ...prev, ...map }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, card, currentBall?.affirmation, selectedCell?.text]);
+
+  const tx = (raw?: string | null): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (lang === 'en') return clean;
+    return promptTranslations[clean] || getCachedBingoPromptTranslation(clean, lang);
+  };
+
+  const displayPlayerName = playerName ? localizeDefaultPlayerName(playerName, lang) : undefined;
 
   const isWinningCell = (r: number, c: number) => {
     return winningCoords.some((coord) => coord.row === r && coord.col === c);
@@ -113,9 +151,9 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
       {/* Top Header: Player name, Card # and Display Mode Switcher */}
       <div className="flex items-center justify-between w-full mb-2 px-1">
         <div className="flex items-center gap-2">
-          {playerName && (
+          {displayPlayerName && (
             <span className="text-xs font-heading font-bold text-amber-200 px-2.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-500/30">
-              {playerName}
+              {displayPlayerName}
             </span>
           )}
           {totalCards > 1 && (
@@ -202,7 +240,7 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                 </span>
               </div>
               <span className="text-xs text-amber-100 font-bold truncate">
-                &ldquo;{currentBall.affirmation}&rdquo;
+                &ldquo;{tx(currentBall.affirmation)}&rdquo;
               </span>
             </div>
           </div>
@@ -277,8 +315,8 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                 key={`cell-${rIdx}-${cIdx}`}
                 type="button"
                 onClick={() => handleCellClick(cell)}
-                title={`${cell.letter ? `${cell.letter}-` : ''}${cell.number ?? ''}: ${cell.text}`}
-                aria-label={`${cell.letter ? `${cell.letter}-` : ''}${cell.number ?? ''} ${cell.text}`}
+                title={`${cell.letter ? `${cell.letter}-` : ''}${cell.number ?? ''}: ${tx(cell.text)}`}
+                aria-label={`${cell.letter ? `${cell.letter}-` : ''}${cell.number ?? ''} ${tx(cell.text)}`}
                 className={`group aspect-square relative rounded-xl border text-center transition-all duration-200 cursor-pointer active:scale-95 hover:z-30 focus-visible:z-30 ${
                   isWin
                     ? 'bg-gradient-to-br from-amber-400 to-amber-500 border-amber-200 text-slate-950 ring-4 ring-amber-300/90 shadow-2xl scale-105 z-10'
@@ -301,7 +339,7 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                     </span>
                   </div>
                   <div className="text-xs font-bold text-white leading-snug break-words whitespace-normal">
-                    {cell.text}
+                    {tx(cell.text)}
                   </div>
                 </div>
 
@@ -341,7 +379,7 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                             : 'text-amber-300/70'
                         }`}
                       >
-                        {cell.text}
+                        {tx(cell.text)}
                       </div>
                     </div>
                   ) : displayMode === 'both' ? (
@@ -370,12 +408,12 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                             : 'text-amber-100/90 font-normal'
                         }`}
                       >
-                        {cell.text}
+                        {tx(cell.text)}
                       </p>
 
                       {cell.markedBy && (
                         <div className="text-3xs truncate px-1 py-0.2 rounded bg-amber-400/20 text-amber-300 font-medium">
-                          {ui.withLabel} {cell.markedBy}
+                          {ui.withLabel} {localizeDefaultPlayerName(cell.markedBy, lang)}
                         </div>
                       )}
                     </div>
@@ -394,11 +432,11 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                             : 'text-amber-100/80 font-normal'
                         }`}
                       >
-                        {cell.text}
+                        {tx(cell.text)}
                       </p>
                       {cell.markedBy && (
                         <div className="text-3xs truncate px-1 py-0.2 rounded bg-amber-400/20 text-amber-300 font-medium">
-                          {ui.withLabel} {cell.markedBy}
+                          {ui.withLabel} {localizeDefaultPlayerName(cell.markedBy, lang)}
                         </div>
                       )}
                     </div>
@@ -439,7 +477,7 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                 </div>
               )}
               <p className="font-heading font-semibold text-sm text-amber-100">
-                &ldquo;{selectedCell.text}&rdquo;
+                &ldquo;{tx(selectedCell.text)}&rdquo;
               </p>
             </div>
 

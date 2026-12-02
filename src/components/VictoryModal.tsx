@@ -3,13 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BingoCell } from '../types/bingo';
 import { sounds } from '../audio/soundEngine';
 import { progression } from '../services/progression';
 import { GoldenCoinLogo } from './GoldenCoinLogo';
 import { useTranslation } from '../services/i18n';
-import { getBingoUiTexts } from '../services/bingoUiI18n';
+import { getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
+import {
+  getCachedBingoPromptTranslation,
+  translateBingoPromptsBatch,
+} from '../services/bingoPromptTranslator';
 import { getWinnerTaskForLines } from '../data/winnerTasks';
 
 interface VictoryModalProps {
@@ -47,12 +51,44 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   const currentLevel = progression.getLevelInfo();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const localizedTask = getWinnerTaskForLines(linesCompleted, true, lang);
+  const [promptTranslations, setPromptTranslations] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (isOpen) {
       sounds.playBingoWin();
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || lang === 'en') return;
+    const rawTexts: string[] = [];
+    card.forEach((row) => {
+      row.forEach((cell) => {
+        if (cell.isMarked && (cell.markedBy || cell.storyNote) && cell.text) {
+          rawTexts.push(cell.text);
+        }
+      });
+    });
+    const unique = Array.from(new Set(rawTexts.map((t) => t.trim()).filter(Boolean)));
+    if (unique.length === 0) return;
+
+    let cancelled = false;
+    void translateBingoPromptsBatch(unique, lang).then((map) => {
+      if (!cancelled) {
+        setPromptTranslations((prev) => ({ ...prev, ...map }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang, card]);
+
+  const txPrompt = (raw?: string | null): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (lang === 'en') return clean;
+    return promptTranslations[clean] || getCachedBingoPromptTranslation(clean, lang);
+  };
 
   // Confetti / Particle Animation Loop
   useEffect(() => {
@@ -227,7 +263,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           </h2>
           {winnerName && (
             <p className="font-heading text-sm sm:text-base text-amber-200/90 mt-1 font-bold">
-              🏆 {winnerName}
+              🏆 {localizeDefaultPlayerName(winnerName, lang)}
             </p>
           )}
         </div>
@@ -271,10 +307,10 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
             {collectedStories.map((s, idx) => (
               <div key={idx} className="p-2 rounded-lg bg-amber-950/40 border border-amber-500/15 text-xs">
-                <div className="font-semibold text-amber-200">{s.text}</div>
+                <div className="font-semibold text-amber-200">{txPrompt(s.text)}</div>
                 {s.partner && (
                   <div className="text-2xs text-amber-400/90 mt-0.5">
-                    {ui.withLabel}: <span className="font-bold">{s.partner}</span>
+                    {ui.withLabel}: <span className="font-bold">{localizeDefaultPlayerName(s.partner, lang)}</span>
                   </div>
                 )}
                 {s.note && (

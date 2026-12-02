@@ -14,7 +14,11 @@ import { CalledBall } from '../types/bingo';
 import { BingoTvState, remoteBingo } from '../services/remoteBingo';
 import { firebasePersistence } from '../services/firebasePersistence';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
-import { formatMilestoneLabel, getBingoUiTexts } from '../services/bingoUiI18n';
+import { formatMilestoneLabel, getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
+import {
+  getCachedBingoPromptTranslation,
+  translateBingoPromptsBatch,
+} from '../services/bingoPromptTranslator';
 import { translateQuizQuestion } from '../services/quizTranslator';
 import { localizeQuizCategory, localizeQuizTeamName } from '../services/quizUiI18n';
 import {
@@ -921,6 +925,29 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
   const currentBall = calledBalls.length > 0 ? calledBalls[calledBalls.length - 1] : null;
   const recentBalls = [...calledBalls].reverse().slice(1, 6);
   const bingoPlayers = bingoTvState?.playersSummary || [];
+  const [promptTranslations, setPromptTranslations] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (lang === 'en' || !currentBall?.affirmation) return;
+    const text = currentBall.affirmation.trim();
+    if (!text) return;
+    let cancelled = false;
+    void translateBingoPromptsBatch([text], lang).then((map) => {
+      if (!cancelled) {
+        setPromptTranslations((prev) => ({ ...prev, ...map }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, currentBall?.affirmation]);
+
+  const txPrompt = (raw?: string | null): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (lang === 'en') return clean;
+    return promptTranslations[clean] || getCachedBingoPromptTranslation(clean, lang);
+  };
 
   const quizEdition = quizSnapshot?.edition || 'adult';
   const quizPhase = quizSnapshot?.phase || 'lobby';
@@ -985,8 +1012,8 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                 {ui.host}:{' '}
                 <strong className="text-white">
                   {activeGame === 'quiz'
-                    ? quizSnapshot?.hostName || ui.host
-                    : bingoTvState?.hostName || ui.host}
+                    ? localizeDefaultPlayerName(quizSnapshot?.hostName || '', lang) || ui.host
+                    : localizeDefaultPlayerName(bingoTvState?.hostName || '', lang) || ui.host}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
@@ -1090,7 +1117,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
             return (
               <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-amber-500 text-white text-center shadow-2xl border-2 border-white space-y-1">
                 <div className="font-heading font-black text-xl sm:text-3xl">
-                  {ui.shoutedBannerPrefix} {bingoTvState.lastClaim.playerName.toUpperCase()} {ui.shoutedBannerMid} {tierText.toUpperCase()} {ui.shoutedBannerSuffix} 🏆
+                  {ui.shoutedBannerPrefix} {localizeDefaultPlayerName(bingoTvState.lastClaim.playerName, lang).toUpperCase()} {ui.shoutedBannerMid} {tierText.toUpperCase()} {ui.shoutedBannerSuffix} 🏆
                 </div>
                 <div className="text-xs sm:text-sm font-black text-amber-100">
                   {tier === 'fullbrett'
@@ -1136,7 +1163,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                       }`}
                     >
                       {locked ? '✓' : '○'} {label}
-                      {winner ? ` (${winner})` : locked ? ` · ${ex.claimedTag}` : ''}
+                      {winner ? ` (${localizeDefaultPlayerName(winner, lang)})` : locked ? ` · ${ex.claimedTag}` : ''}
                     </span>
                   );
                 })}
@@ -1161,7 +1188,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                         {ex.lastBallLabel} ({calledBalls.length} {ex.of75Drawn})
                       </div>
                       <div className="font-heading font-black text-lg sm:text-xl text-white leading-snug">
-                        &ldquo;{currentBall.affirmation}&rdquo;
+                        &ldquo;{txPrompt(currentBall.affirmation)}&rdquo;
                       </div>
                     </div>
                   </>
@@ -1274,7 +1301,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                               className="w-3 h-3 rounded-full shrink-0"
                               style={{ backgroundColor: p.avatarColor }}
                             />
-                            <span className="font-bold text-sm truncate">{p.name}</span>
+                            <span className="font-bold text-sm truncate">{localizeDefaultPlayerName(p.name, lang)}</span>
                             {p.isRemote && <span className="text-[11px]" title={ui.mobile}>📱</span>}
                           </div>
                           <span className="font-mono font-black text-xs text-amber-300 shrink-0">
@@ -1346,7 +1373,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                     </div>
                     <div className="text-6xl">🎭</div>
                     <div className="inline-block px-4 py-1.5 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 text-xs font-black uppercase">
-                      {ex.quizCategoryWord} {quizSnapshot.mimeState.category || 'Tro & Jul'}
+                      {ex.quizCategoryWord} {quizSnapshot.mimeState.category || ui.defaultCategoryChristmas}
                     </div>
                     <h2 className="font-heading font-black text-3xl sm:text-4xl text-white">
                       {TEAM_STYLE[quizSnapshot.mimeState.activeTeamColor]?.icon}{' '}

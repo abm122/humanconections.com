@@ -43,8 +43,13 @@ import {
   getBingoUiTexts,
   formatMilestoneLabel,
   localizeBingoPattern,
+  localizeDefaultPlayerName,
   localizeServerBingoMessage,
 } from './services/bingoUiI18n';
+import {
+  getCachedBingoPromptTranslation,
+  translateBingoPromptsBatch,
+} from './services/bingoPromptTranslator';
 import { getTitleScreenTexts } from './services/titleScreenI18n';
 import { musicBingoService } from './services/musicBingoService';
 import { progression, LevelInfo, DailyQuest } from './services/progression';
@@ -496,7 +501,10 @@ export default function App() {
   }, []);
   const [isSecretOwnerLoginOpen, setIsSecretOwnerLoginOpen] = useState(false);
   const [timeWarningNotice, setTimeWarningNotice] = useState<string | null>(null);
-  const [sessionPlayerNames, setSessionPlayerNames] = useState<string[]>(['Spiller 1']);
+  const [sessionPlayerNames, setSessionPlayerNames] = useState<string[]>(() => [
+    getBingoUiTexts(lang).player + ' 1',
+  ]);
+  const [dockPromptTranslations, setDockPromptTranslations] = useState<Record<string, string>>({});
   const [sessionRemaining, setSessionRemaining] = useState<string>(() => sessionTimer.getFormattedRemaining());
   const timeoutHandledRef = useRef(false);
   const [stripePaymentNotice, setStripePaymentNotice] = useState<{
@@ -779,7 +787,10 @@ export default function App() {
       const connectedCount = remoteBingo.getConnectedRemotePlayers().length;
       sounds.playPop(1.25);
       setHostNotificationsList(remoteBingo.getHostNotifications());
-      const joinMsg = curUi.participantJoinedRoom.replace('{name}', p.name);
+      const joinMsg = curUi.participantJoinedRoom.replace(
+        '{name}',
+        localizeDefaultPlayerName(p.name, langRef.current)
+      );
       setHostJoinNotice(
         `👋 ${joinMsg}${activeCode ? ` (${curUi.code} ${activeCode})` : ''} (${curUi.remoteConnectedCount.replace('{n}', String(connectedCount || total))})`
       );
@@ -931,11 +942,12 @@ export default function App() {
         : tier === 'line3'
         ? `➡️ ${curUi.continuesToFullbrett}`
         : `➡️ ${curUi.continuesToLine3}`;
+      const localizedClaimName = localizeDefaultPlayerName(claim.playerName, langRef.current);
       setBingoProgressionBanner(
-        `🏆 ${claim.playerName} ${curUi.shoutedBannerPrefix} ${tierText} ${curUi.shoutedBannerSuffix} ${nextText}`.trim()
+        `🏆 ${localizedClaimName} ${curUi.shoutedBannerPrefix} ${tierText} ${curUi.shoutedBannerSuffix} ${nextText}`.trim()
       );
       setHostNotificationsList(remoteBingo.getHostNotifications());
-      triggerLiveShoutToast(claim.playerName, tier, isFullHouse, claim.timestamp, claim.claimId, false);
+      triggerLiveShoutToast(localizedClaimName, tier, isFullHouse, claim.timestamp, claim.claimId, false);
 
       if (isFullHouse && !localNewRoundFallbackTimerRef.current) {
         const delayMs = remoteBingo.getIsRemotePlayer() ? 6500 : 5500;
@@ -951,7 +963,7 @@ export default function App() {
           applyLocalNewRoundReset();
           setBingoRoundNumber((r) => Math.max(r + 1, nextRoundNum));
           setRoundResetNotice(
-            `🔄 ${latestUi.roundAutoResetMsg.replace('{n}', String(nextRoundNum)).replace('{winner}', claim.playerName)}`
+            `🔄 ${latestUi.roundAutoResetMsg.replace('{n}', String(nextRoundNum)).replace('{winner}', localizedClaimName)}`
           );
           window.setTimeout(() => setRoundResetNotice(null), 5500);
         }, delayMs);
@@ -967,7 +979,8 @@ export default function App() {
         ? 'line3'
         : 'line1';
       const isFullHouse = Boolean(claim.isFullHouse) || tier === 'fullbrett';
-      triggerLiveShoutToast(claim.playerName, tier, isFullHouse, claim.timestamp, claim.claimId, true);
+      const localizedMusicWinner = localizeDefaultPlayerName(claim.playerName, langRef.current);
+      triggerLiveShoutToast(localizedMusicWinner, tier, isFullHouse, claim.timestamp, claim.claimId, true);
       setHostNotificationsList(remoteBingo.getHostNotifications());
       setRemoteBingoClaim({
         claimId: claim.claimId,
@@ -991,7 +1004,7 @@ export default function App() {
       setHostNotificationsList(remoteBingo.getHostNotifications());
       setRoundResetNotice(
         ev.winnerName
-          ? `🔄 ${curUi.roundAutoResetMsg.replace('{n}', String(ev.roundNumber)).replace('{winner}', ev.winnerName)}`
+          ? `🔄 ${curUi.roundAutoResetMsg.replace('{n}', String(ev.roundNumber)).replace('{winner}', localizeDefaultPlayerName(ev.winnerName, langRef.current))}`
           : `🔄 ${curUi.roundManualResetMsg.replace('{n}', String(ev.roundNumber))}`
       );
       window.setTimeout(() => setRoundResetNotice(null), 5500);
@@ -1005,7 +1018,7 @@ export default function App() {
       sounds.playPop(1.3);
       setRoundResetNotice(
         ev.winnerName
-          ? `🔄 ${curUi.roundAutoResetMsg.replace('{n}', String(ev.roundNumber)).replace('{winner}', ev.winnerName)}`
+          ? `🔄 ${curUi.roundAutoResetMsg.replace('{n}', String(ev.roundNumber)).replace('{winner}', localizeDefaultPlayerName(ev.winnerName, langRef.current))}`
           : `🔄 ${curUi.roundManualResetMsg.replace('{n}', String(ev.roundNumber))}`
       );
       window.setTimeout(() => setRoundResetNotice(null), 5500);
@@ -1204,18 +1217,20 @@ export default function App() {
           .redeemPass(cleanPass)
           .then((pass) => {
             sounds.playBingoWin();
+            const curUi = getBingoUiTexts(lang);
             setInvitedPassToast({
               type: 'success',
-              title: `🎟️ Gratis prøvepass aktivert (${pass.label})`,
-              subtitle: `Velkommen${pass.organizerName ? `, ${pass.organizerName}` : ''}! Alle spill og koblingskoder er nå åpne. Send oss gjerne tilbakemelding etterpå.`,
+              title: `${curUi.trialPassActivatedPrefix} (${pass.label})`,
+              subtitle: `${curUi.trialPassWelcome}${pass.organizerName ? `, ${pass.organizerName}` : ''}! ${curUi.trialPassFeedHint}`,
             });
             setTimeout(() => setInvitedPassToast(null), 9500);
           })
           .catch((err: any) => {
+            const curUi = getBingoUiTexts(lang);
             setInvitedPassToast({
               type: 'error',
-              title: 'Kunne ikke aktivere prøvepass',
-              subtitle: err?.message || 'Koden er ugyldig, deaktivert eller utløpt.',
+              title: curUi.trialPassErrTitle,
+              subtitle: err?.message || curUi.trialPassErrFallback,
             });
             setTimeout(() => setInvitedPassToast(null), 7000);
           });
@@ -1312,6 +1327,29 @@ export default function App() {
   useEffect(() => {
     calledBallsRef.current = calledBalls;
   }, [calledBalls]);
+
+  useEffect(() => {
+    setSessionPlayerNames((prev) => prev.map((n) => localizeDefaultPlayerName(n, lang)));
+    if (lang === 'en') return;
+    const latestBall = calledBalls.length > 0 ? calledBalls[calledBalls.length - 1] : null;
+    const linesToTranslate = Array.from(
+      new Set(
+        [latestBall?.affirmation, ...calledBalls.slice(-6).map((b) => b.affirmation)]
+          .map((s) => (s || '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (linesToTranslate.length === 0) return;
+
+    let cancelled = false;
+    void translateBingoPromptsBatch(linesToTranslate, lang).then((res) => {
+      if (cancelled || !res) return;
+      setDockPromptTranslations((prev) => ({ ...prev, ...res }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, calledBalls]);
 
   useEffect(() => {
     themeRef.current = theme;
@@ -1544,7 +1582,7 @@ export default function App() {
       const playerName =
         customPlayerNames && customPlayerNames[i]?.trim()
           ? customPlayerNames[i].trim()
-          : (count === 1 ? socialSocket.getProfile().name : `${ui.player} ${i + 1}`);
+          : (count === 1 ? localizeDefaultPlayerName(socialSocket.getProfile().name, lang) : `${ui.player} ${i + 1}`);
 
       newPlayers.push({
         id: `p-${i + 1}`,
@@ -1997,7 +2035,7 @@ export default function App() {
             <span className="text-2xl shrink-0">{liveBingoShoutAlert.isMusic ? '🎵' : liveBingoShoutAlert.isFullHouse ? '🏆' : '📣'}</span>
             <div className="min-w-0">
               <div className="font-heading font-black text-xs sm:text-sm truncate">
-                {liveBingoShoutAlert.playerName} {ui.shoutedBannerPrefix} {liveBingoShoutAlert.patternLabel} {ui.shoutedBannerSuffix}
+                {localizeDefaultPlayerName(liveBingoShoutAlert.playerName, lang)} {ui.shoutedBannerPrefix} {liveBingoShoutAlert.patternLabel} {ui.shoutedBannerSuffix}
               </div>
               <div className="text-[11px] font-extrabold opacity-90 truncate">
                 {liveBingoShoutAlert.isFullHouse
@@ -2692,7 +2730,7 @@ export default function App() {
                         className="w-full px-3 py-2 rounded-xl text-xs font-black text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 flex items-center gap-2 cursor-pointer"
                       >
                         <span>⭐</span>
-                        <span>Gi tilbakemelding (Prøvepass)</span>
+                        <span>{ui.giveFeedbackTrialPass}</span>
                       </button>
                     )}
 
@@ -2751,7 +2789,7 @@ export default function App() {
                 title={ui.pauseTitle}
               >
                 <span>⏸️</span>
-                <span className="hidden sm:inline">Pause</span>
+                <span className="hidden sm:inline">{ui.pauseBtn}</span>
               </button>
             </div>
           </header>
@@ -2822,7 +2860,7 @@ export default function App() {
                           <span>{m.label}</span>
                           {m.done && milestoneWinners[m.id] ? (
                             <span className="text-[10px] font-black text-emerald-100/90 truncate max-w-[75px]">
-                              ({milestoneWinners[m.id]})
+                              ({localizeDefaultPlayerName(milestoneWinners[m.id] || '', lang)})
                             </span>
                           ) : !m.done ? (
                             <span className="font-mono text-[10px] opacity-80 tabular-nums">({m.progress})</span>
@@ -3050,7 +3088,7 @@ export default function App() {
                                   className="w-2.5 h-2.5 rounded-full shrink-0"
                                   style={{ backgroundColor: p.avatarColor }}
                                 />
-                                <span className="font-bold truncate">{p.name}</span>
+                                <span className="font-bold truncate">{localizeDefaultPlayerName(p.name, lang)}</span>
                                 {p.isRemote && (
                                   <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-950/90 border border-cyan-400/40 text-cyan-200 font-bold shrink-0">
                                     📱 {ui.mobile}
@@ -3082,7 +3120,7 @@ export default function App() {
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-950/60 border border-cyan-400/35 text-xs text-cyan-100"
                             >
                               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                              <span className="font-bold">{rp.name}</span>
+                              <span className="font-bold">{localizeDefaultPlayerName(rp.name, lang)}</span>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3091,7 +3129,7 @@ export default function App() {
                                   ownerControl.banParticipant(rp.name, ui.bannedDesc);
                                 }}
                                 className="ml-1 text-rose-300 hover:text-rose-100 font-black cursor-pointer"
-                                title={rp.name}
+                                title={localizeDefaultPlayerName(rp.name, lang)}
                               >
                                 ✕
                               </button>
@@ -3157,18 +3195,18 @@ export default function App() {
                             }}
                             className="cursor-pointer"
                           >
-                            {p.name} {p.hasBingo && '🏆'}
+                            {localizeDefaultPlayerName(p.name, lang)} {p.hasBingo && '🏆'}
                           </button>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              const newName = prompt(`Rediger spillernavn:`, p.name);
+                              const newName = prompt(ui.renamePlayerPrompt, localizeDefaultPlayerName(p.name, lang));
                               if (newName && newName.trim()) {
                                 handleRenamePlayer(idx, newName.trim());
                               }
                             }}
                             className="opacity-60 hover:opacity-100 text-[11px] p-0.5 cursor-pointer"
-                            title="Endre spillernavn manuelt"
+                            title={ui.renamePlayerTitle}
                           >
                             ✏️
                           </button>
@@ -3306,25 +3344,36 @@ export default function App() {
                     {/* Compact Mobile Bottom Quick Dock */}
                     <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-40 w-[96%] max-w-md px-2 py-1.5 rounded-2xl bg-black/95 backdrop-blur-md border border-amber-400/45 shadow-2xl flex items-center justify-between gap-1.5">
                       {/* Compact Live Ball Readout inside bottom dock */}
-                      <div
-                        className="flex items-center gap-1.5 min-w-0 px-1.5 py-0.5 rounded-xl bg-amber-950/60 border border-amber-500/30"
-                        title={
-                          calledBalls.length > 0
-                            ? `${calledBalls[calledBalls.length - 1].letter}-${calledBalls[calledBalls.length - 1].number}: ${calledBalls[calledBalls.length - 1].affirmation}`
-                            : ui.readyToRoll
-                        }
-                      >
-                        <span className="font-mono font-black text-xs text-amber-300 shrink-0 tabular-nums">
-                          {calledBalls.length > 0
-                            ? `${calledBalls[calledBalls.length - 1].letter}-${calledBalls[calledBalls.length - 1].number}`
-                            : '•'}
-                        </span>
-                        {calledBalls.length > 0 && (
-                          <span className="text-[10px] text-amber-100/85 truncate max-w-[70px]">
-                            {calledBalls[calledBalls.length - 1].affirmation}
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const latestDockBall = calledBalls.length > 0 ? calledBalls[calledBalls.length - 1] : null;
+                        const dockAff = latestDockBall
+                          ? lang === 'en'
+                            ? latestDockBall.affirmation
+                            : dockPromptTranslations[latestDockBall.affirmation.trim()] ||
+                              getCachedBingoPromptTranslation(latestDockBall.affirmation, lang)
+                          : '';
+                        return (
+                          <div
+                            className="flex items-center gap-1.5 min-w-0 px-1.5 py-0.5 rounded-xl bg-amber-950/60 border border-amber-500/30"
+                            title={
+                              latestDockBall
+                                ? `${latestDockBall.letter}-${latestDockBall.number}: ${dockAff}`
+                                : ui.readyToRoll
+                            }
+                          >
+                            <span className="font-mono font-black text-xs text-amber-300 shrink-0 tabular-nums">
+                              {latestDockBall
+                                ? `${latestDockBall.letter}-${latestDockBall.number}`
+                                : '•'}
+                            </span>
+                            {latestDockBall && (
+                              <span className="text-[10px] text-amber-100/85 truncate max-w-[70px]">
+                                {dockAff}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {canHostDrawBalls && (
                         uncalledBalls.length === 0 ? (
@@ -3610,7 +3659,7 @@ export default function App() {
           handleStartGame(mode, theme, players.length, numCardsPerPlayer, displayMode);
         }}
         onOpenShareModal={() => setIsShareOpen(true)}
-        winnerName={activePlayer?.name}
+        winnerName={activePlayer?.name ? localizeDefaultPlayerName(activePlayer.name, lang) : undefined}
         card={activePlayer?.cards[activePlayer.activeCardIndex || 0] || []}
         linesCompleted={activePlayer?.linesCompleted || 1}
       />
@@ -3643,8 +3692,8 @@ export default function App() {
       <ShareAchievementModal
         isOpen={isShareOpen}
         onClose={() => setIsShareOpen(false)}
-        achievementTitle={activePlayer?.hasBingo ? 'Full House Joyful BINGO!' : 'Warmth & Connection Journey'}
-        cardTitle={THEMES[theme]?.title || 'Custom Community Card'}
+        achievementTitle={activePlayer?.hasBingo ? ui.shareWinTitle : ui.shareJourneyTitle}
+        cardTitle={THEMES[theme] ? ts.categories[theme]?.label || THEMES[theme].title : ui.shareCustomCardFallback}
         stats={{
           connectionsMade: playerStats.storiesShared || playerStats.daubsCount,
           pointsEarned: playerStats.points,
@@ -4036,7 +4085,7 @@ export default function App() {
         <WinnerTaskModal
           isOpen={winnerModalTask.isOpen}
           onClose={() => setWinnerModalTask(null)}
-          winnerName={winnerModalTask.winnerName}
+          winnerName={localizeDefaultPlayerName(winnerModalTask.winnerName, lang)}
           linesCount={winnerModalTask.linesCount}
           isFullHouse={Boolean(winnerModalTask.isFullHouse)}
           task={winnerModalTask.task}

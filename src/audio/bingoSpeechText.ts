@@ -161,8 +161,11 @@ export function formatBingoBallSpeech(letter: string, number: number, lang: Supp
       break;
   }
 
-  if (lang === 'ar' || lang === 'ti') {
+  if (lang === 'ar') {
     return `${localizedLetter}، ${numberWord}`;
+  }
+  if (lang === 'ti') {
+    return `${localizedLetter}፣ ${numberWord}`;
   }
   return `${localizedLetter}. ${numberWord}`;
 }

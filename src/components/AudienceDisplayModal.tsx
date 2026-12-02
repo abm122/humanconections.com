@@ -18,8 +18,12 @@ import { MUSIC_BINGO_SONGS, MusicBingoSong } from '../data/musicBingoSongs';
 import { musicBingoService, MusicBingoSnapshot } from '../services/musicBingoService';
 import { musicClipPlayer, MusicClipPlayerState } from '../services/musicClipPlayer';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
-import { formatMilestoneLabel, getBingoUiTexts, localizeBingoPattern } from '../services/bingoUiI18n';
+import { formatMilestoneLabel, getBingoUiTexts, localizeBingoPattern, localizeDefaultPlayerName } from '../services/bingoUiI18n';
 import { getAudienceExtraTexts } from '../services/audienceExtraI18n';
+import {
+  getCachedBingoPromptTranslation,
+  translateBingoPromptsBatch,
+} from '../services/bingoPromptTranslator';
 
 export type AudienceViewOption =
   | 'multiplayer_ril'
@@ -118,10 +122,58 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
     (isOwner || (authUser.isAuthenticated && sessionTimer.hasPaidAccess()));
   const canDrawInStorskjerm = canActAsHost && !isAudienceScreenLocked;
   const hasAccess = !isRemoteParticipant && (isOwner || sessionTimer.hasPaidAccess());
-  const hostDisplayName =
+  const hostDisplayNameRaw =
     (authUser.isAuthenticated && authUser.name && authUser.name !== 'Gjest' ? authUser.name : '') ||
     remoteBingo.getHostName();
+  const hostDisplayName = hostDisplayNameRaw ? localizeDefaultPlayerName(hostDisplayNameRaw, lang) : '';
   const hostCode = remoteBingo.getHostCode();
+  const [promptTranslations, setPromptTranslations] = useState<Record<string, string>>({});
+
+  const txPrompt = (raw?: string | null): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (lang === 'en') return clean;
+    return promptTranslations[clean] || getCachedBingoPromptTranslation(clean, lang);
+  };
+
+  useEffect(() => {
+    if (!isOpen || lang === 'en') return;
+    const rawTexts: string[] = [];
+    for (const b of calledBalls.slice(-6)) {
+      if (b.affirmation) rawTexts.push(b.affirmation);
+    }
+    players.forEach((p) => {
+      const activeCard = p.cards[p.activeCardIndex || 0] || p.cards[0];
+      if (activeCard) {
+        activeCard.forEach((row) =>
+          row.forEach((cell) => {
+            if (!cell.isFreeSpace && cell.text) rawTexts.push(cell.text);
+          })
+        );
+      }
+      p.cards.forEach((c) =>
+        c.forEach((row) =>
+          row.forEach((cell) => {
+            if (cell.isMarked && (cell.markedBy || cell.storyNote) && cell.text) {
+              rawTexts.push(cell.text);
+            }
+          })
+        )
+      );
+    });
+    const unique = Array.from(new Set(rawTexts.map((t) => t.trim()).filter(Boolean)));
+    if (unique.length === 0) return;
+
+    let cancelled = false;
+    void translateBingoPromptsBatch(unique, lang).then((map) => {
+      if (!cancelled) {
+        setPromptTranslations((prev) => ({ ...prev, ...map }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang, calledBalls, players]);
 
   useEffect(() => {
     const unsub = remoteBingo.subscribe(() => {
@@ -138,7 +190,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
       const curUi = getBingoUiTexts(langRef.current);
       const curAx = getAudienceExtraTexts(langRef.current);
       setStorskjermJoinNotice(
-        `👋 ${curUi.participantJoinedRoom.replace('{name}', p.name)} (${total} ${curAx.joinConnectedSuffix})`
+        `👋 ${curUi.participantJoinedRoom.replace('{name}', localizeDefaultPlayerName(p.name, langRef.current))} (${total} ${curAx.joinConnectedSuffix})`
       );
       window.setTimeout(() => setStorskjermJoinNotice(null), 5500);
     });
@@ -648,7 +700,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
             <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-amber-500 text-white shadow-2xl border-2 border-white flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="font-heading font-black text-base sm:text-xl">
-                  🏆 {activeClaim.playerName.toUpperCase()} {ui.shoutedBannerPrefix} {tierText} {ui.shoutedBannerMid} {ui.shoutedBannerSuffix}
+                  🏆 {localizeDefaultPlayerName(activeClaim.playerName, lang).toUpperCase()} {ui.shoutedBannerPrefix} {tierText} {ui.shoutedBannerMid} {ui.shoutedBannerSuffix}
                 </div>
                 <div className="text-xs sm:text-sm font-black text-amber-50">
                   {nextText}
@@ -691,7 +743,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-xs font-bold text-amber-100"
               >
                 <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.avatarColor }} />
-                <span>{p.name}</span>
+                <span>{localizeDefaultPlayerName(p.name, lang)}</span>
                 {p.linesCompleted > 0 && (
                   <span className="text-[10px] text-amber-300 font-mono">({p.linesCompleted}L)</span>
                 )}
@@ -705,7 +757,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-400/50 text-xs font-bold text-cyan-100"
                 >
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>{rp.name}</span>
+                  <span>{localizeDefaultPlayerName(rp.name, lang)}</span>
                   <span className="text-[10px] text-cyan-300">📱</span>
                   {summary && summary.linesCompleted > 0 && (
                     <span className="text-[10px] text-amber-300 font-mono">({summary.linesCompleted}L)</span>
@@ -1493,7 +1545,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                             : 'bg-white/5 border-white/10 text-slate-100'
                         }`}
                       >
-                        <span className="font-bold text-sm truncate">{p.name}</span>
+                        <span className="font-bold text-sm truncate">{localizeDefaultPlayerName(p.name, lang)}</span>
                         <span className="font-mono font-black text-xs text-amber-300 shrink-0">
                           {p.hasBingo ? `🏆 ${p.linesCompleted} ${ax.musicLinesSuffix}` : `${p.markedCount}${ax.musicMarksSuffix}`}
                         </span>
@@ -1560,7 +1612,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                     </div>
                     <div className="font-heading font-black text-sm text-white leading-snug">
                       {currentBall
-                        ? `«${currentBall.affirmation}»`
+                        ? `«${txPrompt(currentBall.affirmation)}»`
                         : ax.pressDrawToStart}
                     </div>
                     <div className="text-[11px] font-mono text-amber-300/75 mt-0.5">
@@ -1623,7 +1675,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                       key={idx}
                       className="w-6 h-6 rounded-full flex items-center justify-center text-white font-bold text-[10px] shadow border border-white/30"
                       style={{ backgroundColor: b.color }}
-                      title={`${b.letter}-${b.number}: ${b.affirmation}`}
+                      title={`${b.letter}-${b.number}: ${txPrompt(b.affirmation)}`}
                     >
                       {b.number}
                     </div>
@@ -1669,7 +1721,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                       className="w-2.5 h-2.5 rounded-full inline-block"
                       style={{ backgroundColor: p.avatarColor }}
                     />
-                    <span>{p.name}</span>
+                    <span>{localizeDefaultPlayerName(p.name, lang)}</span>
                     {p.hasBingo && <span className="text-xs">🏆</span>}
                     {p.linesCompleted > 0 && !p.hasBingo && (
                       <span className="text-3xs bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded-full font-bold">
@@ -1720,7 +1772,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                       </div>
                       <div>
                         <div className="font-heading font-black text-base text-amber-100 flex items-center gap-2">
-                          <span>{player.name}</span>
+                          <span>{localizeDefaultPlayerName(player.name, lang)}</span>
                           {player.hasBingo && (
                             <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-3xs font-black animate-pulse">
                               BINGO! 🏆
@@ -1775,7 +1827,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                               key={cell.id || `${rIdx}-${cIdx}`}
                               role="button"
                               tabIndex={0}
-                              title={`${cell.letter ? `${cell.letter}-` : ''}${cell.number ?? ''}: ${cell.text}`}
+                              title={`${cell.letter ? `${cell.letter}-` : ''}${cell.number ?? ''}: ${txPrompt(cell.text)}`}
                               onClick={() => {
                                 if (onToggleCell && !cell.isFreeSpace) {
                                   sounds.playClick();
@@ -1831,7 +1883,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                                         : 'text-amber-100/90'
                                     }`}
                                   >
-                                    {cell.text}
+                                    {txPrompt(cell.text)}
                                   </div>
                                 )}
                               </div>
@@ -1841,7 +1893,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                                 <div className="w-full flex items-center justify-between text-[8px] text-emerald-200 font-extrabold pt-0.5 border-t border-emerald-400/30">
                                   <span>❤️ {ax.markedLabel}</span>
                                   {cell.markedBy && (
-                                    <span className="truncate max-w-[50px]">{cell.markedBy}</span>
+                                    <span className="truncate max-w-[50px]">{localizeDefaultPlayerName(cell.markedBy, lang)}</span>
                                   )}
                                 </div>
                               )}
@@ -1894,7 +1946,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                     key={idx}
                     className="w-8 h-8 rounded-full flex items-center justify-center text-white font-bold text-2xs shadow border border-white/40"
                     style={{ backgroundColor: b.color }}
-                    title={`${b.letter}-${b.number}: ${b.affirmation}`}
+                    title={`${b.letter}-${b.number}: ${txPrompt(b.affirmation)}`}
                   >
                     {b.number}
                   </div>
@@ -1969,9 +2021,9 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                       key={idx}
                       className="p-2.5 rounded-xl bg-black/40 border border-amber-500/20 text-xs shrink-0 max-w-xs"
                     >
-                      <div className="font-semibold text-amber-200 truncate">{s.text}</div>
+                      <div className="font-semibold text-amber-200 truncate">{txPrompt(s.text)}</div>
                       <div className="text-3xs text-amber-300/80 mt-0.5">
-                        {s.player} {s.partner ? `${ax.togetherWith} ${s.partner}` : ''}
+                        {localizeDefaultPlayerName(s.player, lang)} {s.partner ? `${ax.togetherWith} ${localizeDefaultPlayerName(s.partner, lang)}` : ''}
                       </div>
                     </div>
                   ))}
@@ -2008,7 +2060,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                     {currentBall.number}
                   </span>
                   <span className="font-heading font-bold text-amber-200 text-sm hidden sm:inline">
-                    {currentBall.letter}-{currentBall.number} ({currentBall.affirmation})
+                    {currentBall.letter}-{currentBall.number} ({txPrompt(currentBall.affirmation)})
                   </span>
                 </div>
               )}
@@ -2096,10 +2148,10 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                     key={idx}
                     className="p-4 rounded-2xl bg-black/40 border border-amber-500/20 text-xs space-y-1"
                   >
-                    <div className="font-bold text-amber-300 text-sm">{s.text}</div>
+                    <div className="font-bold text-amber-300 text-sm">{txPrompt(s.text)}</div>
                     {s.partner && (
                       <div className="text-amber-200 font-semibold">
-                        {s.player} {ax.togetherWith} <strong className="text-white">{s.partner}</strong>
+                        {localizeDefaultPlayerName(s.player, lang)} {ax.togetherWith} <strong className="text-white">{localizeDefaultPlayerName(s.partner, lang)}</strong>
                       </div>
                     )}
                     {s.note && (
@@ -2175,7 +2227,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
                       </div>
                       <div>
                         <div className="font-heading font-bold text-base text-amber-100 flex items-center gap-2">
-                          <span>{p.name}</span>
+                          <span>{localizeDefaultPlayerName(p.name, lang)}</span>
                           {p.hasBingo && (
                             <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-2xs font-black">
                               {ax.bingoWinnerBadge}

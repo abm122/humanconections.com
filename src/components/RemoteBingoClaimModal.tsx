@@ -11,6 +11,7 @@ import {
   formatMilestoneLabel,
   getBingoUiTexts,
   localizeBingoPattern,
+  localizeDefaultPlayerName,
 } from '../services/bingoUiI18n';
 import { WinnerTask } from '../data/winnerTasks';
 
@@ -171,7 +172,7 @@ export const RemoteBingoClaimModal: React.FC<RemoteBingoClaimModalProps> = ({
               {ui.shoutedBannerMid} {tierLabel} {ui.shoutedBannerSuffix}
             </div>
             <div className="font-heading font-black text-2xl sm:text-3xl text-amber-100 tracking-wide">
-              {claim.playerName}
+              {localizeDefaultPlayerName(claim.playerName, lang)}
             </div>
             <div className="text-xs text-emerald-400 font-mono font-bold flex flex-wrap items-center justify-center gap-1.5 pt-1">
               <span>🎯 {ui.claimModalPatternLabel}</span>

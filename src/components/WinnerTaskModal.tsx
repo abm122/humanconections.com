@@ -8,7 +8,11 @@ import { WinnerTask } from '../data/winnerTasks';
 import { sounds } from '../audio/soundEngine';
 import { GoldenCoinLogo } from './GoldenCoinLogo';
 import { useTranslation } from '../services/i18n';
-import { formatMilestoneLabel, getBingoUiTexts } from '../services/bingoUiI18n';
+import {
+  formatMilestoneLabel,
+  getBingoUiTexts,
+  localizeDefaultPlayerName,
+} from '../services/bingoUiI18n';
 
 interface WinnerTaskModalProps {
   isOpen: boolean;
@@ -66,7 +70,7 @@ export const WinnerTaskModal: React.FC<WinnerTaskModalProps> = ({
           </div>
 
           <h2 className="font-display text-2xl sm:text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-300 to-amber-500 mt-2">
-            {winnerName} — {tierLabel}!
+            {localizeDefaultPlayerName(winnerName, lang)} — {tierLabel}!
           </h2>
         </div>
 

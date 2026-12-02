@@ -9,7 +9,7 @@ import type { QuizEdition } from '../data/quizQuestions';
 import { sounds } from '../audio/soundEngine';
 import { useTranslation } from '../services/i18n';
 import { getTitleScreenTexts } from '../services/titleScreenI18n';
-import { getBingoUiTexts } from '../services/bingoUiI18n';
+import { getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
 import { getTitleExtraTexts } from '../services/titleExtraI18n';
 import { LanguageSelector } from './LanguageSelector';
 import { GoldenCoinLogo } from './GoldenCoinLogo';
@@ -242,10 +242,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [previewUncalled, setPreviewUncalled] = useState<CalledBall[]>(() => {
     const letters: ('B' | 'I' | 'N' | 'G' | 'O')[] = ['B', 'I', 'N', 'G', 'O'];
     const colors = ['#ef4444', '#3b82f6', '#f59e0b', '#10b981', '#8b5cf6'];
-    const affirmations = [
-      'Glede & varme', 'Lagånd & heiarop', 'Et vennlig smil',
-      'Allsang & musikk', 'Hjertevarme', 'Hverdagsgnist',
-    ];
+    const affirmations = ui.previewAffirmations;
     const list: CalledBall[] = [];
     for (let i = 1; i <= 75; i++) {
       const col = Math.floor((i - 1) / 15);
@@ -262,6 +259,31 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [previewCalled, setPreviewCalled] = useState<CalledBall[]>([]);
   const [isPreviewAuto, setIsPreviewAuto] = useState<boolean>(false);
   const [previewScrambleTrigger, setPreviewScrambleTrigger] = useState<number>(0);
+
+  useEffect(() => {
+    const affirmations = getBingoUiTexts(lang).previewAffirmations;
+    setPreviewUncalled((prev) =>
+      prev.map((b) => ({
+        ...b,
+        affirmation: affirmations[b.number % affirmations.length],
+      }))
+    );
+    setPreviewCalled((prev) =>
+      prev.map((b) => ({
+        ...b,
+        affirmation: affirmations[b.number % affirmations.length],
+      }))
+    );
+    setPlayerNames((prev) => {
+      let changed = false;
+      const next = prev.map((n) => {
+        const loc = localizeDefaultPlayerName(n, lang);
+        if (loc !== n) changed = true;
+        return loc;
+      });
+      return changed ? next : prev;
+    });
+  }, [lang]);
 
   const handlePreviewBallDrawn = (ball: CalledBall) => {
     setPreviewCalled((prev) => [...prev, ball]);

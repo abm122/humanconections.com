@@ -4,6 +4,7 @@
  */
 
 import { i18n, SupportedLanguage, SUPPORTED_LANGUAGES } from '../services/i18n';
+import { getBingoUiTexts } from '../services/bingoUiI18n';
 import { formatBingoBallSpeech } from './bingoSpeechText';
 
 export interface PauseTrack {
@@ -1025,7 +1026,7 @@ class SoundEngine {
             this.serverTtsCooldownUntil = Date.now() + 3000;
             this.emitSpeechNotice({
               type: 'error',
-              message: errBody?.error || 'Kunne ikke spille av servertale akkurat nå.',
+              message: errBody?.error || getBingoUiTexts(lang).serverTtsErrorFallback,
             });
           }
 

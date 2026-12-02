@@ -5054,7 +5054,8 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
     voice: 'Kore',
   },
   ti: {
-    style: 'Speak strictly in natural Tigrinya (ትግርኛ, ti-ER) as a warm Bingo caller reading the Ge’ez letter and Tigrinya number words aloud. Do NOT speak English or Amharic.',
+    style:
+      'Speak strictly in clear, authentic Tigrinya (ትግርኛ, Eritrean/Ethiopian pronunciation) as a warm Bingo caller reading the Ge’ez letter and Tigrinya number words aloud. Articulate every Tigrinya syllable distinctly (ሓ, ዓ, ቐ). Do NOT speak Amharic or English.',
     voice: 'Kore',
   },
   sv: {
@@ -5082,9 +5083,11 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
 const TTS_CACHE_MAX_ENTRIES = 1200;
 const TTS_DISK_CACHE_DIR = path.join(ROOM_DATA_DIR, 'tts-cache');
 const ttsAudioCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+const ttsFallbackMemoryCache = new Map<string, { buffer: Buffer; mimeType: string; expiresAt: number }>();
 const ttsInFlight = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
 let cachedTtsGenAi: { apiKey: string; client: GoogleGenAI } | null = null;
-let ttsQuotaCooldownUntil = 0;
+let ttsLiteCooldownUntil = 0;
+let ttsFlashCooldownUntil = 0;
 let ttsLastQuotaLogAt = 0;
 
 function getTtsDiskCachePaths(lang: string, cacheKey: string): { wav: string; mp3: string } {
@@ -5141,7 +5144,9 @@ function normalizeTigrinyaForEthiopicTts(input: string): string {
     'ቘ': 'ቆ', 'ቚ': 'ቁ', 'ቛ': 'ቋ', 'ቜ': 'ቄ', 'ቝ': 'ቅ',
     'ዀ': 'ኮ', 'ዂ': 'ኩ', 'ዃ': 'ኳ', 'ዄ': 'ኬ', 'ዅ': 'ክ',
   };
-  return input.replace(/[ሐ-ሖዐ-ዖቐ-ቖቘ-ቝዀ-ዅ]/g, (ch) => map[ch] || ch);
+  return input
+    .replace(/፣/g, ', ')
+    .replace(/[ሐ-ሖዐ-ዖቐ-ቖቘ-ቝዀ-ዅ]/g, (ch) => map[ch] || ch);
 }
 
 function splitTextForFallbackTts(text: string, maxLen = 175): string[] {
@@ -5348,80 +5353,116 @@ app.post('/api/tts/speak', async (req, res) => {
 
   const profile = TTS_LANGUAGE_PROFILES[lang];
   const ai = getGeminiTtsClient();
-  const canTryGemini = Boolean(ai) && Date.now() >= ttsQuotaCooldownUntil;
+  const now = Date.now();
+  const canTryLite = Boolean(ai) && now >= ttsLiteCooldownUntil;
+  const canTryFlash = Boolean(ai) && now >= ttsFlashCooldownUntil;
 
-  const runGenerateAudio = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
-    if (!canTryGemini || !ai) {
-      const fb = await synthesizeFallbackTts(rawText, lang);
-      cacheTtsAudio(cacheKey, fb);
-      writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
-      return fb;
+  // If Gemini is temporarily cooling down, check short-lived fallback memory cache before re-fetching
+  if (ai && !canTryLite && !canTryFlash) {
+    const shortCached = ttsFallbackMemoryCache.get(cacheKey);
+    if (shortCached && shortCached.expiresAt > now) {
+      res.setHeader('Content-Type', shortCached.mimeType);
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.send(shortCached.buffer);
     }
+  }
 
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: rawText,
-                speechMetadata: {
-                  style: profile.style,
-                },
+  const tryGeminiModel = async (
+    client: GoogleGenAI,
+    model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'
+  ): Promise<{ buffer: Buffer; mimeType: string }> => {
+    const response = await client.models.generateContent({
+      model,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: rawText,
+              speechMetadata: {
+                style: profile.style,
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: profile.voice },
             },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: profile.voice },
           },
         },
-      });
+      },
+    });
 
-      const part = response.candidates?.[0]?.content?.parts?.[0];
-      const base64Audio = part?.inlineData?.data;
-      const rawMime = part?.inlineData?.mimeType || 'audio/wav';
-      if (!base64Audio) {
-        throw new Error('No audio returned from TTS model.');
-      }
+    const part = response.candidates?.[0]?.content?.parts?.[0];
+    const base64Audio = part?.inlineData?.data;
+    const rawMime = part?.inlineData?.mimeType || 'audio/wav';
+    if (!base64Audio) {
+      throw new Error('No audio returned from TTS model.');
+    }
 
-      const rawBuffer = Buffer.from(base64Audio, 'base64');
-      const hasRiffHeader = rawBuffer.length >= 4 && rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF';
-      const isRawPcm = !hasRiffHeader && /audio\/l16|audio\/pcm/i.test(rawMime);
-      const finalBuffer = isRawPcm ? wrapPcm16MonoAsWav(rawBuffer, 24000) : rawBuffer;
-      const finalMime = hasRiffHeader || isRawPcm ? 'audio/wav' : rawMime;
+    const rawBuffer = Buffer.from(base64Audio, 'base64');
+    const hasRiffHeader = rawBuffer.length >= 4 && rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF';
+    const isRawPcm = !hasRiffHeader && /audio\/l16|audio\/pcm/i.test(rawMime);
+    const finalBuffer = isRawPcm ? wrapPcm16MonoAsWav(rawBuffer, 24000) : rawBuffer;
+    const finalMime = hasRiffHeader || isRawPcm ? 'audio/wav' : rawMime;
 
-      const entry = { buffer: finalBuffer, mimeType: finalMime };
-      cacheTtsAudio(cacheKey, entry);
-      if (finalMime === 'audio/wav') {
-        writeTtsDiskCache(lang, cacheKey, finalBuffer, finalMime);
-      }
-      return entry;
-    } catch (geminiErr) {
-      const parsed = parseGeminiTtsError(geminiErr);
-      if (parsed.isQuota) {
-        const cooldownMs = Math.max(8000, Math.min(parsed.retryDelayMs + 500, 65000));
-        ttsQuotaCooldownUntil = Date.now() + cooldownMs;
-        if (Date.now() - ttsLastQuotaLogAt > 15000) {
-          ttsLastQuotaLogAt = Date.now();
-          console.warn(`Gemini TTS quota cooldown (${Math.ceil(cooldownMs / 1000)}s); using server fallback TTS.`);
+    const entry = { buffer: finalBuffer, mimeType: finalMime };
+    cacheTtsAudio(cacheKey, entry);
+    if (finalMime === 'audio/wav') {
+      writeTtsDiskCache(lang, cacheKey, finalBuffer, finalMime);
+    }
+    return entry;
+  };
+
+  const runGenerateAudio = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
+    const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
+    if (ai) {
+      if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
+      if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
+    }
+
+    for (const model of modelsToTry) {
+      try {
+        return await tryGeminiModel(ai!, model);
+      } catch (geminiErr) {
+        const parsed = parseGeminiTtsError(geminiErr);
+        const cooldownMs = parsed.isQuota
+          ? Math.max(8000, Math.min(parsed.retryDelayMs + 500, 65000))
+          : parsed.isAuth
+          ? 60000
+          : 5000;
+        if (model === 'gemini-3.8-flash-lite-tts') {
+          ttsLiteCooldownUntil = Date.now() + cooldownMs;
+        } else {
+          ttsFlashCooldownUntil = Date.now() + cooldownMs;
         }
-      } else if (parsed.isAuth) {
-        ttsQuotaCooldownUntil = Date.now() + 60000;
+        if (parsed.isQuota && Date.now() - ttsLastQuotaLogAt > 15000) {
+          ttsLastQuotaLogAt = Date.now();
+          console.warn(`${model} quota cooldown (${Math.ceil(cooldownMs / 1000)}s); failing over cleanly.`);
+        }
       }
+    }
 
-      // Automatic real speech fallback so nb, ti, sv, ar, en, de, es, fr ALWAYS speak clearly
-      const fb = await synthesizeFallbackTts(rawText, lang);
+    // Automatic real speech fallback so nb, ti, sv, ar, en, de, es, fr ALWAYS speak clearly.
+    // When Gemini API key is configured, store fallback only in short-TTL memory cache so native Gemini WAV upgrades automatically after cooldown.
+    const fb = await synthesizeFallbackTts(rawText, lang);
+    if (!ai) {
       cacheTtsAudio(cacheKey, fb);
       writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
-      return fb;
+    } else {
+      ttsFallbackMemoryCache.set(cacheKey, {
+        ...fb,
+        expiresAt: Date.now() + 45000,
+      });
+      if (ttsFallbackMemoryCache.size > 200) {
+        const oldest = ttsFallbackMemoryCache.keys().next().value;
+        if (oldest) ttsFallbackMemoryCache.delete(oldest);
+      }
     }
+    return fb;
   };
 
   try {
@@ -5495,7 +5536,11 @@ function writeQuizI18nDiskCache(lang: string, cacheKey: string, value: Record<st
   }
 }
 
-async function translateLinesBatchGtx(lines: string[], targetLang: string): Promise<string[]> {
+async function translateLinesBatchGtx(
+  lines: string[],
+  targetLang: string,
+  sourceLang = 'nb'
+): Promise<string[]> {
   if (lines.length === 0) return [];
   const safeLines = lines.map((l) => String(l || '').replace(/[\r\n]+/g, ' ').trim());
   const nonEmptyIndices: number[] = [];
@@ -5509,9 +5554,9 @@ async function translateLinesBatchGtx(lines: string[], targetLang: string): Prom
   if (payloadLines.length === 0) return safeLines;
 
   const joined = payloadLines.join('\n');
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=nb&tl=${encodeURIComponent(
-    targetLang
-  )}&dt=t&q=${encodeURIComponent(joined)}`;
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+    sourceLang
+  )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
   const resp = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -5681,6 +5726,76 @@ app.post('/api/quiz/translate', async (req, res) => {
   } catch {
     // Graceful fallback: return original fields rather than failing UI
     return res.json({ ok: true, translated: fields, fallback: true });
+  }
+});
+
+// Batch-translate Bingo theme titles & English prompts into any of the 8 menu languages
+const BINGO_TARGET_LANG_NAMES: Record<string, string> = {
+  ...TARGET_LANG_NAMES,
+  nb: 'Norwegian Bokmål (Norsk Bokmål)',
+};
+
+app.post('/api/bingo/translate-lines', async (req, res) => {
+  const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'en';
+  const lang = Object.prototype.hasOwnProperty.call(BINGO_TARGET_LANG_NAMES, rawLang) ? rawLang : 'en';
+  const rawLines = Array.isArray(req.body?.lines) ? req.body.lines : null;
+  if (!rawLines || rawLines.length === 0) {
+    return res.status(400).json({ error: 'Missing lines.' });
+  }
+  const lines = rawLines.slice(0, 60).map((item: unknown) => String(item ?? '').trim());
+  if (lang === 'en') {
+    return res.json({ ok: true, translated: lines });
+  }
+
+  const cacheKey = `bingo:${lang}:${JSON.stringify(lines)}`;
+  const cached = quizTranslationMemoryCache.get(cacheKey) || readQuizI18nDiskCache(lang, cacheKey);
+  if (cached && Array.isArray(cached.lines)) {
+    quizTranslationMemoryCache.set(cacheKey, cached);
+    return res.json({ ok: true, translated: cached.lines });
+  }
+
+  try {
+    const ai = getGeminiTtsClient();
+    if (ai) {
+      try {
+        const targetName = BINGO_TARGET_LANG_NAMES[lang];
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Translate each string in this JSON array naturally and warmly into ${targetName} for a social community Bingo game. Keep the exact array length and order. Return ONLY a JSON array of strings.\n\n${JSON.stringify(
+                    lines
+                  )}`,
+                },
+              ],
+            },
+          ],
+          config: { responseMimeType: 'application/json' },
+        });
+        const raw = response.text || '';
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (Array.isArray(parsed) && parsed.length === lines.length) {
+          const out = parsed.map((item, idx) => (typeof item === 'string' && item.trim() ? item.trim() : lines[idx]));
+          const entry = { lines: out };
+          quizTranslationMemoryCache.set(cacheKey, entry);
+          writeQuizI18nDiskCache(lang, cacheKey, entry);
+          return res.json({ ok: true, translated: out });
+        }
+      } catch {
+        // Fallback to GTX batch translator below
+      }
+    }
+
+    const translated = await translateLinesBatchGtx(lines, lang, 'en');
+    const entry = { lines: translated };
+    quizTranslationMemoryCache.set(cacheKey, entry);
+    writeQuizI18nDiskCache(lang, cacheKey, entry);
+    return res.json({ ok: true, translated });
+  } catch {
+    return res.json({ ok: true, translated: lines, fallback: true });
   }
 });
 
