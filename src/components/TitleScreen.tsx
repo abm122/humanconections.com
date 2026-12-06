@@ -861,7 +861,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
             )}
 
-            {(onOpenQuiz || onOpenMemory || onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom) && (
+            {(onOpenQuiz || onOpenMemory || onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom || onOpenIqTest) && (
               <div className="relative" ref={quizMenuRef}>
                 <button
                   type="button"
@@ -959,11 +959,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         </button>
                       </>
                     )}
-                    {(onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom) && (
+                    {(onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom || onOpenIqTest) && (
                       <>
                         <div className="h-px bg-purple-400/25 my-1" />
                         <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-cyan-300/80">
-                          Lagspill &amp; Escape Room
+                          Lagspill, Escape Room &amp; IQ
                         </div>
                         {onOpenHintQuiz && (
                           <button
