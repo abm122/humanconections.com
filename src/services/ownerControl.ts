@@ -24,6 +24,7 @@ import { BingoTheme } from '../types/bingo';
 import { monetization, OwnerMonetizationSettings } from './monetization';
 import { socialSocket } from './socialSocket';
 import { firebasePersistence, CloudPublicConfig } from './firebasePersistence';
+import { safeFetchJson } from './safeFetch';
 
 export interface StartPanelDefaults {
   defaultMode: 'ALL_IN_ONE' | 'HUMAN_BINGO' | 'CALLER_CAGE' | 'PASS_PLAY';
@@ -80,6 +81,7 @@ export interface OwnerProfile {
 const OWNER_PROFILE_KEY = 'joypulse_owner_profile';
 const OWNER_TAB_UNLOCK_KEY = 'joypulse_owner_tab_unlocked';
 const OWNER_TAB_TOKEN_KEY = 'joypulse_owner_tab_token';
+const OWNER_TRIAL_SUPPRESS_KEY = 'joypulse_owner_trial_suppress';
 const ANNOUNCEMENTS_KEY = 'joypulse_owner_announcements';
 const BANNED_PARTICIPANTS_KEY = 'joypulse_banned_participants';
 const OWNER_STATS_KEY = 'joypulse_owner_analytics';
@@ -186,15 +188,39 @@ class OwnerControlService {
   private cloudLastError: string | null = null;
   private cloudLastSyncedAt: number | null = null;
   private cloudSyncPromise: Promise<void> | null = null;
+  private ensureTokenPromise: Promise<string | null> | null = null;
   private pinModifiedLocally = false;
+  private suppressAutoUnlock = false;
 
   constructor() {
+    if (typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const hasTrialParam = Boolean(
+          (params.get('provepass') || params.get('pass') || '').trim()
+        );
+        if (hasTrialParam || window.sessionStorage.getItem(OWNER_TRIAL_SUPPRESS_KEY) === '1') {
+          this.suppressAutoUnlock = true;
+          window.sessionStorage.setItem(OWNER_TRIAL_SUPPRESS_KEY, '1');
+          window.sessionStorage.removeItem(OWNER_TAB_UNLOCK_KEY);
+          window.sessionStorage.removeItem(OWNER_TAB_TOKEN_KEY);
+        }
+      } catch {
+        // ignore
+      }
+    }
     this.profile = this.loadProfile();
-    this.ownerToken = this.loadTabOwnerToken();
+    if (this.suppressAutoUnlock) {
+      this.profile.isUnlocked = false;
+    }
+    this.ownerToken = this.suppressAutoUnlock ? null : this.loadTabOwnerToken();
     this.announcements = this.loadAnnouncements();
     this.bannedParticipants = this.loadBanned();
     this.analytics = this.loadAnalytics();
     if (typeof window !== 'undefined') {
+      if (this.ownerToken) {
+        socialSocket.setOwnerToken(this.ownerToken);
+      }
       void this.syncFromServer();
       firebasePersistence.startPublicConfigListener((cfg) => {
         this.applyCloudPublicConfig(cfg);
@@ -213,6 +239,50 @@ class OwnerControlService {
     }
   }
 
+  public isAutoUnlockSuppressed(): boolean {
+    if (this.suppressAutoUnlock) return true;
+    try {
+      if (typeof window !== 'undefined') {
+        if (window.sessionStorage.getItem(OWNER_TRIAL_SUPPRESS_KEY) === '1') {
+          return true;
+        }
+        const rawSession = window.localStorage.getItem('joypulse_event_session');
+        if (rawSession && window.sessionStorage.getItem(OWNER_TAB_UNLOCK_KEY) !== 'true') {
+          const parsed = JSON.parse(rawSession);
+          if (parsed?.invitedPassCode && parsed?.hasPaidAccess && !parsed?.isExpired) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  public suppressAutoUnlockForTrialPass() {
+    this.suppressAutoUnlock = true;
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(OWNER_TRIAL_SUPPRESS_KEY, '1');
+      }
+    } catch {
+      // ignore
+    }
+    this.lockAdmin();
+  }
+
+  public clearTrialSuppression() {
+    this.suppressAutoUnlock = false;
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem(OWNER_TRIAL_SUPPRESS_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   private loadTabOwnerToken(): string | null {
     try {
       if (typeof window !== 'undefined' && this.profile.isUnlocked) {
@@ -226,6 +296,7 @@ class OwnerControlService {
 
   private setTabOwnerToken(token: string | null) {
     this.ownerToken = token;
+    socialSocket.setOwnerToken(token);
     try {
       if (typeof window !== 'undefined') {
         if (token) {
@@ -245,6 +316,78 @@ class OwnerControlService {
 
   public hasServerAdminToken(): boolean {
     return Boolean(this.ownerToken);
+  }
+
+  public async ensureServerOwnerToken(forceRefresh = false): Promise<string | null> {
+    if (this.isAutoUnlockSuppressed()) {
+      return null;
+    }
+    if (this.ownerToken && !forceRefresh) {
+      return this.ownerToken;
+    }
+    if (this.cloudSyncPromise) {
+      try {
+        await this.cloudSyncPromise;
+      } catch {
+        // ignore
+      }
+      if (this.ownerToken && !forceRefresh) {
+        return this.ownerToken;
+      }
+    }
+    if (!this.isUnlocked()) {
+      return null;
+    }
+    if (this.ensureTokenPromise) {
+      return this.ensureTokenPromise;
+    }
+
+    this.ensureTokenPromise = (async () => {
+      try {
+        if (firebasePersistence.isAdminSignedIn()) {
+          const curSettings = monetization.getSettings();
+          await this.syncSecretsToBackendServer({
+            ownerUid: firebasePersistence.getCurrentFirebaseUser()?.uid || '',
+            ownerName: this.profile.name,
+            email: this.profile.email,
+            phoneOrVipps: this.profile.phoneOrVipps,
+            bankAccount: this.profile.bankAccount,
+            payoutEmail: curSettings.payoutEmail,
+            pin: this.profile.pin || '2026',
+          });
+          if (this.ownerToken) {
+            return this.ownerToken;
+          }
+        }
+
+        const pin = (this.profile.pin || '2026').trim();
+        if (!pin) return this.ownerToken;
+
+        const res = await safeFetchJson<{
+          valid?: boolean;
+          ownerToken?: string;
+        }>(
+          '/api/owner/verify-pin',
+          {
+            method: 'POST',
+            body: JSON.stringify({ pin }),
+          },
+          { retries: 2 }
+        );
+        if (res.ok && res.data?.valid && res.data?.ownerToken) {
+          this.setTabOwnerToken(res.data.ownerToken);
+          this.notify();
+          return res.data.ownerToken;
+        }
+      } catch {
+        // keep current token state
+      } finally {
+        this.ensureTokenPromise = null;
+      }
+      return this.ownerToken;
+    })();
+
+    return this.ensureTokenPromise;
   }
 
   public getCloudStatus(): {
@@ -306,6 +449,11 @@ class OwnerControlService {
   }
 
   private async handleFirebaseAuthChange(): Promise<void> {
+    if (this.isAutoUnlockSuppressed()) {
+      this.cloudLastError = null;
+      this.notify();
+      return;
+    }
     if (!firebasePersistence.isAdminSignedIn()) {
       this.cloudLastError = null;
       this.notify();
@@ -448,45 +596,46 @@ class OwnerControlService {
     if (!idToken) return;
     try {
       const m = monetization.getSettings();
-      const res = await fetch('/api/owner/sync-from-firebase', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          secrets,
-          publicConfig: {
-            appTitle: this.profile.appTitle,
-            appSubtitle: this.profile.appSubtitle,
-            customWinnerTaskLine1: this.profile.customWinnerTaskLine1,
-            customWinnerTaskLine2: this.profile.customWinnerTaskLine2,
-            customWinnerTaskBingo: this.profile.customWinnerTaskBingo,
-            categoryOrder: this.profile.categoryOrder,
-            startPanelDefaults: this.profile.startPanelDefaults || DEFAULT_START_PANEL_DEFAULTS,
-            layoutPrefs: this.profile.layoutPrefs || DEFAULT_LAYOUT_PREFS,
-            visibleModules: this.profile.visibleModules,
-            isMonetizationActive: m.isMonetizationActive,
-            commissionPercent: m.commissionPercent,
-            fixedFeePerPlayer: m.fixedFeePerPlayer,
-            eventPassPrice: m.eventPassPrice,
-            proBigScreenPrice: m.proBigScreenPrice,
-            eventExtensionPrice: m.eventExtensionPrice,
-            price20MinTrial: m.price20MinTrial,
-            price1Hour: m.price1Hour,
-            price2Hours: m.price2Hours,
-            price3Hours: m.price3Hours,
-            price4Hours: m.price4Hours,
-            priceFullDay: m.priceFullDay,
+      const res = await safeFetchJson<{ ownerToken?: string }>(
+        '/api/owner/sync-from-firebase',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
           },
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.ownerToken) {
-          this.setTabOwnerToken(data.ownerToken);
-          this.notify();
-        }
+          body: JSON.stringify({
+            secrets,
+            publicConfig: {
+              appTitle: this.profile.appTitle,
+              appSubtitle: this.profile.appSubtitle,
+              customWinnerTaskLine1: this.profile.customWinnerTaskLine1,
+              customWinnerTaskLine2: this.profile.customWinnerTaskLine2,
+              customWinnerTaskBingo: this.profile.customWinnerTaskBingo,
+              categoryOrder: this.profile.categoryOrder,
+              startPanelDefaults: this.profile.startPanelDefaults || DEFAULT_START_PANEL_DEFAULTS,
+              layoutPrefs: this.profile.layoutPrefs || DEFAULT_LAYOUT_PREFS,
+              visibleModules: this.profile.visibleModules,
+              isMonetizationActive: m.isMonetizationActive,
+              commissionPercent: m.commissionPercent,
+              fixedFeePerPlayer: m.fixedFeePerPlayer,
+              eventPassPrice: m.eventPassPrice,
+              proBigScreenPrice: m.proBigScreenPrice,
+              eventExtensionPrice: m.eventExtensionPrice,
+              price20MinTrial: m.price20MinTrial,
+              price1Hour: m.price1Hour,
+              price2Hours: m.price2Hours,
+              price3Hours: m.price3Hours,
+              price4Hours: m.price4Hours,
+              priceFullDay: m.priceFullDay,
+            },
+          }),
+        },
+        { retries: 2 }
+      );
+      if (res.ok && res.data?.ownerToken) {
+        this.setTabOwnerToken(res.data.ownerToken);
+        this.notify();
       }
     } catch {
       // Transient backend sync errors ignored
@@ -497,6 +646,9 @@ class OwnerControlService {
     success: boolean;
     error?: string;
   }> {
+    if (unlockAfterSignIn) {
+      this.clearTrialSuppression();
+    }
     if (unlockAfterSignIn && firebasePersistence.isAdminSignedIn()) {
       this.profile.isUnlocked = true;
       await this.handleFirebaseAuthChange();
@@ -574,16 +726,17 @@ class OwnerControlService {
   public async syncFromServer(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      const res = await fetch('/api/owner/public-config', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.success) {
-        if (data.profilePublic) {
-          this.applyServerProfile(data.profilePublic);
-        }
-        if (data.pricingSettings) {
-          monetization.applyServerSettings(data.pricingSettings);
-        }
+      const res = await safeFetchJson<{
+        success?: boolean;
+        profilePublic?: Partial<OwnerProfile>;
+        pricingSettings?: any;
+      }>('/api/owner/public-config', { method: 'GET' }, { retries: 2 });
+      if (!res.ok || !res.data?.success) return;
+      if (res.data.profilePublic) {
+        this.applyServerProfile(res.data.profilePublic);
+      }
+      if (res.data.pricingSettings) {
+        monetization.applyServerSettings(res.data.pricingSettings);
       }
     } catch {
       // Keep local fallback when server unreachable
@@ -761,14 +914,23 @@ class OwnerControlService {
       }
     }
     try {
-      const res = await fetch('/api/owner/verify-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: trimmed }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.valid) {
+      const res = await safeFetchJson<{
+        valid?: boolean;
+        ownerToken?: string;
+        profile?: Partial<OwnerProfile>;
+        pricingSettings?: any;
+      }>(
+        '/api/owner/verify-pin',
+        {
+          method: 'POST',
+          body: JSON.stringify({ pin: trimmed }),
+        },
+        { retries: 2 }
+      );
+      if (res.ok && res.data) {
+        const data = res.data;
+        if (data.valid) {
+          this.clearTrialSuppression();
           this.setTabOwnerToken(data.ownerToken || null);
           if (data.profile) {
             this.profile = {
@@ -802,6 +964,7 @@ class OwnerControlService {
   public verifyPin(enteredPin: string): boolean {
     const trimmed = (enteredPin || '').trim();
     if (trimmed === this.profile.pin || (!this.profile.pin && trimmed === '2026')) {
+      this.clearTrialSuppression();
       this.profile.isUnlocked = true;
       this.saveProfile();
       return true;
@@ -821,20 +984,31 @@ class OwnerControlService {
     }
 
     try {
-      const res = await fetch('/api/owner/change-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          currentPin: trimmedCurrent,
-          newPin: trimmedNew,
-          ownerToken: this.ownerToken,
-        }),
-      });
-      const data = await res.json();
+      const res = await safeFetchJson<{
+        success?: boolean;
+        ownerToken?: string;
+        message?: string;
+        error?: string;
+      }>(
+        '/api/owner/change-pin',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            currentPin: trimmedCurrent,
+            newPin: trimmedNew,
+            ownerToken: this.ownerToken,
+          }),
+        },
+        {
+          retries: 2,
+          fallbackError: 'Kunne ikke oppdatere PIN-koden på serveren.',
+        }
+      );
+      const data = res.data;
       if (!res.ok || !data?.success) {
         return {
           success: false,
-          message: data?.message || 'Kunne ikke oppdatere PIN-koden på serveren.',
+          message: data?.message || data?.error || res.errorMessage || 'Kunne ikke oppdatere PIN-koden på serveren.',
         };
       }
       if (data.ownerToken) {
@@ -922,22 +1096,35 @@ class OwnerControlService {
     }
 
     try {
+      await this.ensureServerOwnerToken();
       const currentSettings = monetization.getSettings();
-      const res = await fetch('/api/owner/update-config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ownerToken: this.ownerToken,
-          pin: this.profile.pin,
-          profile: this.profile,
-          pricingSettings: currentSettings,
-        }),
-      });
-      const data = await res.json();
+      const res = await safeFetchJson<{
+        success?: boolean;
+        error?: string;
+        message?: string;
+        profilePublic?: Partial<OwnerProfile>;
+        pricingSettings?: any;
+      }>(
+        '/api/owner/update-config',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ownerToken: this.ownerToken,
+            pin: this.profile.pin,
+            profile: this.profile,
+            pricingSettings: currentSettings,
+          }),
+        },
+        {
+          retries: 2,
+          fallbackError: 'Kunne ikke lagre endringene på serveren.',
+        }
+      );
+      const data = res.data;
       if (!res.ok || !data?.success) {
         return {
           success: false,
-          error: data?.error || data?.message || 'Kunne ikke lagre endringene på serveren.',
+          error: data?.error || data?.message || res.errorMessage || 'Kunne ikke lagre endringene på serveren.',
         };
       }
       if (data.profilePublic) {
@@ -987,6 +1174,7 @@ class OwnerControlService {
   }
 
   public unlockAdmin() {
+    this.clearTrialSuppression();
     this.profile.isUnlocked = true;
     try {
       if (typeof window !== 'undefined') {
@@ -999,6 +1187,7 @@ class OwnerControlService {
   }
 
   public isUnlocked(): boolean {
+    if (this.suppressAutoUnlock) return false;
     return this.profile.isUnlocked;
   }
 
@@ -1068,15 +1257,28 @@ class OwnerControlService {
     return activeList.some((p) => p.name.trim().toLowerCase() === clean);
   }
 
-  public banParticipant(name: string, reason: string): BannedParticipant {
+  public banParticipant(
+    name: string,
+    reason: string,
+    options?: { targetUserId?: string; isOwner?: boolean }
+  ): BannedParticipant | null {
+    if (options?.isOwner || options?.targetUserId === 'usr-owner-active') {
+      return null;
+    }
     const cleanName = name.trim();
+    if (
+      this.profile.isUnlocked &&
+      cleanName.toLowerCase() === (this.profile.name || '').trim().toLowerCase()
+    ) {
+      return null;
+    }
     // Check if already active
     const activeList = this.getBannedParticipants();
     const existing = activeList.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
     if (existing) return existing;
 
     const banned: BannedParticipant = {
-      id: `ban-${Date.now()}`,
+      id: options?.targetUserId || `ban-${Date.now()}`,
       name: cleanName,
       reason: reason || 'Forstyrrende oppførsel mot fellesskapet',
       bannedAt: Date.now(),

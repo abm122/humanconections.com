@@ -58,6 +58,10 @@ interface TitleScreenProps {
   onOpenGameSelector?: () => void;
   onOpenQuiz?: (edition: QuizEdition, tab?: 'host' | 'big_screen' | 'team_play' | 'join') => void;
   onOpenMemory?: () => void;
+  onOpenHintQuiz?: () => void;
+  onOpenStoryTwister?: () => void;
+  onOpenEscapeRoom?: () => void;
+  onOpenIqTest?: () => void;
   onOpenPrivacy?: () => void;
   onQuickJoinWithCode?: (code: string, target: 'quiz' | 'bingo') => void;
   isMuted: boolean;
@@ -87,6 +91,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenGameSelector,
   onOpenQuiz,
   onOpenMemory,
+  onOpenHintQuiz,
+  onOpenStoryTwister,
+  onOpenEscapeRoom,
+  onOpenIqTest,
   onOpenPrivacy,
   onQuickJoinWithCode,
   isMuted,
@@ -445,7 +453,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', handleKeyDown);
       const params = new URLSearchParams(window.location.search);
-      const hasInviteCode = params.has('kode') || params.has('code') || params.has('join');
+      const hasInviteCode =
+        params.has('kode') ||
+        params.has('code') ||
+        params.has('join') ||
+        params.has('provepass') ||
+        params.has('pass');
       if (
         !hasInviteCode &&
         !remoteBingo.getIsRemotePlayer() &&
@@ -472,7 +485,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     setCustomCountInput(String(clamped));
   };
 
-  const isOwnerUser = (authUser.isAuthenticated && authUser.role === 'owner') || ownerProfile.isUnlocked;
+  const isOwnerUser =
+    !ownerControl.isAutoUnlockSuppressed() &&
+    ((authUser.isAuthenticated && authUser.role === 'owner') || ownerProfile.isUnlocked);
   const hasFullPaid = (authUser.isAuthenticated && sessionTimer.hasFullPaidAccess()) || isOwnerUser;
   const hasPaidSession = (authUser.isAuthenticated && sessionTimer.hasPaidAccess()) || isOwnerUser;
 
@@ -846,7 +861,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
             )}
 
-            {(onOpenQuiz || onOpenMemory) && (
+            {(onOpenQuiz || onOpenMemory || onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom) && (
               <div className="relative" ref={quizMenuRef}>
                 <button
                   type="button"
@@ -942,6 +957,70 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                           <span>🧩</span>
                           <span>{ts.memoryLabel}</span>
                         </button>
+                      </>
+                    )}
+                    {(onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom) && (
+                      <>
+                        <div className="h-px bg-purple-400/25 my-1" />
+                        <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-cyan-300/80">
+                          Lagspill &amp; Escape Room
+                        </div>
+                        {onOpenHintQuiz && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              setIsQuizMenuOpen(false);
+                              onOpenHintQuiz();
+                            }}
+                            className="w-full px-3 py-2 rounded-xl text-xs font-bold text-cyan-100 hover:bg-cyan-500/25 flex items-center gap-2 cursor-pointer"
+                          >
+                            <span>🕵️</span>
+                            <span>Lag-Quiz: Hemmelige Hint</span>
+                          </button>
+                        )}
+                        {onOpenStoryTwister && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              setIsQuizMenuOpen(false);
+                              onOpenStoryTwister();
+                            }}
+                            className="w-full px-3 py-2 rounded-xl text-xs font-bold text-amber-100 hover:bg-amber-500/25 flex items-center gap-2 cursor-pointer"
+                          >
+                            <span>📖</span>
+                            <span>Lærerik Historie-Tvister</span>
+                          </button>
+                        )}
+                        {onOpenEscapeRoom && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              setIsQuizMenuOpen(false);
+                              onOpenEscapeRoom();
+                            }}
+                            className="w-full px-3 py-2 rounded-xl text-xs font-bold text-emerald-100 hover:bg-emerald-500/25 flex items-center gap-2 cursor-pointer"
+                          >
+                            <span>🔐</span>
+                            <span>Digitalt Escape Room</span>
+                          </button>
+                        )}
+                        {onOpenIqTest && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              setIsQuizMenuOpen(false);
+                              onOpenIqTest();
+                            }}
+                            className="w-full px-3 py-2 rounded-xl text-xs font-bold text-sky-100 hover:bg-sky-500/25 flex items-center gap-2 cursor-pointer"
+                          >
+                            <span>🧠</span>
+                            <span>Avansert IQ-Test</span>
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -1752,6 +1831,68 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 🎲 {ts.kahootJoinBingoBtn}
               </button>
             </div>
+
+            {(onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom || onOpenIqTest) && (
+              <div className="pt-2 border-t border-emerald-400/20 space-y-1.5">
+                <div className="text-[11px] font-bold text-cyan-200/90">
+                  Nye lagspill, mysterier &amp; hjernetrim:
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {onOpenHintQuiz && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onOpenHintQuiz();
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>🕵️</span>
+                      <span>Hint-Quiz</span>
+                    </button>
+                  )}
+                  {onOpenStoryTwister && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onOpenStoryTwister();
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>📖</span>
+                      <span>Historie-Tvister</span>
+                    </button>
+                  )}
+                  {onOpenEscapeRoom && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onOpenEscapeRoom();
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>🔐</span>
+                      <span>Escape Room</span>
+                    </button>
+                  )}
+                  {onOpenIqTest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        onOpenIqTest();
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>🧠</span>
+                      <span>IQ-Test</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="pt-2 border-t border-emerald-400/20 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200/90">
               <span className="font-semibold">🛡️ {ts.kahootSafetyBadges}</span>

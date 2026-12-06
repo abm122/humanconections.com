@@ -18,6 +18,7 @@ export interface RemoteParticipant {
   color?: string;
   joinedAt?: number;
   game?: string;
+  isOwner?: boolean;
 }
 
 export interface HostActivityNotification {
@@ -1677,11 +1678,19 @@ class RemoteBingoService {
     }
   }
 
-  public kickParticipant(targetUserId: string, targetUserName: string) {
-    if (!this.canActAsHost()) return;
+  public kickParticipant(targetUserId: string, targetUserName: string): boolean {
+    if (!this.canActAsHost()) return false;
+    const isProtectedOwner =
+      targetUserId === 'usr-owner-active' ||
+      this.remoteParticipants.some((p) => p.id === targetUserId && p.isOwner === true) ||
+      (targetUserId === socialSocket.getProfile().id && authService.isOwnerAuthenticated());
+    if (isProtectedOwner) {
+      return false;
+    }
     socialSocket.banUser(targetUserId, targetUserName);
     this.remoteParticipants = this.remoteParticipants.filter((p) => p.id !== targetUserId);
     this.notify();
+    return true;
   }
 
   public getIsHost(): boolean {

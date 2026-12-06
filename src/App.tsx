@@ -55,6 +55,7 @@ import { musicBingoService } from './services/musicBingoService';
 import { progression, LevelInfo, DailyQuest } from './services/progression';
 import { socialSocket } from './services/socialSocket';
 import { ownerControl, SystemAnnouncement } from './services/ownerControl';
+import { safeFetchJson } from './services/safeFetch';
 import { authService, AuthUser } from './services/authService';
 import { sessionTimer } from './services/sessionTimer';
 import { RemoteBingoModal } from './components/RemoteBingoModal';
@@ -73,6 +74,11 @@ import { quizService } from './services/quizService';
 import { firebasePersistence } from './services/firebasePersistence';
 import { GameModeSelectorModal } from './components/GameModeSelectorModal';
 import { MemoryGameModal } from './components/MemoryGameModal';
+import { TeamHintQuizModal } from './components/TeamHintQuizModal';
+import { StoryTwisterModal } from './components/StoryTwisterModal';
+import { EscapeRoomModal } from './components/EscapeRoomModal';
+import { IqTestModal } from './components/IqTestModal';
+import { groupGamesService } from './services/groupGamesService';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { TvProjectorScreen } from './components/TvProjectorScreen';
 
@@ -371,6 +377,11 @@ export default function App() {
   const [isGameSelectorOpen, setIsGameSelectorOpen] = useState(false);
   const [isQuizModalOpen, setIsQuizModalOpen] = useState(false);
   const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
+  const [isHintQuizOpen, setIsHintQuizOpen] = useState(false);
+  const [isStoryTwisterOpen, setIsStoryTwisterOpen] = useState(false);
+  const [isEscapeRoomOpen, setIsEscapeRoomOpen] = useState(false);
+  const [isIqTestOpen, setIsIqTestOpen] = useState(false);
+  const [groupGameJoinCode, setGroupGameJoinCode] = useState('');
   const [printModalConfig, setPrintModalConfig] = useState<{
     mode?: 'music_bingo' | 'numbers' | 'both' | 'prompts';
     count?: number;
@@ -499,6 +510,47 @@ export default function App() {
     }
     setIsMemoryModalOpen(true);
   }, []);
+
+  const handleOpenIqTestGuarded = useCallback(() => {
+    const user = authService.getCurrentUser();
+    const isOwner = user.role === 'owner' || ownerControl.isUnlocked();
+    if (!user.isAuthenticated && !isOwner) {
+      sounds.playClick();
+      setIsAuthOpen(true);
+      return;
+    }
+    if (!isOwner && !sessionTimer.hasPaidAccess()) {
+      sounds.playClick();
+      setIsVippsModalOpen(true);
+      return;
+    }
+    setIsIqTestOpen(true);
+  }, []);
+
+  const handleOpenGroupGameGuarded = useCallback(
+    (gameType: 'hint_quiz' | 'story_twister' | 'escape_room', joinCode?: string) => {
+      const user = authService.getCurrentUser();
+      const isOwner = user.role === 'owner' || ownerControl.isUnlocked();
+      const isJoining = Boolean(joinCode && joinCode.trim());
+      if (!isJoining && !isOwner) {
+        if (!user.isAuthenticated) {
+          sounds.playClick();
+          setIsAuthOpen(true);
+          return;
+        }
+        if (!sessionTimer.hasPaidAccess()) {
+          sounds.playClick();
+          setIsVippsModalOpen(true);
+          return;
+        }
+      }
+      setGroupGameJoinCode(joinCode ? joinCode.trim().toUpperCase() : '');
+      if (gameType === 'hint_quiz') setIsHintQuizOpen(true);
+      else if (gameType === 'story_twister') setIsStoryTwisterOpen(true);
+      else setIsEscapeRoomOpen(true);
+    },
+    []
+  );
   const [isSecretOwnerLoginOpen, setIsSecretOwnerLoginOpen] = useState(false);
   const [timeWarningNotice, setTimeWarningNotice] = useState<string | null>(null);
   const [sessionPlayerNames, setSessionPlayerNames] = useState<string[]>(() => [
@@ -591,10 +643,101 @@ export default function App() {
   const [isRemoteBingoParticipant, setIsRemoteBingoParticipant] = useState<boolean>(() =>
     remoteBingo.getIsRemotePlayer()
   );
-  const isOwnerActive = (authUser.isAuthenticated && authUser.role === 'owner') || isOwnerUnlocked;
+  const isOwnerActive =
+    !ownerControl.isAutoUnlockSuppressed() &&
+    ((authUser.isAuthenticated && authUser.role === 'owner') || isOwnerUnlocked);
   const isRemoteParticipant = isRemoteBingoParticipant && !isOwnerActive;
   const canHostDrawBalls =
     !isRemoteParticipant && (isOwnerActive || (authUser.isAuthenticated && sessionTimer.hasPaidAccess()));
+
+  const [paymentRequiredBanner, setPaymentRequiredBanner] = useState<string | null>(null);
+
+  const revokeActiveInvitedPassInApp = useCallback((reasonMsg?: string) => {
+    if (ownerControl.isUnlocked()) return;
+    const hadActivePass = Boolean(sessionTimer.getActiveInvitedPassCode() || sessionTimer.getInvitedPassCode());
+    sessionTimer.revokeInvitedPassSession();
+    const curUser = authService.getCurrentUser();
+    if (curUser.isAuthenticated && curUser.role === 'host') {
+      authService.logout();
+    }
+    if (quizService.getIsHost()) {
+      quizService.leaveQuiz();
+    }
+    if (!remoteBingo.getIsRemotePlayer() && remoteBingo.getIsHost()) {
+      remoteBingo.leaveRemoteSession();
+    }
+    setIsRemoteBingoOpen(false);
+    setIsQuizModalOpen(false);
+    setIsMemoryModalOpen(false);
+    setIsHintQuizOpen(false);
+    setIsStoryTwisterOpen(false);
+    setIsEscapeRoomOpen(false);
+    setIsIqTestOpen(false);
+    groupGamesService.leaveRoom();
+    setIsGameSelectorOpen(false);
+    setIsAudienceOpen(false);
+    setIsBroadcastOpen(false);
+    setIsOrganizerFeedbackOpen(false);
+    setScreen('TITLE');
+    if (hadActivePass || reasonMsg) {
+      const curUi = getBingoUiTexts(langRef.current);
+      setInvitedPassToast({
+        type: 'error',
+        title: curUi.trialPassErrTitle,
+        subtitle: reasonMsg || 'Dette prøvepasset er deaktivert av eier og kan ikke lenger brukes.',
+      });
+      setTimeout(() => setInvitedPassToast(null), 9000);
+    }
+  }, []);
+
+  const revokeActiveInvitedPassRequiringPayment = useCallback(
+    (reasonMsg?: string, passCode?: string, passLabel?: string) => {
+      if (ownerControl.isUnlocked()) return;
+      const code =
+        passCode ||
+        sessionTimer.getActiveInvitedPassCode() ||
+        sessionTimer.getInvitedPassCode() ||
+        '';
+      const curUser = authService.getCurrentUser();
+      if (curUser.isAuthenticated && curUser.role === 'host') {
+        authService.logout();
+      }
+      if (quizService.getIsHost()) {
+        quizService.leaveQuiz();
+      }
+      if (!remoteBingo.getIsRemotePlayer() && remoteBingo.getIsHost()) {
+        remoteBingo.leaveRemoteSession();
+      }
+      sessionTimer.markInvitedPassExpiredRequiringPayment(code, passLabel);
+      setIsRemoteBingoOpen(false);
+      setIsQuizModalOpen(false);
+      setIsMemoryModalOpen(false);
+      setIsHintQuizOpen(false);
+      setIsStoryTwisterOpen(false);
+      setIsEscapeRoomOpen(false);
+      setIsIqTestOpen(false);
+      groupGamesService.leaveRoom();
+      setIsGameSelectorOpen(false);
+      setIsAudienceOpen(false);
+      setIsBroadcastOpen(false);
+      setIsParticipantsOpen(false);
+      setIsMixerOpen(false);
+      setScreen('TITLE');
+      timeoutHandledRef.current = true;
+      const msg =
+        reasonMsg ||
+        'Tiden for dette prøvepasset er utløpt. Du må nå betale for spilletid for å fortsette.';
+      setPaymentRequiredBanner(msg);
+      setInvitedPassToast({
+        type: 'error',
+        title: 'Prøvetiden er utløpt — Betaling kreves',
+        subtitle: msg,
+      });
+      setTimeout(() => setInvitedPassToast(null), 9000);
+      setIsEventTimeoutOpen(true);
+    },
+    []
+  );
   const calledBallsRef = useRef<CalledBall[]>(calledBalls);
   const themeRef = useRef<BingoTheme>(theme);
   const displayModeRef = useRef<CardDisplayMode>(displayMode);
@@ -798,8 +941,27 @@ export default function App() {
     });
 
     const unsubBanned = socialSocket.on('user:banned', (payload: unknown) => {
+      if (authService.isOwnerAuthenticated()) return;
       const data = payload as { reason?: string };
       setBannedNotice(data.reason || 'You have been removed from this game session for disturbing social wellbeing.');
+    });
+
+    const unsubBanRejected = socialSocket.on('moderation:ban_rejected', (payload: unknown) => {
+      const data = payload as { message?: string };
+      sounds.playClick();
+      showCardActionNotice(
+        data?.message || '👑 Eier/Admin kan ikke utestenges fra spillet.',
+        'warn'
+      );
+    });
+
+    const unsubPassRevoked = socialSocket.on('free_pass:revoked', (payload: unknown) => {
+      const data = payload as { code?: string; message?: string };
+      const revokedCode = String(data?.code || '').trim().toUpperCase();
+      const activePassCode = sessionTimer.getActiveInvitedPassCode();
+      if (revokedCode && activePassCode && revokedCode === activePassCode) {
+        revokeActiveInvitedPassInApp(data?.message);
+      }
     });
 
     const unsubOwner = ownerControl.subscribe(() => {
@@ -860,6 +1022,11 @@ export default function App() {
           }
           setIsQuizModalOpen(false);
           setIsMemoryModalOpen(false);
+          setIsHintQuizOpen(false);
+          setIsStoryTwisterOpen(false);
+          setIsEscapeRoomOpen(false);
+          setIsIqTestOpen(false);
+          groupGamesService.leaveRoom();
           setIsRemoteBingoOpen(false);
           setIsAudienceOpen(false);
           setIsGameSelectorOpen(false);
@@ -1127,7 +1294,12 @@ export default function App() {
       document.addEventListener('mousedown', handleClickOutsideTools);
       window.addEventListener('keydown', handleGlobalSecretKey);
       const urlParams = new URLSearchParams(window.location.search);
-      const hasInviteCode = urlParams.has('kode') || urlParams.has('code') || urlParams.has('join');
+      const hasInviteCode =
+        urlParams.has('kode') ||
+        urlParams.has('code') ||
+        urlParams.has('join') ||
+        urlParams.has('provepass') ||
+        urlParams.has('pass');
 
       if (
         !hasInviteCode &&
@@ -1175,22 +1347,42 @@ export default function App() {
           setPendingJoinCode(cleanInviteCode);
           if (gameTarget === 'bingo' || gameTarget === 'remote') {
             setIsRemoteBingoOpen(true);
+          } else if (gameTarget === 'hint_quiz' || gameTarget === 'story_twister' || gameTarget === 'escape_room') {
+            setGroupGameJoinCode(cleanInviteCode);
+            if (gameTarget === 'hint_quiz') setIsHintQuizOpen(true);
+            else if (gameTarget === 'story_twister') setIsStoryTwisterOpen(true);
+            else setIsEscapeRoomOpen(true);
           } else if (gameTarget === 'quiz') {
             setQuizInitialEdition(validEdition);
             setQuizInitialTab('join');
             setIsQuizModalOpen(true);
           } else {
-            fetch(`/api/rooms/validate?type=any&code=${encodeURIComponent(cleanInviteCode)}`, {
-              cache: 'no-store',
-            })
-              .then(async (r) => {
+            groupGamesService
+              .lookupRoom(cleanInviteCode)
+              .then(async (ggInfo) => {
+                if (ggInfo.exists && ggInfo.gameType) {
+                  setGroupGameJoinCode(cleanInviteCode);
+                  if (ggInfo.gameType === 'hint_quiz') setIsHintQuizOpen(true);
+                  else if (ggInfo.gameType === 'story_twister') setIsStoryTwisterOpen(true);
+                  else setIsEscapeRoomOpen(true);
+                  return;
+                }
+                const r = await fetch(`/api/rooms/validate?type=any&code=${encodeURIComponent(cleanInviteCode)}`, {
+                  cache: 'no-store',
+                });
                 const info = r.ok ? await r.json() : null;
-                if (info?.valid) return info;
+                if (info?.valid) {
+                  if (info.activeGame === 'bingo') {
+                    setIsRemoteBingoOpen(true);
+                  } else {
+                    setQuizInitialEdition(validEdition);
+                    setQuizInitialTab('join');
+                    setIsQuizModalOpen(true);
+                  }
+                  return;
+                }
                 const cloud = await firebasePersistence.getActiveRoomFromFirestore(cleanInviteCode);
-                return cloud ? { valid: true, activeGame: cloud.activeGame || 'bingo' } : null;
-              })
-              .then((info) => {
-                if (info?.activeGame === 'bingo') {
+                if (cloud?.activeGame === 'bingo') {
                   setIsRemoteBingoOpen(true);
                 } else {
                   setQuizInitialEdition(validEdition);
@@ -1211,12 +1403,16 @@ export default function App() {
       // Invitert arrangør med gratis prøvepass-lenke (?provepass=CODE)
       const provePassRaw = urlParams.get('provepass') || urlParams.get('pass');
       if (provePassRaw && provePassRaw.trim()) {
+        ownerControl.suppressAutoUnlockForTrialPass();
+        setIsOwnerUnlocked(false);
         const cleanPass = provePassRaw.trim().toUpperCase();
         window.history.replaceState({}, document.title, '/');
         void freePassService
           .redeemPass(cleanPass)
           .then((pass) => {
             sounds.playBingoWin();
+            setIsOwnerUnlocked(ownerControl.isUnlocked());
+            setAuthUser(authService.getCurrentUser());
             const curUi = getBingoUiTexts(lang);
             setInvitedPassToast({
               type: 'success',
@@ -1226,13 +1422,37 @@ export default function App() {
             setTimeout(() => setInvitedPassToast(null), 9500);
           })
           .catch((err: any) => {
+            setIsOwnerUnlocked(ownerControl.isUnlocked());
+            setAuthUser(authService.getCurrentUser());
             const curUi = getBingoUiTexts(lang);
-            setInvitedPassToast({
-              type: 'error',
-              title: curUi.trialPassErrTitle,
-              subtitle: err?.message || curUi.trialPassErrFallback,
-            });
-            setTimeout(() => setInvitedPassToast(null), 7000);
+            const requiresPayment = Boolean(
+              err?.requiresPayment || err?.reason === 'time_expired' || err?.reason === 'exhausted'
+            );
+            if (requiresPayment) {
+              const curUser = authService.getCurrentUser();
+              if (curUser.isAuthenticated && curUser.role === 'host') {
+                authService.logout();
+              }
+              sessionTimer.markInvitedPassExpiredRequiringPayment(cleanPass, err?.passLabel);
+              const paymentMsg =
+                err?.message ||
+                'Prøvetiden for denne delte lenken er utløpt. Du må betale for spilletid for å fortsette.';
+              setPaymentRequiredBanner(paymentMsg);
+              setInvitedPassToast({
+                type: 'error',
+                title: 'Prøvetiden er utløpt — Betaling kreves',
+                subtitle: paymentMsg,
+              });
+              setTimeout(() => setInvitedPassToast(null), 9000);
+              setIsVippsModalOpen(true);
+            } else {
+              setInvitedPassToast({
+                type: 'error',
+                title: curUi.trialPassErrTitle,
+                subtitle: err?.message || curUi.trialPassErrFallback,
+              });
+              setTimeout(() => setInvitedPassToast(null), 7000);
+            }
           });
       }
 
@@ -1241,10 +1461,25 @@ export default function App() {
       const stripeSessionId = urlParams.get('session_id');
 
       if (stripeStatus === 'success' && stripeSessionId) {
-        fetch(`/api/stripe/verify-session?session_id=${encodeURIComponent(stripeSessionId)}`)
-          .then((res) => res.json())
-          .then((data) => {
-            if (data.success && data.paid) {
+        void safeFetchJson<{
+          success?: boolean;
+          paid?: boolean;
+          session?: {
+            minutes?: number;
+            packageLabel?: string;
+            amount?: number;
+            payerName?: string;
+            customerEmail?: string;
+            payerEmail?: string;
+          };
+        }>(
+          `/api/stripe/verify-session?session_id=${encodeURIComponent(stripeSessionId)}`,
+          { method: 'GET' },
+          { retries: 2 }
+        )
+          .then((res) => {
+            const data = res.data;
+            if (res.ok && data?.success && data.paid) {
               const minutes = Number(data.session?.minutes) || 120;
               const packageLabel = data.session?.packageLabel || `${minutes} minutter spilletid`;
               const grossAmount = data.session?.amount || 89;
@@ -1299,6 +1534,8 @@ export default function App() {
       unsubRemoteState();
       unsubHostParticipantJoin();
       unsubBanned();
+      unsubBanRejected();
+      unsubPassRevoked();
       unsubOwner();
       unsubAuth();
       unsubSession();
@@ -1322,7 +1559,46 @@ export default function App() {
         window.removeEventListener('keydown', handleGlobalSecretKey);
       }
     };
-  }, [handleBallDrawn, applyLocalNewRoundReset, showCardActionNotice]);
+  }, [handleBallDrawn, applyLocalNewRoundReset, showCardActionNotice, revokeActiveInvitedPassInApp]);
+
+  // Periodically & on tab-focus verify that an active invited trial pass has not been deactivated/deleted by the Owner
+  useEffect(() => {
+    if (typeof window === 'undefined' || isOwnerActive) return;
+
+    const checkActivePass = async () => {
+      if (!sessionTimer.getActiveInvitedPassCode()) return;
+      const status = await freePassService.verifyActivePassStatus();
+      if (!status.active) {
+        if (status.requiresPayment) {
+          revokeActiveInvitedPassRequiringPayment(
+            status.error,
+            status.code || undefined,
+            status.passLabel
+          );
+        } else {
+          revokeActiveInvitedPassInApp(status.error);
+        }
+      }
+    };
+
+    void checkActivePass();
+    const intervalId = window.setInterval(() => {
+      void checkActivePass();
+    }, 15000);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void checkActivePass();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [isOwnerActive, revokeActiveInvitedPassInApp, revokeActiveInvitedPassRequiringPayment]);
 
   useEffect(() => {
     calledBallsRef.current = calledBalls;
@@ -1634,6 +1910,7 @@ export default function App() {
 
   const handlePaymentSuccess = () => {
     setIsVippsModalOpen(false);
+    setPaymentRequiredBanner(null);
     sounds.playLineComplete();
     particleRef.current?.burst(window.innerWidth / 2, window.innerHeight / 2, 35);
     setIsGameSelectorOpen(true);
@@ -2177,12 +2454,28 @@ export default function App() {
           onOpenGameSelector={handleOpenGameSelectorGuarded}
           onOpenQuiz={handleOpenQuiz}
           onOpenMemory={handleOpenMemoryGuarded}
+          onOpenHintQuiz={() => handleOpenGroupGameGuarded('hint_quiz')}
+          onOpenStoryTwister={() => handleOpenGroupGameGuarded('story_twister')}
+          onOpenEscapeRoom={() => handleOpenGroupGameGuarded('escape_room')}
+          onOpenIqTest={handleOpenIqTestGuarded}
           onOpenPrivacy={() => setIsPrivacyOpen(true)}
           onQuickJoinWithCode={(code, target) => {
             const clean = code.trim().toUpperCase();
             setPendingJoinCode(clean);
             if (target === 'bingo') {
               setIsRemoteBingoOpen(true);
+              return;
+            }
+            if (clean.length >= 3) {
+              void groupGamesService.lookupRoom(clean).then((res) => {
+                if (res.exists && res.gameType) {
+                  handleOpenGroupGameGuarded(res.gameType, clean);
+                } else {
+                  setQuizInitialEdition('family');
+                  setQuizInitialTab('join');
+                  setIsQuizModalOpen(true);
+                }
+              });
             } else {
               setQuizInitialEdition('family');
               setQuizInitialTab('join');
@@ -2562,6 +2855,54 @@ export default function App() {
                       >
                         <span className="text-base">🧩</span>
                         <div>{ts.memoryLabel}</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsPlayQuizMenuOpen(false);
+                          handleOpenGroupGameGuarded('hint_quiz');
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-left text-xs text-cyan-100 hover:bg-cyan-500/25 font-bold flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <span className="text-base">🕵️</span>
+                        <div>Lag-Quiz: Hemmelige Hint</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsPlayQuizMenuOpen(false);
+                          handleOpenGroupGameGuarded('story_twister');
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-left text-xs text-amber-100 hover:bg-amber-500/25 font-bold flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <span className="text-base">📖</span>
+                        <div>Lærerik Historie-Tvister</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsPlayQuizMenuOpen(false);
+                          handleOpenGroupGameGuarded('escape_room');
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-left text-xs text-emerald-100 hover:bg-emerald-500/25 font-bold flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <span className="text-base">🔐</span>
+                        <div>Digitalt Escape Room</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsPlayQuizMenuOpen(false);
+                          handleOpenIqTestGuarded();
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-left text-xs text-sky-100 hover:bg-sky-500/25 font-bold flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <span className="text-base">🧠</span>
+                        <div>Avansert IQ-Test</div>
                       </button>
                       <div className="h-px bg-purple-400/25 my-1" />
                       <button
@@ -3121,18 +3462,29 @@ export default function App() {
                             >
                               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                               <span className="font-bold">{localizeDefaultPlayerName(rp.name, lang)}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  sounds.playClick();
-                                  remoteBingo.kickParticipant(rp.id, rp.name);
-                                  ownerControl.banParticipant(rp.name, ui.bannedDesc);
-                                }}
-                                className="ml-1 text-rose-300 hover:text-rose-100 font-black cursor-pointer"
-                                title={localizeDefaultPlayerName(rp.name, lang)}
-                              >
-                                ✕
-                              </button>
+                              {rp.isOwner ? (
+                                <span className="text-amber-300 font-bold" title="Eier/Admin (Beskyttet)">
+                                  👑
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    sounds.playClick();
+                                    const kicked = remoteBingo.kickParticipant(rp.id, rp.name);
+                                    if (kicked) {
+                                      ownerControl.banParticipant(rp.name, ui.bannedDesc, {
+                                        targetUserId: rp.id,
+                                        isOwner: rp.isOwner,
+                                      });
+                                    }
+                                  }}
+                                  className="ml-1 text-rose-300 hover:text-rose-100 font-black cursor-pointer"
+                                  title={localizeDefaultPlayerName(rp.name, lang)}
+                                >
+                                  ✕
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -3880,14 +4232,20 @@ export default function App() {
         }}
         onSessionExtended={() => {
           timeoutHandledRef.current = false;
+          setPaymentRequiredBanner(null);
           setIsEventTimeoutOpen(false);
         }}
         onOpenVippsPayment={() => {
           setIsEventTimeoutOpen(false);
+          if (sessionTimer.wasLastExpiredInvitedPass()) {
+            setPaymentRequiredBanner(
+              'Prøvetiden for denne delte lenken er utløpt. Velg en pakke og betal nedenfor for å fortsette.'
+            );
+          }
           if (sessionTimer.hasTimedOut()) {
             sessionTimer.resetToUnpaid();
           }
-          handleOpenPaymentGuarded();
+          setIsVippsModalOpen(true);
         }}
         onOpenFeedback={(passCode) => {
           setFeedbackPassCode(passCode);
@@ -3905,7 +4263,11 @@ export default function App() {
       {/* Interaktiv Vipps Betalingsmodal (valg av spilletid for spillere og vert) */}
       <VippsPaymentModal
         isOpen={isVippsModalOpen}
-        onClose={() => setIsVippsModalOpen(false)}
+        paymentNotice={paymentRequiredBanner}
+        onClose={() => {
+          setIsVippsModalOpen(false);
+          setPaymentRequiredBanner(null);
+        }}
         onPaymentSuccess={handlePaymentSuccess}
         onBackToAuth={() => {
           setIsVippsModalOpen(false);
@@ -3990,6 +4352,34 @@ export default function App() {
           setPendingGameStart(null);
           handleOpenMemoryGuarded();
         }}
+        onSelectHintQuiz={() => {
+          setIsGameSelectorOpen(false);
+          setIsAudienceOpen(false);
+          setIsRemoteBingoOpen(false);
+          setPendingGameStart(null);
+          handleOpenGroupGameGuarded('hint_quiz');
+        }}
+        onSelectStoryTwister={() => {
+          setIsGameSelectorOpen(false);
+          setIsAudienceOpen(false);
+          setIsRemoteBingoOpen(false);
+          setPendingGameStart(null);
+          handleOpenGroupGameGuarded('story_twister');
+        }}
+        onSelectEscapeRoom={() => {
+          setIsGameSelectorOpen(false);
+          setIsAudienceOpen(false);
+          setIsRemoteBingoOpen(false);
+          setPendingGameStart(null);
+          handleOpenGroupGameGuarded('escape_room');
+        }}
+        onSelectIqTest={() => {
+          setIsGameSelectorOpen(false);
+          setIsAudienceOpen(false);
+          setIsRemoteBingoOpen(false);
+          setPendingGameStart(null);
+          handleOpenIqTestGuarded();
+        }}
         onSelectClassicBoard={() => {
           setIsGameSelectorOpen(false);
           setIsAudienceOpen(false);
@@ -4034,6 +4424,45 @@ export default function App() {
         isOpen={isMemoryModalOpen}
         onClose={() => setIsMemoryModalOpen(false)}
         onSwitchToOtherGames={handleOpenGameSelectorGuarded}
+      />
+
+      {/* 8. Spill: Lag-Quiz med Hemmelige Hint (13-18 år) */}
+      <TeamHintQuizModal
+        isOpen={isHintQuizOpen}
+        initialRoomCode={groupGameJoinCode}
+        initialPlayerName={authUser.name}
+        onClose={() => {
+          setIsHintQuizOpen(false);
+          setGroupGameJoinCode('');
+        }}
+      />
+
+      {/* 9. Spill: Lærerik Historie-Tvister */}
+      <StoryTwisterModal
+        isOpen={isStoryTwisterOpen}
+        initialRoomCode={groupGameJoinCode}
+        initialPlayerName={authUser.name}
+        onClose={() => {
+          setIsStoryTwisterOpen(false);
+          setGroupGameJoinCode('');
+        }}
+      />
+
+      {/* 10. Spill: Digitalt Escape Room */}
+      <EscapeRoomModal
+        isOpen={isEscapeRoomOpen}
+        initialRoomCode={groupGameJoinCode}
+        initialPlayerName={authUser.name}
+        onClose={() => {
+          setIsEscapeRoomOpen(false);
+          setGroupGameJoinCode('');
+        }}
+      />
+
+      {/* 11. Avansert IQ-Test */}
+      <IqTestModal
+        isOpen={isIqTestOpen}
+        onClose={() => setIsIqTestOpen(false)}
       />
 
       {/* Avstandsbingo Modal (delta med spillkode eller vis vertskode) */}

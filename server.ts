@@ -13,6 +13,15 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import Stripe from 'stripe';
 import { GoogleGenAI } from '@google/genai';
+import { TEAM_HINT_QUIZ_QUESTIONS, type HintQuizCategory } from './src/data/teamHintQuizData.ts';
+import { STORY_TWISTER_THEMES } from './src/data/storyTwisterData.ts';
+import { ESCAPE_ROOM_SCENARIOS } from './src/data/escapeRoomData.ts';
+import {
+  DEFAULT_GROUP_TEAMS,
+  type GroupGameParticipant,
+  type GroupGameRoomState,
+  type GroupGameType,
+} from './src/types/groupGames.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,6 +69,8 @@ interface ClientInfo {
   activeQuizRoomId?: string;
   isTvViewer?: boolean;
   tvWatchCode?: string;
+  isVerifiedOwner?: boolean;
+  activeGroupGameRoomCode?: string;
 }
 
 interface ChatMessage {
@@ -113,6 +124,7 @@ interface QuizParticipantInfo {
   teamName: string;
   teamColor: 'red' | 'blue' | 'emerald' | 'amber';
   joinedAt: number;
+  isOwner?: boolean;
 }
 
 interface QuizSubmittedAnswer {
@@ -481,6 +493,137 @@ function isQuizRoomHost(room: QuizRoomState, clientId: string, payload?: any): b
 
 function cleanRoomCode(raw: unknown): string {
   return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+const GROUP_GAME_TTL_MS = 4 * 60 * 60 * 1000;
+const groupGameRooms = new Map<string, GroupGameRoomState & { updatedAt: number }>();
+
+function generateGroupGameRoomCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 40; attempt++) {
+    let code = '';
+    for (let i = 0; i < 5; i++) {
+      code += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    if (
+      !groupGameRooms.has(code) &&
+      !bingoHostRooms.has(`joy-bingo-${code}`) &&
+      !quizRooms.has(`joy-quiz-${code}`)
+    ) {
+      return code;
+    }
+  }
+  return `G${Math.floor(1000 + Math.random() * 8999)}`;
+}
+
+function cleanupExpiredGroupGameRooms() {
+  const cutoff = Date.now() - GROUP_GAME_TTL_MS;
+  for (const [code, room] of groupGameRooms.entries()) {
+    if (room.updatedAt < cutoff) {
+      groupGameRooms.delete(code);
+    }
+  }
+}
+
+function getDefaultEscapeStageControls(scenarioId: string, stageIndex: number): Record<string, string | boolean> {
+  const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
+  const stage = scenario?.stages?.[stageIndex];
+  const defaults: Record<string, string | boolean> = {};
+  if (!stage) return defaults;
+  for (const panel of stage.rolePanels) {
+    const ctrl = panel.interactiveControl;
+    if (!ctrl) continue;
+    if (ctrl.type === 'toggle') {
+      defaults[ctrl.id] = false;
+    } else if (ctrl.type === 'cycle' && Array.isArray(ctrl.options) && ctrl.options.length > 0) {
+      defaults[ctrl.id] = ctrl.options[0];
+    }
+  }
+  return defaults;
+}
+
+function pickBalancedGroupRoleIndex(participants: GroupGameParticipant[], teamId?: string): 0 | 1 | 2 | 3 {
+  const pool = teamId ? participants.filter((p) => p.teamId === teamId) : participants;
+  const counts: [number, number, number, number] = [0, 0, 0, 0];
+  for (const p of pool) {
+    counts[p.roleIndex] = (counts[p.roleIndex] || 0) + 1;
+  }
+  let best: 0 | 1 | 2 | 3 = 0;
+  for (let i = 1 as 1 | 2 | 3; i < 4; i = (i + 1) as any) {
+    if (counts[i] < counts[best]) {
+      best = i;
+    }
+  }
+  return best;
+}
+
+function pickNextHintQuizQuestionId(category: HintQuizCategory, usedIds: string[]): string | null {
+  const pool =
+    category === 'all'
+      ? TEAM_HINT_QUIZ_QUESTIONS
+      : TEAM_HINT_QUIZ_QUESTIONS.filter((q) => q.category === category);
+  if (pool.length === 0) return TEAM_HINT_QUIZ_QUESTIONS[0]?.id || null;
+  const unused = pool.filter((q) => !usedIds.includes(q.id));
+  const candidates = unused.length > 0 ? unused : pool;
+  return candidates[Math.floor(Math.random() * candidates.length)]?.id || null;
+}
+
+function serializeGroupGameRoomForClient(
+  room: GroupGameRoomState & { updatedAt: number },
+  viewerId?: string
+): GroupGameRoomState {
+  const viewer = viewerId ? room.participants.find((p) => p.id === viewerId) : undefined;
+  const visibleChat = room.chat.filter((msg) => {
+    if (msg.scope === 'all') return true;
+    if (!viewer) return false;
+    if (viewer.isHost) return true;
+    return Boolean(msg.teamId && viewer.teamId === msg.teamId);
+  });
+
+  return {
+    roomCode: room.roomCode,
+    gameType: room.gameType,
+    hostId: room.hostId,
+    hostName: room.hostName,
+    participants: room.participants,
+    chat: visibleChat.slice(-60),
+    serverNow: Date.now(),
+    ...(room.hintQuiz ? { hintQuiz: room.hintQuiz } : {}),
+    ...(room.storyTwister ? { storyTwister: room.storyTwister } : {}),
+    ...(room.escapeRoom ? { escapeRoom: room.escapeRoom } : {}),
+  };
+}
+
+function broadcastGroupGameRoom(room: GroupGameRoomState & { updatedAt: number }) {
+  room.updatedAt = Date.now();
+  for (const [clientWs, client] of clients.entries()) {
+    if (client.activeGroupGameRoomCode === room.roomCode && clientWs.readyState === WebSocket.OPEN) {
+      clientWs.send(
+        JSON.stringify({
+          type: 'groupgame:state',
+          payload: serializeGroupGameRoomForClient(room, client.id),
+        })
+      );
+    }
+  }
+}
+
+function evaluateEscapeControlsMatch(
+  required: Record<string, string | boolean> | undefined,
+  current: Record<string, string | boolean>
+): boolean {
+  if (!required) return true;
+  for (const [ctrlId, expected] of Object.entries(required)) {
+    const actual = current[ctrlId];
+    if (typeof expected === 'boolean') {
+      if (Boolean(actual) !== expected) return false;
+    } else {
+      if (String(actual || '').trim().toLowerCase() !== String(expected).trim().toLowerCase()) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function isClientInRoom(client: ClientInfo, roomId: string): boolean {
@@ -1444,14 +1587,35 @@ function broadcastGlobal(message: object) {
 // Get participants in a room (exclude silent TV/Projector screens)
 function getRoomParticipants(roomId: string) {
   const seen = new Set<string>();
-  const list: { id: string; name: string; color: string }[] = [];
+  const list: { id: string; name: string; color: string; isOwner?: boolean }[] = [];
   for (const client of clients.values()) {
     if (isClientInRoom(client, roomId) && !client.isTvViewer && !seen.has(client.id)) {
       seen.add(client.id);
-      list.push({ id: client.id, name: client.name, color: client.color });
+      list.push({
+        id: client.id,
+        name: client.name,
+        color: client.color,
+        isOwner: Boolean(client.isVerifiedOwner),
+      });
     }
   }
   return list;
+}
+
+function isVerifiedOwnerTarget(targetId: string, roomId?: string): boolean {
+  if (!targetId) return false;
+  for (const client of clients.values()) {
+    if (client.id === targetId && client.isVerifiedOwner) {
+      return true;
+    }
+  }
+  if (roomId && quizRooms.has(roomId)) {
+    const qRoom = quizRooms.get(roomId)!;
+    if (qRoom.participants.some((p) => p.id === targetId && p.isOwner)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Moderation and banned users store with 10-minute auto-expiry
@@ -1512,8 +1676,20 @@ wss.on('connection', (ws) => {
       const data = JSON.parse(raw.toString());
       const { type, payload } = data;
 
-      // Check if user is banned (with 10-minute expiry)
-      if (isUserBanned(currentClient.id) || (payload?.id && isUserBanned(payload.id))) {
+      const incomingInitVerifiedOwner =
+        type === 'user:init' && Boolean(payload?.ownerToken && isValidOwnerToken(payload.ownerToken));
+      if (incomingInitVerifiedOwner) {
+        currentClient.isVerifiedOwner = true;
+        bannedUsers.delete(currentClient.id);
+        if (payload?.id) bannedUsers.delete(String(payload.id));
+      }
+
+      // Check if user is banned (with 10-minute expiry) — never ban a verified Owner
+      if (
+        !currentClient.isVerifiedOwner &&
+        !incomingInitVerifiedOwner &&
+        (isUserBanned(currentClient.id) || (payload?.id && isUserBanned(payload.id)))
+      ) {
         ws.send(JSON.stringify({
           type: 'user:banned',
           payload: { reason: 'Du er midlertidig utestengt fra dette spillet for å opprettholde sosial trivsel. Utestengelsen opphører automatisk etter 10 minutter, eller kan oppheves av bingoverten.' }
@@ -1527,11 +1703,48 @@ wss.on('connection', (ws) => {
           break;
         }
 
+        case 'owner:auth_sync': {
+          const validOwner = Boolean(payload?.ownerToken && isValidOwnerToken(payload.ownerToken));
+          currentClient.isVerifiedOwner = validOwner;
+          if (validOwner) {
+            bannedUsers.delete(currentClient.id);
+            mutedUsers.delete(currentClient.id);
+          }
+          if (currentClient.activeQuizRoomId && quizRooms.has(currentClient.activeQuizRoomId)) {
+            const qRoom = quizRooms.get(currentClient.activeQuizRoomId)!;
+            let changed = false;
+            qRoom.participants = qRoom.participants.map((p) => {
+              if (p.id === currentClient.id && Boolean(p.isOwner) !== validOwner) {
+                changed = true;
+                return { ...p, isOwner: validOwner };
+              }
+              return p;
+            });
+            if (changed) {
+              broadcastQuizState(currentClient.activeQuizRoomId, qRoom);
+            }
+          }
+          if (currentClient.roomId.startsWith('joy-bingo-')) {
+            const bEntry = bingoHostRooms.get(currentClient.roomId);
+            if (bEntry) {
+              broadcastBingoTvState(currentClient.roomId, bEntry);
+            }
+          }
+          break;
+        }
+
         case 'user:init': {
           if (currentClient.isTvViewer) break;
           if (payload.id) currentClient.id = payload.id;
           if (payload.name) currentClient.name = sanitizeMessage(payload.name).cleanText || 'Joy Traveler';
           if (payload.color) currentClient.color = payload.color;
+          if ('ownerToken' in (payload || {})) {
+            currentClient.isVerifiedOwner = Boolean(payload.ownerToken && isValidOwnerToken(payload.ownerToken));
+          }
+          if (currentClient.isVerifiedOwner) {
+            bannedUsers.delete(currentClient.id);
+            mutedUsers.delete(currentClient.id);
+          }
           if (payload.roomId) {
             currentClient.roomId = payload.roomId;
             if (String(payload.roomId).startsWith('joy-bingo-') && currentClient.hostedBingoRoomId !== payload.roomId) {
@@ -1541,7 +1754,7 @@ wss.on('connection', (ws) => {
             }
           }
 
-          if (isUserBanned(currentClient.id)) {
+          if (!currentClient.isVerifiedOwner && isUserBanned(currentClient.id)) {
             ws.send(JSON.stringify({
               type: 'user:banned',
               payload: { reason: 'Du er midlertidig utestengt fra dette spillet for å opprettholde sosial trivsel. Utestengelsen opphører automatisk etter 10 minutter, eller kan oppheves av bingoverten.' }
@@ -1589,7 +1802,12 @@ wss.on('connection', (ws) => {
           broadcastToRoom(currentClient.roomId, {
             type: 'user:joined',
             payload: {
-              user: { id: currentClient.id, name: currentClient.name, color: currentClient.color },
+              user: {
+                id: currentClient.id,
+                name: currentClient.name,
+                color: currentClient.color,
+                isOwner: Boolean(currentClient.isVerifiedOwner),
+              },
               participants: getRoomParticipants(currentClient.roomId)
             }
           }, ws);
@@ -1656,7 +1874,12 @@ wss.on('connection', (ws) => {
           broadcastToRoom(currentClient.roomId, {
             type: 'user:joined',
             payload: {
-              user: { id: currentClient.id, name: currentClient.name, color: currentClient.color },
+              user: {
+                id: currentClient.id,
+                name: currentClient.name,
+                color: currentClient.color,
+                isOwner: Boolean(currentClient.isVerifiedOwner),
+              },
               participants: getRoomParticipants(currentClient.roomId)
             }
           }, ws);
@@ -1770,6 +1993,17 @@ wss.on('connection', (ws) => {
           const targetName = payload.targetUserName || 'Participant';
           if (!targetId) break;
 
+          if (isVerifiedOwnerTarget(String(targetId), currentClient.roomId)) {
+            ws.send(JSON.stringify({
+              type: 'moderation:ban_rejected',
+              payload: {
+                targetUserId: targetId,
+                message: 'Eier/Admin kan ikke utestenges når eier er innlogget med eierkode.'
+              }
+            }));
+            break;
+          }
+
           bannedUsers.set(targetId, {
             bannedAt: Date.now(),
             bannedUntil: Date.now() + TEN_MINUTES_MS,
@@ -1839,6 +2073,16 @@ wss.on('connection', (ws) => {
         case 'moderation:mute_user': {
           const targetId = payload.targetUserId;
           if (!targetId) break;
+          if (isVerifiedOwnerTarget(String(targetId), currentClient.roomId)) {
+            ws.send(JSON.stringify({
+              type: 'moderation:ban_rejected',
+              payload: {
+                targetUserId: targetId,
+                message: 'Eier/Admin kan ikke dempes når eier er innlogget med eierkode.'
+              }
+            }));
+            break;
+          }
           if (mutedUsers.has(targetId)) {
             mutedUsers.delete(targetId);
           } else {
@@ -2323,6 +2567,7 @@ wss.on('connection', (ws) => {
             teamName: matchedTeam ? matchedTeam.name : cleanTeamName,
             teamColor,
             joinedAt: Date.now(),
+            isOwner: Boolean(currentClient.isVerifiedOwner),
           };
           if (existingIdx >= 0) {
             room.participants[existingIdx] = participant;
@@ -3002,6 +3247,680 @@ wss.on('connection', (ws) => {
           }
           break;
         }
+
+        // ==================== GROUP EDUCATIONAL GAMES ENGINE ====================
+        case 'groupgame:create': {
+          cleanupExpiredGroupGameRooms();
+          const rawType = String(payload?.gameType || 'hint_quiz');
+          const gameType: GroupGameType =
+            rawType === 'story_twister' || rawType === 'escape_room' ? rawType : 'hint_quiz';
+          const requestedCode = cleanRoomCode(payload?.roomCode);
+          const roomCode =
+            requestedCode.length >= 4 && !groupGameRooms.has(requestedCode)
+              ? requestedCode
+              : generateGroupGameRoomCode();
+          const hostName = sanitizeMessage(String(payload?.hostName || currentClient.name || 'Arrangør')).cleanText || 'Arrangør';
+          const hostColor = String(payload?.hostColor || currentClient.color || '#f59e0b');
+          currentClient.name = hostName;
+          currentClient.color = hostColor;
+          currentClient.activeGroupGameRoomCode = roomCode;
+
+          const hostParticipant: GroupGameParticipant = {
+            id: currentClient.id,
+            name: hostName,
+            color: hostColor,
+            teamId: DEFAULT_GROUP_TEAMS[0].id,
+            roleIndex: 0,
+            isHost: true,
+            joinedAt: Date.now(),
+          };
+
+          const baseRoom: GroupGameRoomState & { updatedAt: number } = {
+            roomCode,
+            gameType,
+            hostId: currentClient.id,
+            hostName,
+            participants: [hostParticipant],
+            chat: [],
+            serverNow: Date.now(),
+            updatedAt: Date.now(),
+          };
+
+          if (gameType === 'hint_quiz') {
+            const catRaw = String(payload?.category || 'all') as HintQuizCategory;
+            const validCats: HintQuizCategory[] = ['all', 'klima', 'historie', 'kropp', 'kultur', 'musikk', 'teknologi'];
+            const category: HintQuizCategory = validCats.includes(catRaw) ? catRaw : 'all';
+            const dur = Math.min(180, Math.max(30, Number(payload?.roundDurationSec) || 60));
+            const totalRounds = Math.min(20, Math.max(3, Number(payload?.totalRounds) || 8));
+            baseRoom.hintQuiz = {
+              category,
+              phase: 'lobby',
+              roundNumber: 0,
+              totalRounds,
+              roundDurationSec: dur,
+              roundStartedAt: 0,
+              currentQuestionId: null,
+              teams: DEFAULT_GROUP_TEAMS.map((t) => ({ ...t })),
+              teamScores: {
+                'team-red': 0,
+                'team-blue': 0,
+                'team-emerald': 0,
+                'team-amber': 0,
+              },
+              teamAnswers: {},
+              usedQuestionIds: [],
+            };
+          } else if (gameType === 'story_twister') {
+            const theme = STORY_TWISTER_THEMES.find((t) => t.id === payload?.themeId) || STORY_TWISTER_THEMES[0];
+            const dur = Math.min(180, Math.max(30, Number(payload?.turnDurationSec) || 60));
+            const maxTurns = Math.min(10, Math.max(3, Number(payload?.maxTurns) || 6));
+            baseRoom.storyTwister = {
+              themeId: theme.id,
+              phase: 'lobby',
+              turnDurationSec: dur,
+              turnStartedAt: 0,
+              turnIndex: 0,
+              maxTurns,
+              activePlayerId: currentClient.id,
+              activePlayerName: hostName,
+              activeFactCardId: null,
+              entries: [],
+            };
+          } else {
+            const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === payload?.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
+            baseRoom.escapeRoom = {
+              scenarioId: scenario.id,
+              phase: 'lobby',
+              durationSec: scenario.durationMinutes * 60,
+              startedAt: 0,
+              finishedAt: null,
+              currentStageIndex: 0,
+              controlStates: getDefaultEscapeStageControls(scenario.id, 0),
+              hintsUnlocked: {},
+              solvedStages: [],
+              lastAttemptFeedback: null,
+            };
+          }
+
+          groupGameRooms.set(roomCode, baseRoom);
+          ws.send(JSON.stringify({
+            type: 'groupgame:state',
+            payload: serializeGroupGameRoomForClient(baseRoom, currentClient.id),
+          }));
+          break;
+        }
+
+        case 'groupgame:join': {
+          cleanupExpiredGroupGameRooms();
+          const code = cleanRoomCode(payload?.roomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room) {
+            ws.send(JSON.stringify({
+              type: 'groupgame:error',
+              payload: { message: `Fant ingen aktivt grupperom med kode "${code || '?'}". Sjekk koden med arrangøren.` },
+            }));
+            break;
+          }
+          if (payload?.expectedGameType && room.gameType !== payload.expectedGameType) {
+            const gameTitleMap: Record<GroupGameType, string> = {
+              hint_quiz: 'Lag-Quiz med Hemmelige Hint',
+              story_twister: 'Historie-Tvister',
+              escape_room: 'Digitalt Escape Room',
+            };
+            ws.send(JSON.stringify({
+              type: 'groupgame:error',
+              payload: {
+                message: `Koden ${code} tilhører "${gameTitleMap[room.gameType]}".`,
+                redirectGameType: room.gameType,
+                roomCode: room.roomCode,
+              },
+            }));
+            break;
+          }
+
+          const cleanName = sanitizeMessage(String(payload?.playerName || currentClient.name || 'Deltaker')).cleanText || 'Deltaker';
+          const cleanColor = String(payload?.playerColor || currentClient.color || '#06b6d4');
+          currentClient.name = cleanName;
+          currentClient.color = cleanColor;
+          currentClient.activeGroupGameRoomCode = room.roomCode;
+
+          const existingIdx = room.participants.findIndex((p) => p.id === currentClient.id);
+          if (existingIdx >= 0) {
+            const prev = room.participants[existingIdx];
+            room.participants[existingIdx] = {
+              ...prev,
+              name: cleanName,
+              color: cleanColor,
+              teamId: payload?.teamId ? String(payload.teamId) : prev.teamId,
+            };
+          } else {
+            const requestedTeamId =
+              payload?.teamId && DEFAULT_GROUP_TEAMS.some((t) => t.id === payload.teamId)
+                ? String(payload.teamId)
+                : DEFAULT_GROUP_TEAMS[room.participants.length % DEFAULT_GROUP_TEAMS.length].id;
+            const roleIndex =
+              room.gameType === 'hint_quiz'
+                ? pickBalancedGroupRoleIndex(room.participants, requestedTeamId)
+                : pickBalancedGroupRoleIndex(room.participants);
+            room.participants.push({
+              id: currentClient.id,
+              name: cleanName,
+              color: cleanColor,
+              teamId: requestedTeamId,
+              roleIndex,
+              isHost: room.hostId === currentClient.id,
+              joinedAt: Date.now(),
+            });
+          }
+
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:request_state': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (room) {
+            currentClient.activeGroupGameRoomCode = room.roomCode;
+            ws.send(JSON.stringify({
+              type: 'groupgame:state',
+              payload: serializeGroupGameRoomForClient(room, currentClient.id),
+            }));
+          }
+          break;
+        }
+
+        case 'groupgame:leave': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (currentClient.activeGroupGameRoomCode === code) {
+            currentClient.activeGroupGameRoomCode = undefined;
+          }
+          if (room) {
+            if (room.hostId !== currentClient.id) {
+              room.participants = room.participants.filter((p) => p.id !== currentClient.id);
+            }
+            broadcastGroupGameRoom(room);
+          }
+          break;
+        }
+
+        case 'groupgame:set_team': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room) break;
+          const targetId = String(payload?.targetUserId || currentClient.id);
+          if (targetId !== currentClient.id && room.hostId !== currentClient.id) break;
+          const nextTeamId = String(payload?.teamId || '');
+          if (!DEFAULT_GROUP_TEAMS.some((t) => t.id === nextTeamId)) break;
+          const participant = room.participants.find((p) => p.id === targetId);
+          if (!participant) break;
+          participant.teamId = nextTeamId;
+          participant.roleIndex = pickBalancedGroupRoleIndex(
+            room.participants.filter((p) => p.id !== targetId),
+            nextTeamId
+          );
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:claim_role': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room) break;
+          const nextRole = Number(payload?.roleIndex);
+          if (![0, 1, 2, 3].includes(nextRole)) break;
+          const participant = room.participants.find((p) => p.id === currentClient.id);
+          if (!participant) break;
+          participant.roleIndex = nextRole as 0 | 1 | 2 | 3;
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:chat': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room) break;
+          const participant = room.participants.find((p) => p.id === currentClient.id);
+          if (!participant) break;
+          const { cleanText } = sanitizeMessage(String(payload?.text || ''));
+          const trimmed = cleanText.trim().slice(0, 320);
+          if (!trimmed) break;
+          const scope: 'all' | 'team' = payload?.scope === 'team' ? 'team' : 'all';
+          room.chat.push({
+            id: `ggc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            senderId: currentClient.id,
+            senderName: participant.name,
+            senderColor: participant.color,
+            teamId: participant.teamId,
+            scope,
+            text: trimmed,
+            timestamp: Date.now(),
+          });
+          if (room.chat.length > 100) {
+            room.chat = room.chat.slice(-100);
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        // ---- Hint-Quiz Actions ----
+        case 'groupgame:hq_configure': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          const validCats: HintQuizCategory[] = ['all', 'klima', 'historie', 'kropp', 'kultur', 'musikk', 'teknologi'];
+          if (payload?.category && validCats.includes(payload.category)) {
+            room.hintQuiz.category = payload.category;
+          }
+          if (typeof payload?.roundDurationSec === 'number') {
+            room.hintQuiz.roundDurationSec = Math.min(180, Math.max(30, Math.trunc(payload.roundDurationSec)));
+          }
+          if (typeof payload?.totalRounds === 'number') {
+            room.hintQuiz.totalRounds = Math.min(20, Math.max(3, Math.trunc(payload.totalRounds)));
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:hq_start_round': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          const hq = room.hintQuiz;
+          const nextRound = hq.roundNumber + 1;
+          if (nextRound > hq.totalRounds && !payload?.forceQuestionId) {
+            hq.phase = 'finished';
+            broadcastGroupGameRoom(room);
+            break;
+          }
+          const explicitQ = payload?.questionId
+            ? TEAM_HINT_QUIZ_QUESTIONS.find((q) => q.id === payload.questionId)
+            : null;
+          const qId = explicitQ?.id || pickNextHintQuizQuestionId(hq.category, hq.usedQuestionIds);
+          if (!qId) break;
+          hq.currentQuestionId = qId;
+          if (!hq.usedQuestionIds.includes(qId)) {
+            hq.usedQuestionIds.push(qId);
+          }
+          hq.roundNumber = nextRound;
+          hq.phase = 'playing';
+          hq.roundStartedAt = Date.now();
+          hq.teamAnswers = {};
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:hq_submit_answer': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz) break;
+          const hq = room.hintQuiz;
+          if (hq.phase !== 'playing' || !hq.currentQuestionId) break;
+          const participant = room.participants.find((p) => p.id === currentClient.id);
+          if (!participant) break;
+          const teamId = participant.teamId;
+          if (hq.teamAnswers[teamId]) break;
+
+          const q = TEAM_HINT_QUIZ_QUESTIONS.find((item) => item.id === hq.currentQuestionId);
+          if (!q) break;
+
+          const optionIndex =
+            typeof payload?.optionIndex === 'number' && payload.optionIndex >= 0 && payload.optionIndex < 4
+              ? payload.optionIndex
+              : null;
+          const rawText = sanitizeMessage(String(payload?.answerText || '')).cleanText.trim();
+          const answerText =
+            optionIndex !== null ? q.options[optionIndex] : rawText;
+          if (!answerText) break;
+
+          const isCorrect =
+            optionIndex !== null
+              ? optionIndex === q.correctIndex
+              : isServerOpenTextCorrect(answerText, q.acceptedAnswers);
+
+          const elapsedSec = Math.max(0, (Date.now() - hq.roundStartedAt) / 1000);
+          const speedBonus = isCorrect
+            ? Math.max(0, Math.round(((hq.roundDurationSec - elapsedSec) / Math.max(1, hq.roundDurationSec)) * 40))
+            : 0;
+          const pointsAwarded = isCorrect ? 100 + speedBonus : 0;
+
+          const teamDef = hq.teams.find((t) => t.id === teamId) || hq.teams[0];
+          hq.teamAnswers[teamId] = {
+            teamId,
+            teamName: teamDef.name,
+            submittedBy: participant.name,
+            answerText,
+            optionIndex,
+            isCorrect,
+            pointsAwarded,
+            submittedAt: Date.now(),
+          };
+          hq.teamScores[teamId] = (hq.teamScores[teamId] || 0) + pointsAwarded;
+
+          // Auto-reveal if every team with at least 1 participant has submitted
+          const activeTeams = new Set(room.participants.map((p) => p.teamId));
+          const allTeamsAnswered =
+            activeTeams.size > 0 &&
+            Array.from(activeTeams).every((tid) => Boolean(hq.teamAnswers[tid]));
+          if (allTeamsAnswered) {
+            hq.phase = 'reveal';
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:hq_reveal': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          room.hintQuiz.phase = 'reveal';
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:hq_reset': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          room.hintQuiz.phase = payload?.finishOnly ? 'finished' : 'lobby';
+          if (!payload?.finishOnly) {
+            room.hintQuiz.roundNumber = 0;
+            room.hintQuiz.currentQuestionId = null;
+            room.hintQuiz.teamAnswers = {};
+            room.hintQuiz.usedQuestionIds = [];
+            room.hintQuiz.teamScores = {
+              'team-red': 0,
+              'team-blue': 0,
+              'team-emerald': 0,
+              'team-amber': 0,
+            };
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        // ---- Story-Twister Actions ----
+        case 'groupgame:st_configure': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || room.hostId !== currentClient.id) break;
+          if (payload?.themeId && STORY_TWISTER_THEMES.some((t) => t.id === payload.themeId)) {
+            room.storyTwister.themeId = payload.themeId;
+          }
+          if (typeof payload?.turnDurationSec === 'number') {
+            room.storyTwister.turnDurationSec = Math.min(180, Math.max(30, Math.trunc(payload.turnDurationSec)));
+          }
+          if (typeof payload?.maxTurns === 'number') {
+            room.storyTwister.maxTurns = Math.min(10, Math.max(3, Math.trunc(payload.maxTurns)));
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:st_start': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || room.hostId !== currentClient.id) break;
+          const st = room.storyTwister;
+          const first = room.participants[0];
+          st.phase = 'writing';
+          st.turnIndex = 0;
+          st.turnStartedAt = Date.now();
+          st.entries = [];
+          st.activeFactCardId = null;
+          st.activePlayerId = first?.id || currentClient.id;
+          st.activePlayerName = first?.name || room.hostName;
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:st_submit_entry': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister) break;
+          const st = room.storyTwister;
+          if (st.phase !== 'writing') break;
+          const participant = room.participants.find((p) => p.id === currentClient.id);
+          if (!participant) break;
+
+          // Allow active player or host (if someone passed the mic / timed out)
+          if (st.activePlayerId && st.activePlayerId !== currentClient.id && room.hostId !== currentClient.id) {
+            break;
+          }
+
+          const theme = STORY_TWISTER_THEMES.find((t) => t.id === st.themeId) || STORY_TWISTER_THEMES[0];
+          const activeCard = st.activeFactCardId
+            ? theme.factCards.find((fc) => fc.id === st.activeFactCardId) || null
+            : null;
+
+          const rawText = sanitizeMessage(String(payload?.text || '')).cleanText.trim().slice(0, 420);
+          const rawImage =
+            typeof payload?.imageDataUrl === 'string' &&
+            payload.imageDataUrl.startsWith('data:image/') &&
+            payload.imageDataUrl.length <= 480000
+              ? payload.imageDataUrl
+              : undefined;
+          const imageMode =
+            rawImage && (payload?.imageMode === 'photo' || payload?.imageMode === 'sketch')
+              ? payload.imageMode
+              : rawImage
+              ? 'sketch'
+              : undefined;
+
+          if (!rawText && !rawImage) break;
+
+          const lowerText = rawText.toLowerCase();
+          const matchedKeywords = activeCard
+            ? activeCard.suggestedKeywords.filter((kw) => lowerText.includes(kw.toLowerCase()))
+            : [];
+
+          st.entries.push({
+            id: `ste-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            turnNumber: st.turnIndex + 1,
+            authorId: participant.id,
+            authorName: participant.name,
+            authorColor: participant.color,
+            text: rawText || '(Visuelt bidrag uten tekst)',
+            imageDataUrl: rawImage,
+            imageMode,
+            factCardUsed: activeCard,
+            matchedKeywords,
+            createdAt: Date.now(),
+          });
+
+          const nextTurn = st.turnIndex + 1;
+          if (nextTurn >= st.maxTurns) {
+            st.turnIndex = nextTurn;
+            st.phase = 'finished';
+            st.activePlayerId = null;
+            st.activePlayerName = null;
+            st.activeFactCardId = null;
+          } else {
+            st.turnIndex = nextTurn;
+            st.turnStartedAt = Date.now();
+            const nextCard = theme.factCards[(nextTurn - 1) % theme.factCards.length] || null;
+            st.activeFactCardId = nextCard ? nextCard.id : null;
+            const nextPlayer = room.participants[nextTurn % Math.max(1, room.participants.length)] || participant;
+            st.activePlayerId = nextPlayer.id;
+            st.activePlayerName = nextPlayer.name;
+          }
+
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:st_reset': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || room.hostId !== currentClient.id) break;
+          room.storyTwister.phase = payload?.finishOnly ? 'finished' : 'lobby';
+          if (!payload?.finishOnly) {
+            room.storyTwister.turnIndex = 0;
+            room.storyTwister.turnStartedAt = 0;
+            room.storyTwister.entries = [];
+            room.storyTwister.activeFactCardId = null;
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        // ---- Digital Escape Room Actions ----
+        case 'groupgame:er_configure': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || room.hostId !== currentClient.id) break;
+          const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === payload?.scenarioId);
+          if (!scenario) break;
+          room.escapeRoom = {
+            scenarioId: scenario.id,
+            phase: 'lobby',
+            durationSec: scenario.durationMinutes * 60,
+            startedAt: 0,
+            finishedAt: null,
+            currentStageIndex: 0,
+            controlStates: getDefaultEscapeStageControls(scenario.id, 0),
+            hintsUnlocked: {},
+            solvedStages: [],
+            lastAttemptFeedback: null,
+          };
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:er_start': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || room.hostId !== currentClient.id) break;
+          const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === room.escapeRoom!.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
+          room.escapeRoom = {
+            scenarioId: scenario.id,
+            phase: 'playing',
+            durationSec: scenario.durationMinutes * 60,
+            startedAt: Date.now(),
+            finishedAt: null,
+            currentStageIndex: 0,
+            controlStates: getDefaultEscapeStageControls(scenario.id, 0),
+            hintsUnlocked: {},
+            solvedStages: [],
+            lastAttemptFeedback: null,
+          };
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:er_set_control': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom) break;
+          const er = room.escapeRoom;
+          if (er.phase !== 'playing') break;
+          const ctrlId = String(payload?.controlId || '');
+          if (!ctrlId) break;
+          if (typeof payload?.value === 'boolean' || typeof payload?.value === 'string') {
+            er.controlStates[ctrlId] = payload.value;
+            broadcastGroupGameRoom(room);
+          }
+          break;
+        }
+
+        case 'groupgame:er_submit_stage': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom) break;
+          const er = room.escapeRoom;
+          if (er.phase !== 'playing') break;
+          const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === er.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
+          const stage = scenario.stages[er.currentStageIndex];
+          if (!stage) break;
+
+          const participant = room.participants.find((p) => p.id === currentClient.id);
+          const byName = participant?.name || currentClient.name || 'Deltaker';
+          const answer = String(payload?.answer || '').trim();
+
+          const controlsOk = evaluateEscapeControlsMatch(stage.requiredControlStates, er.controlStates);
+          if (!controlsOk) {
+            er.lastAttemptFeedback = {
+              success: false,
+              message: 'Bryterne eller innstillingene på de fire skjermene stemmer ikke overens ennå. Koordiner først!',
+              byName,
+              timestamp: Date.now(),
+            };
+            broadcastGroupGameRoom(room);
+            break;
+          }
+
+          const answerOk = isServerOpenTextCorrect(answer, stage.acceptedAnswers);
+          if (!answerOk) {
+            er.lastAttemptFeedback = {
+              success: false,
+              message: `Koden/svaret "${answer || '—'}" åpnet ikke låsen. Dobbeltsjekk ledetrådene fra alle skjermer!`,
+              byName,
+              timestamp: Date.now(),
+            };
+            broadcastGroupGameRoom(room);
+            break;
+          }
+
+          if (!er.solvedStages.includes(er.currentStageIndex)) {
+            er.solvedStages.push(er.currentStageIndex);
+          }
+          er.lastAttemptFeedback = {
+            success: true,
+            message: stage.solvedNarration,
+            byName,
+            timestamp: Date.now(),
+          };
+
+          const nextStageIdx = er.currentStageIndex + 1;
+          if (nextStageIdx >= scenario.stages.length) {
+            er.phase = 'escaped';
+            er.finishedAt = Date.now();
+          } else {
+            er.currentStageIndex = nextStageIdx;
+            er.controlStates = {
+              ...er.controlStates,
+              ...getDefaultEscapeStageControls(scenario.id, nextStageIdx),
+            };
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:er_unlock_hint': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom) break;
+          const er = room.escapeRoom;
+          if (er.phase !== 'playing') break;
+          const currentLevel = er.hintsUnlocked[er.currentStageIndex] || 0;
+          if (currentLevel < 2) {
+            er.hintsUnlocked[er.currentStageIndex] = currentLevel + 1;
+            broadcastGroupGameRoom(room);
+          }
+          break;
+        }
+
+        case 'groupgame:er_reset': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || room.hostId !== currentClient.id) break;
+          const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === room.escapeRoom!.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
+          room.escapeRoom = {
+            scenarioId: scenario.id,
+            phase: payload?.failedOnly ? 'failed' : 'lobby',
+            durationSec: scenario.durationMinutes * 60,
+            startedAt: 0,
+            finishedAt: payload?.failedOnly ? Date.now() : null,
+            currentStageIndex: 0,
+            controlStates: getDefaultEscapeStageControls(scenario.id, 0),
+            hintsUnlocked: {},
+            solvedStages: [],
+            lastAttemptFeedback: null,
+          };
+          broadcastGroupGameRoom(room);
+          break;
+        }
       }
     } catch {
       // ignore malformed ws messages
@@ -3030,6 +3949,14 @@ wss.on('connection', (ws) => {
         if (progMap) progMap.delete(client.id);
         const bEntry = bingoHostRooms.get(client.roomId);
         if (bEntry) broadcastBingoTvState(client.roomId, bEntry);
+      }
+
+      if (client.activeGroupGameRoomCode) {
+        const gRoom = groupGameRooms.get(client.activeGroupGameRoomCode);
+        if (gRoom && gRoom.hostId !== client.id) {
+          gRoom.participants = gRoom.participants.filter((p) => p.id !== client.id);
+          broadcastGroupGameRoom(gRoom);
+        }
       }
 
       broadcastGlobal({
@@ -3871,24 +4798,70 @@ if (!fs.existsSync(OWNER_CONFIG_PATH)) {
   savePersistedOwnerConfig(persistedOwnerConfig);
 }
 
-const activeOwnerTokens = new Map<string, number>();
+const OWNER_TOKENS_PATH = path.join(DATA_DIR, 'owner-tokens.json');
+
+function hashOwnerToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function loadOwnerTokenHashes(): Map<string, number> {
+  const map = new Map<string, number>();
+  try {
+    if (fs.existsSync(OWNER_TOKENS_PATH)) {
+      const raw = fs.readFileSync(OWNER_TOKENS_PATH, 'utf-8');
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      if (parsed && typeof parsed === 'object') {
+        for (const [h, exp] of Object.entries(parsed)) {
+          if (typeof exp === 'number' && exp > now) {
+            map.set(h, exp);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return map;
+}
+
+const activeOwnerTokens = loadOwnerTokenHashes();
+
+function saveOwnerTokenHashes() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const obj: Record<string, number> = {};
+    const now = Date.now();
+    for (const [h, exp] of activeOwnerTokens.entries()) {
+      if (exp > now) obj[h] = exp;
+    }
+    fs.writeFileSync(OWNER_TOKENS_PATH, JSON.stringify(obj), 'utf-8');
+  } catch {
+    // ignore
+  }
+}
 
 function issueOwnerToken(): string {
   const now = Date.now();
-  for (const [tok, exp] of activeOwnerTokens.entries()) {
-    if (exp < now) activeOwnerTokens.delete(tok);
+  for (const [tokHash, exp] of activeOwnerTokens.entries()) {
+    if (exp < now) activeOwnerTokens.delete(tokHash);
   }
   const token = crypto.randomBytes(24).toString('hex');
-  activeOwnerTokens.set(token, now + 24 * 60 * 60 * 1000);
+  activeOwnerTokens.set(hashOwnerToken(token), now + 24 * 60 * 60 * 1000);
+  saveOwnerTokenHashes();
   return token;
 }
 
 function isValidOwnerToken(token: unknown): boolean {
   if (typeof token !== 'string' || !token) return false;
-  const exp = activeOwnerTokens.get(token);
+  const tokHash = hashOwnerToken(token);
+  const exp = activeOwnerTokens.get(tokHash);
   if (!exp) return false;
   if (Date.now() > exp) {
-    activeOwnerTokens.delete(token);
+    activeOwnerTokens.delete(tokHash);
+    saveOwnerTokenHashes();
     return false;
   }
   return true;
@@ -4177,6 +5150,9 @@ interface ServerFreePassRecord {
   createdAt: number;
   updatedAt: number;
   expiresAtMs: number;
+  firstActivatedAt?: number;
+  accessExpiresAtMs?: number;
+  deviceExpiries?: Record<string, number>;
   deviceIds: string[];
   redemptions: {
     organizerName: string;
@@ -4199,6 +5175,7 @@ interface ServerOrganizerFeedbackRecord {
 interface PersistedTrialPassesStore {
   passes: ServerFreePassRecord[];
   feedback: ServerOrganizerFeedbackRecord[];
+  deletedCodes?: { code: string; deletedAt: number }[];
 }
 
 const TRIAL_PASSES_PATH = path.join(DATA_DIR, 'trial-passes.json');
@@ -4208,15 +5185,20 @@ function loadTrialPassesStore(): PersistedTrialPassesStore {
     if (fs.existsSync(TRIAL_PASSES_PATH)) {
       const raw = fs.readFileSync(TRIAL_PASSES_PATH, 'utf8');
       const parsed = JSON.parse(raw);
+      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      const deletedCodes = Array.isArray(parsed?.deletedCodes)
+        ? parsed.deletedCodes.filter((d: any) => d?.code && Number(d?.deletedAt) > cutoff)
+        : [];
       return {
         passes: Array.isArray(parsed?.passes) ? parsed.passes : [],
         feedback: Array.isArray(parsed?.feedback) ? parsed.feedback : [],
+        deletedCodes,
       };
     }
   } catch (err) {
     console.warn('Failed to load trial-passes.json:', err);
   }
-  return { passes: [], feedback: [] };
+  return { passes: [], feedback: [], deletedCodes: [] };
 }
 
 function saveTrialPassesStore(store: PersistedTrialPassesStore): boolean {
@@ -4268,8 +5250,72 @@ function getPublicPassView(p: ServerFreePassRecord) {
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
     expiresAtMs: p.expiresAtMs,
+    firstActivatedAt: p.firstActivatedAt,
+    accessExpiresAtMs: p.accessExpiresAtMs,
     redemptions: p.redemptions || [],
   };
+}
+
+function getEffectiveAccessExpiryMs(pass: ServerFreePassRecord, deviceId?: string): number | undefined {
+  const maxUses = Number(pass.maxUses) || 1;
+  const usedCount = Number(pass.usedCount) || 0;
+  if (maxUses <= 1) {
+    if (typeof pass.accessExpiresAtMs === 'number' && pass.accessExpiresAtMs > 0) {
+      return pass.accessExpiresAtMs;
+    }
+    if (usedCount > 0 && Array.isArray(pass.redemptions) && pass.redemptions.length > 0) {
+      const firstAt = Number(pass.redemptions[0]?.redeemedAt) || pass.createdAt;
+      const computed = Math.min(pass.expiresAtMs, firstAt + (Number(pass.durationMinutes) || 60) * 60 * 1000);
+      pass.firstActivatedAt = pass.firstActivatedAt || firstAt;
+      pass.accessExpiresAtMs = computed;
+      saveTrialPassesStore(trialPassesStore);
+      return computed;
+    }
+    return undefined;
+  }
+  if (deviceId && pass.deviceExpiries && typeof pass.deviceExpiries[deviceId] === 'number') {
+    return pass.deviceExpiries[deviceId];
+  }
+  return undefined;
+}
+
+function evaluatePassAccessWindow(
+  pass: ServerFreePassRecord,
+  deviceId?: string
+): {
+  allowed: boolean;
+  reason?: string;
+  requiresPayment?: boolean;
+  error?: string;
+  accessExpiresAtMs?: number;
+} {
+  const now = Date.now();
+  if (pass.isRevoked) {
+    return {
+      allowed: false,
+      reason: 'revoked',
+      requiresPayment: false,
+      error: 'Dette prøvepasset er deaktivert av eier.',
+    };
+  }
+  if (now > pass.expiresAtMs) {
+    return {
+      allowed: false,
+      reason: 'expired',
+      requiresPayment: true,
+      error: `Prøvepasset (${pass.label}) har utløpt på dato. Betaling kreves for å fortsette.`,
+    };
+  }
+  const activeExpiry = getEffectiveAccessExpiryMs(pass, deviceId);
+  if (typeof activeExpiry === 'number' && now >= activeExpiry) {
+    return {
+      allowed: false,
+      reason: 'time_expired',
+      requiresPayment: true,
+      error: `Prøvetiden (${pass.label}) for denne delte lenken er utløpt. Du må nå betale for spilletid for å fortsette.`,
+    };
+  }
+  return { allowed: true, accessExpiresAtMs: activeExpiry };
 }
 
 function isAuthorizedOwnerRequest(body: Record<string, unknown> | undefined): boolean {
@@ -4357,6 +5403,9 @@ app.post('/api/owner/free-passes/create', (req, res) => {
     redemptions: [],
   };
 
+  if (Array.isArray(trialPassesStore.deletedCodes)) {
+    trialPassesStore.deletedCodes = trialPassesStore.deletedCodes.filter((d) => d.code !== code);
+  }
   trialPassesStore.passes.unshift(createdPass);
   saveTrialPassesStore(trialPassesStore);
 
@@ -4380,6 +5429,17 @@ app.post('/api/owner/free-passes/revoke', (req, res) => {
   pass.updatedAt = Date.now();
   saveTrialPassesStore(trialPassesStore);
 
+  if (pass.isRevoked) {
+    broadcastGlobal({
+      type: 'free_pass:revoked',
+      payload: {
+        code: pass.code,
+        reason: 'revoked',
+        message: 'Dette prøvepasset er deaktivert av eier.',
+      },
+    });
+  }
+
   return res.json({
     success: true,
     pass: getPublicPassView(pass),
@@ -4397,7 +5457,22 @@ app.post('/api/owner/free-passes/delete', (req, res) => {
   if (trialPassesStore.passes.length === before) {
     return res.status(404).json({ success: false, error: 'Fant ikke prøvepass-koden.' });
   }
+  const deletedList = Array.isArray(trialPassesStore.deletedCodes)
+    ? trialPassesStore.deletedCodes.filter((d) => d.code !== code)
+    : [];
+  deletedList.push({ code, deletedAt: Date.now() });
+  trialPassesStore.deletedCodes = deletedList;
   saveTrialPassesStore(trialPassesStore);
+
+  broadcastGlobal({
+    type: 'free_pass:revoked',
+    payload: {
+      code,
+      reason: 'deleted',
+      message: 'Dette prøvepasset er slettet og deaktivert av eier.',
+    },
+  });
+
   return res.json({
     success: true,
     passes: trialPassesStore.passes.map(getPublicPassView),
@@ -4415,6 +5490,10 @@ app.post('/api/owner/free-passes/sync-from-firebase', (req, res) => {
   for (const cp of cloudPasses) {
     const code = sanitizeFreePassCode(cp?.code);
     if (!code || code.length < 4) continue;
+    const isTombstoned = (trialPassesStore.deletedCodes || []).some(
+      (d) => d.code === code && d.deletedAt >= (Number(cp?.updatedAt) || 0)
+    );
+    if (isTombstoned) continue;
     const existing = trialPassesStore.passes.find((p) => p.code === code);
     if (!existing) {
       trialPassesStore.passes.push({
@@ -4471,6 +5550,53 @@ app.post('/api/owner/free-passes/sync-from-firebase', (req, res) => {
   });
 });
 
+app.post('/api/free-passes/status', (req, res) => {
+  const code = sanitizeFreePassCode(req.body?.code);
+  const deviceId = String(req.body?.deviceId || '').trim().slice(0, 80);
+  if (!code || code.length < 4) {
+    return res.json({
+      success: true,
+      valid: false,
+      reason: 'deleted',
+      requiresPayment: false,
+      error: 'Ugyldig prøvepass-kode.',
+    });
+  }
+  const pass = trialPassesStore.passes.find((p) => p.code === code);
+  if (!pass) {
+    return res.json({
+      success: true,
+      valid: false,
+      reason: 'deleted',
+      requiresPayment: false,
+      error: 'Dette prøvepasset er deaktivert eller slettet av eier.',
+    });
+  }
+  const check = evaluatePassAccessWindow(pass, deviceId);
+  if (!check.allowed) {
+    return res.json({
+      success: true,
+      valid: false,
+      reason: check.reason,
+      requiresPayment: Boolean(check.requiresPayment),
+      passLabel: pass.label,
+      error: check.error,
+    });
+  }
+  return res.json({
+    success: true,
+    valid: true,
+    pass: {
+      code: pass.code,
+      label: pass.label,
+      durationMinutes: pass.durationMinutes,
+      accessExpiresAtMs: check.accessExpiresAtMs,
+      eventTitle: pass.eventTitle,
+      organizerName: pass.organizerName,
+    },
+  });
+});
+
 app.post('/api/free-passes/redeem', (req, res) => {
   const code = sanitizeFreePassCode(req.body?.code);
   const organizerNameInput = String(req.body?.organizerName || '').trim().slice(0, 80);
@@ -4487,41 +5613,86 @@ app.post('/api/free-passes/redeem', (req, res) => {
   if (!pass) {
     return res.status(404).json({
       success: false,
+      reason: 'deleted',
+      requiresPayment: false,
       error: `Fant ingen prøvepass med koden "${code}". Sjekk at koden er skrevet riktig.`,
     });
   }
 
-  if (pass.isRevoked) {
+  const windowCheck = evaluatePassAccessWindow(pass, deviceId);
+  if (!windowCheck.allowed) {
     return res.status(403).json({
       success: false,
-      error: 'Dette prøvepasset er deaktivert av eier.',
+      reason: windowCheck.reason,
+      requiresPayment: Boolean(windowCheck.requiresPayment),
+      passLabel: pass.label,
+      code: pass.code,
+      error: windowCheck.error,
     });
   }
 
-  if (Date.now() > pass.expiresAtMs) {
-    return res.status(403).json({
-      success: false,
-      error: 'Dette prøvepasset har utløpt på dato. Kontakt eier for en ny kode.',
-    });
+  const now = Date.now();
+  if (!Array.isArray(pass.deviceIds)) {
+    pass.deviceIds = [];
   }
+  if (!Array.isArray(pass.redemptions)) {
+    pass.redemptions = [];
+  }
+  const maxUses = Math.max(1, Number(pass.maxUses) || 1);
+  const usedCount = Math.max(0, Number(pass.usedCount) || 0);
+  const durationMinutes = Math.max(15, Number(pass.durationMinutes) || 60);
 
   const alreadySameDevice = Boolean(deviceId && pass.deviceIds.includes(deviceId));
+  let activeExpiryMs = windowCheck.accessExpiresAtMs;
+
   if (!alreadySameDevice) {
-    if (pass.usedCount >= pass.maxUses) {
+    if (usedCount >= maxUses) {
       return res.status(403).json({
         success: false,
-        error: `Dette prøvepasset er allerede brukt (${pass.usedCount}/${pass.maxUses}). Kontakt eier for ny tilgang.`,
+        reason: 'exhausted',
+        requiresPayment: true,
+        passLabel: pass.label,
+        code: pass.code,
+        error: `Dette prøvepasset er allerede brukt (${usedCount}/${maxUses}). Du må nå betale for spilletid for å fortsette.`,
       });
     }
-    pass.usedCount += 1;
+    const grantedMs = durationMinutes * 60 * 1000;
+    const computedExpiry = Math.min(pass.expiresAtMs, now + grantedMs);
+    if (!pass.firstActivatedAt) {
+      pass.firstActivatedAt = now;
+    }
+    if (maxUses <= 1 && !pass.accessExpiresAtMs) {
+      pass.accessExpiresAtMs = computedExpiry;
+    }
+    activeExpiryMs = maxUses <= 1 && pass.accessExpiresAtMs ? pass.accessExpiresAtMs : computedExpiry;
+
+    pass.usedCount = usedCount + 1;
     if (deviceId) {
-      pass.deviceIds.push(deviceId);
+      if (!pass.deviceIds.includes(deviceId)) {
+        pass.deviceIds.push(deviceId);
+      }
+      if (!pass.deviceExpiries || typeof pass.deviceExpiries !== 'object') {
+        pass.deviceExpiries = {};
+      }
+      pass.deviceExpiries[deviceId] = activeExpiryMs;
     }
     pass.redemptions.push({
       organizerName: organizerNameInput || pass.organizerName || 'Invitert arrangør',
-      redeemedAt: Date.now(),
+      redeemedAt: now,
     });
-    pass.updatedAt = Date.now();
+    pass.updatedAt = now;
+    saveTrialPassesStore(trialPassesStore);
+  } else if (typeof activeExpiryMs !== 'number') {
+    const computedExpiry = Math.min(pass.expiresAtMs, now + durationMinutes * 60 * 1000);
+    if (!pass.firstActivatedAt) pass.firstActivatedAt = now;
+    if (maxUses <= 1 && !pass.accessExpiresAtMs) pass.accessExpiresAtMs = computedExpiry;
+    activeExpiryMs = maxUses <= 1 && pass.accessExpiresAtMs ? pass.accessExpiresAtMs : computedExpiry;
+    if (deviceId) {
+      if (!pass.deviceExpiries || typeof pass.deviceExpiries !== 'object') {
+        pass.deviceExpiries = {};
+      }
+      pass.deviceExpiries[deviceId] = activeExpiryMs;
+    }
     saveTrialPassesStore(trialPassesStore);
   }
 
@@ -4532,6 +5703,7 @@ app.post('/api/free-passes/redeem', (req, res) => {
       code: pass.code,
       label: pass.label,
       durationMinutes: pass.durationMinutes,
+      accessExpiresAtMs: activeExpiryMs,
       eventTitle: pass.eventTitle,
       organizerName: organizerNameInput || pass.organizerName || 'Invitert arrangør',
     },
@@ -5799,6 +6971,29 @@ app.post('/api/bingo/translate-lines', async (req, res) => {
   }
 });
 
+app.get('/api/group-games/lookup/:code', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  cleanupExpiredGroupGameRooms();
+  const code = cleanRoomCode(req.params.code);
+  const room = code ? groupGameRooms.get(code) : undefined;
+  if (!room) {
+    return res.status(404).json({ exists: false });
+  }
+  const titleMap: Record<GroupGameType, string> = {
+    hint_quiz: 'Lag-Quiz med Hemmelige Hint',
+    story_twister: 'Lærerik Historie-Tvister',
+    escape_room: 'Digitalt Escape Room',
+  };
+  return res.json({
+    exists: true,
+    roomCode: room.roomCode,
+    gameType: room.gameType,
+    title: titleMap[room.gameType],
+    hostName: room.hostName,
+    participantCount: room.participants.length,
+  });
+});
+
 app.get(['/api/health', '/healthz'], (_req, res) => {
   res.json({
     ok: true,
@@ -5825,6 +7020,29 @@ app.get('/sitemap.xml', (_req, res) => {
       '  </url>\n' +
       '</urlset>\n'
   );
+});
+
+// Never allow unmatched /api/* routes or Express errors on API requests to fall back to HTML
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    success: false,
+    error: `Ukjent API-endepunkt: ${req.method} ${req.originalUrl}`,
+  });
+});
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  console.error('Unhandled Express error on', req.originalUrl, err);
+  if (res.headersSent) {
+    return next(err);
+  }
+  const statusCode = Number(err?.status || err?.statusCode) || 500;
+  if (req.path.startsWith('/api') || req.headers.accept?.includes('application/json')) {
+    return res.status(statusCode).json({
+      success: false,
+      error: 'Midlertidig serverfeil. Prøv igjen om et øyeblikk.',
+    });
+  }
+  return next(err);
 });
 
 // Vite middleware in dev or static files in production

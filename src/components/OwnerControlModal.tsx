@@ -15,6 +15,7 @@ import { authService } from '../services/authService';
 import { remoteBingo, HostActivityNotification, RemoteParticipant } from '../services/remoteBingo';
 import { VippsTestIntegrationModal } from './VippsTestIntegrationModal';
 import { freePassService, FreePassRecord, OrganizerFeedbackRecord } from '../services/freePassService';
+import { safeFetchJson } from '../services/safeFetch';
 
 interface OwnerControlModalProps {
   isOpen: boolean;
@@ -177,9 +178,8 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   }, []);
 
   const loadStripeStatus = () => {
-    fetch('/api/stripe/status')
-      .then((res) => res.json())
-      .then((data) => setStripeGatewayStatus(data))
+    void safeFetchJson('/api/stripe/status', { method: 'GET' }, { retries: 2 })
+      .then((res) => setStripeGatewayStatus(res.ok ? res.data : null))
       .catch(() => setStripeGatewayStatus(null));
   };
 
@@ -189,18 +189,49 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
     sounds.playClick();
 
     try {
-      const res = await fetch('/api/stripe/update-keys', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          secretKey: stripeSecretKeyInput.trim(),
-          publishableKey: stripePublishableKeyInput.trim(),
-          ownerToken: ownerControl.getOwnerToken(),
-        }),
-      });
-      const data = await res.json();
+      type StripeUpdatePayload = {
+        success?: boolean;
+        error?: string;
+        message?: string;
+        configured: boolean;
+        isLive: boolean;
+        isTest: boolean;
+        mode: string;
+        source?: string;
+      };
+      const ownerToken = await ownerControl.ensureServerOwnerToken();
+      let res = await safeFetchJson<StripeUpdatePayload>(
+        '/api/stripe/update-keys',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            secretKey: stripeSecretKeyInput.trim(),
+            publishableKey: stripePublishableKeyInput.trim(),
+            ownerToken,
+          }),
+        },
+        { retries: 2, fallbackError: 'Kunne ikke oppdatere Stripe-nøkler på serveren.' }
+      );
+      if (res.status === 403 && ownerControl.isUnlocked()) {
+        const refreshed = await ownerControl.ensureServerOwnerToken(true);
+        if (refreshed) {
+          res = await safeFetchJson<StripeUpdatePayload>(
+            '/api/stripe/update-keys',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                secretKey: stripeSecretKeyInput.trim(),
+                publishableKey: stripePublishableKeyInput.trim(),
+                ownerToken: refreshed,
+              }),
+            },
+            { retries: 1, fallbackError: 'Kunne ikke oppdatere Stripe-nøkler på serveren.' }
+          );
+        }
+      }
+      const data = res.data;
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || 'Kunne ikke oppdatere Stripe-nøkler på serveren.');
+        throw new Error(data?.error || res.errorMessage || 'Kunne ikke oppdatere Stripe-nøkler på serveren.');
       }
       monetization.updateSettings({
         stripeSecretKey: '',
@@ -226,11 +257,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadStripeStatus();
-      if (ownerControl.isUnlocked()) {
-        void loadFreePassesAndFeedback();
-      }
     }
-  }, [isOpen, loadFreePassesAndFeedback]);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen && profile.isUnlocked && ownerControl.isUnlocked()) {
+      void loadFreePassesAndFeedback();
+    }
+  }, [isOpen, profile.isUnlocked, loadFreePassesAndFeedback]);
 
   useEffect(() => {
     const unsubOwner = ownerControl.subscribe(() => {
@@ -2354,6 +2388,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                   <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
                     {freePasses.map((p) => {
                       const isExpiredDate = Date.now() > p.expiresAtMs;
+                      const isTimeExpired = Boolean(p.accessExpiresAtMs && Date.now() >= p.accessExpiresAtMs);
                       const isExhausted = p.usedCount >= p.maxUses;
                       return (
                         <div
@@ -2370,9 +2405,17 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                                 <span className="px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 text-[10px] font-black">
                                   Deaktivert
                                 </span>
+                              ) : isTimeExpired ? (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[10px] font-black">
+                                  Tid utløpt · Krever betaling
+                                </span>
                               ) : isExpiredDate ? (
                                 <span className="px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-black">
                                   Utløpt
+                                </span>
+                              ) : p.accessExpiresAtMs && Date.now() < p.accessExpiresAtMs ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 text-[10px] font-black">
+                                  Aktiv til kl. {new Date(p.accessExpiresAtMs).toLocaleTimeString('no-NO', { hour: '2-digit', minute: '2-digit' })}
                                 </span>
                               ) : isExhausted ? (
                                 <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 text-[10px] font-black">
@@ -2760,20 +2803,34 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                             style={{ backgroundColor: rp.color || '#06b6d4' }}
                           />
                           <span className="font-bold text-cyan-100">{rp.name}</span>
+                          {rp.isOwner && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-200">
+                              👑 Eier (Beskyttet)
+                            </span>
+                          )}
                           {rp.game && <span className="text-[10px] text-cyan-300/80">· {rp.game}</span>}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            sounds.playClick();
-                            remoteBingo.kickParticipant(rp.id, rp.name);
-                            ownerControl.banParticipant(rp.name, 'Utestengt fra spillrom (10 min)');
-                            showToast(`${rp.name} ble fjernet fra rommet.`);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[11px] font-bold cursor-pointer"
-                        >
-                          🚫 Kast ut
-                        </button>
+                        {!rp.isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              const kicked = remoteBingo.kickParticipant(rp.id, rp.name);
+                              if (!kicked) {
+                                showToast('👑 Eier/Admin kan ikke utestenges.');
+                                return;
+                              }
+                              ownerControl.banParticipant(rp.name, 'Utestengt fra spillrom (10 min)', {
+                                targetUserId: rp.id,
+                                isOwner: rp.isOwner,
+                              });
+                              showToast(`${rp.name} ble fjernet fra rommet.`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            🚫 Kast ut
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

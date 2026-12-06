@@ -7,7 +7,9 @@ import { authService } from './authService';
 import { firebasePersistence, isAuthorizedFirebaseAdmin } from './firebasePersistence';
 import { ownerControl } from './ownerControl';
 import { remoteBingo } from './remoteBingo';
+import { safeFetchJson, SafeFetchResult } from './safeFetch';
 import { sessionTimer } from './sessionTimer';
+import { socialSocket } from './socialSocket';
 import { auth } from '../firebase';
 
 export interface FreePassRedemption {
@@ -27,7 +29,28 @@ export interface FreePassRecord {
   createdAt: number;
   updatedAt: number;
   expiresAtMs: number;
+  firstActivatedAt?: number;
+  accessExpiresAtMs?: number;
   redemptions: FreePassRedemption[];
+}
+
+export class FreePassRedeemError extends Error {
+  public reason?: string;
+  public requiresPayment: boolean;
+  public code?: string;
+  public passLabel?: string;
+
+  constructor(
+    message: string,
+    opts?: { reason?: string; requiresPayment?: boolean; code?: string; passLabel?: string }
+  ) {
+    super(message);
+    this.name = 'FreePassRedeemError';
+    this.reason = opts?.reason;
+    this.requiresPayment = Boolean(opts?.requiresPayment);
+    this.code = opts?.code;
+    this.passLabel = opts?.passLabel;
+  }
 }
 
 export interface OrganizerFeedbackRecord {
@@ -58,9 +81,43 @@ function getOrCreateDeviceId(): string {
   }
 }
 
-function getOwnerAuthBody(): Record<string, unknown> {
-  const token = ownerControl.getOwnerToken();
-  return token ? { ownerToken: token } : {};
+async function callOwnerFreePassApi<T extends { success?: boolean; error?: string }>(
+  url: string,
+  extraBody: Record<string, unknown>,
+  fallbackError: string
+): Promise<SafeFetchResult<T>> {
+  let token = await ownerControl.ensureServerOwnerToken();
+  const buildBody = (tok: string | null) =>
+    JSON.stringify({
+      ...(tok ? { ownerToken: tok } : {}),
+      ...extraBody,
+    });
+
+  let result = await safeFetchJson<T>(
+    url,
+    {
+      method: 'POST',
+      body: buildBody(token),
+    },
+    { retries: 3, fallbackError }
+  );
+
+  if (result.status === 403 && ownerControl.isUnlocked()) {
+    const refreshedToken = await ownerControl.ensureServerOwnerToken(true);
+    if (refreshedToken && refreshedToken !== token) {
+      token = refreshedToken;
+      result = await safeFetchJson<T>(
+        url,
+        {
+          method: 'POST',
+          body: buildBody(token),
+        },
+        { retries: 2, fallbackError }
+      );
+    }
+  }
+
+  return result;
 }
 
 class FreePassService {
@@ -83,14 +140,19 @@ class FreePassService {
     let serverPasses: FreePassRecord[] = [];
     let serverFeedback: OrganizerFeedbackRecord[] = [];
 
-    const res = await fetch('/api/owner/free-passes/list', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(getOwnerAuthBody()),
-    });
-    const data = await res.json();
+    const res = await callOwnerFreePassApi<{
+      success?: boolean;
+      error?: string;
+      passes?: FreePassRecord[];
+      feedback?: OrganizerFeedbackRecord[];
+    }>(
+      '/api/owner/free-passes/list',
+      {},
+      'Kunne ikke hente prøvepass og tilbakemeldinger.'
+    );
+    const data = res.data;
     if (!res.ok || !data?.success) {
-      throw new Error(data?.error || 'Kunne ikke hente prøvepass og tilbakemeldinger.');
+      throw new Error(data?.error || res.errorMessage || 'Kunne ikke hente prøvepass og tilbakemeldinger.');
     }
     serverPasses = Array.isArray(data.passes) ? data.passes : [];
     serverFeedback = Array.isArray(data.feedback) ? data.feedback : [];
@@ -104,19 +166,22 @@ class FreePassService {
         ]);
 
         if (cloudPasses.length > 0 || cloudFeedback.length > 0) {
-          const syncRes = await fetch('/api/owner/free-passes/sync-from-firebase', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...getOwnerAuthBody(),
+          const syncRes = await callOwnerFreePassApi<{
+            success?: boolean;
+            error?: string;
+            passes?: FreePassRecord[];
+            feedback?: OrganizerFeedbackRecord[];
+          }>(
+            '/api/owner/free-passes/sync-from-firebase',
+            {
               passes: cloudPasses,
               feedback: cloudFeedback,
-            }),
-          });
-          const syncData = await syncRes.json();
-          if (syncRes.ok && syncData?.success) {
-            serverPasses = Array.isArray(syncData.passes) ? syncData.passes : serverPasses;
-            serverFeedback = Array.isArray(syncData.feedback) ? syncData.feedback : serverFeedback;
+            },
+            'Kunne ikke synkronisere prøvepass.'
+          );
+          if (syncRes.ok && syncRes.data?.success) {
+            serverPasses = Array.isArray(syncRes.data.passes) ? syncRes.data.passes : serverPasses;
+            serverFeedback = Array.isArray(syncRes.data.feedback) ? syncRes.data.feedback : serverFeedback;
           }
         }
 
@@ -141,21 +206,27 @@ class FreePassService {
     customCode?: string;
     validDays?: number;
   }): Promise<{ pass: FreePassRecord; passes: FreePassRecord[] }> {
-    const res = await fetch('/api/owner/free-passes/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...getOwnerAuthBody(),
-        ...params,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data?.success) {
-      throw new Error(data?.error || 'Kunne ikke opprette prøvepass.');
+    const res = await callOwnerFreePassApi<{
+      success?: boolean;
+      error?: string;
+      pass?: FreePassRecord;
+      passes?: FreePassRecord[];
+    }>(
+      '/api/owner/free-passes/create',
+      { ...params },
+      'Kunne ikke opprette prøvepass.'
+    );
+    const data = res.data;
+    if (!res.ok || !data?.success || !data.pass) {
+      throw new Error(data?.error || res.errorMessage || 'Kunne ikke opprette prøvepass.');
     }
 
     if (isAuthorizedFirebaseAdmin(auth.currentUser) && data.pass) {
-      void firebasePersistence.saveTrialPass(data.pass).catch(() => {});
+      try {
+        await firebasePersistence.saveTrialPass(data.pass);
+      } catch {
+        // Keep server pass even if Firestore backup fails
+      }
     }
 
     return {
@@ -165,40 +236,50 @@ class FreePassService {
   }
 
   public async toggleRevokePass(code: string, isRevoked: boolean): Promise<FreePassRecord[]> {
-    const res = await fetch('/api/owner/free-passes/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...getOwnerAuthBody(),
-        code,
-        isRevoked,
-      }),
-    });
-    const data = await res.json();
+    const res = await callOwnerFreePassApi<{
+      success?: boolean;
+      error?: string;
+      pass?: FreePassRecord;
+      passes?: FreePassRecord[];
+    }>(
+      '/api/owner/free-passes/revoke',
+      { code, isRevoked },
+      'Kunne ikke oppdatere status på prøvepass.'
+    );
+    const data = res.data;
     if (!res.ok || !data?.success) {
-      throw new Error(data?.error || 'Kunne ikke oppdatere status på prøvepass.');
+      throw new Error(data?.error || res.errorMessage || 'Kunne ikke oppdatere status på prøvepass.');
     }
     if (isAuthorizedFirebaseAdmin(auth.currentUser) && data.pass) {
-      void firebasePersistence.saveTrialPass(data.pass).catch(() => {});
+      try {
+        await firebasePersistence.saveTrialPass(data.pass);
+      } catch {
+        // Keep server state even if Firestore backup fails
+      }
     }
     return Array.isArray(data.passes) ? data.passes : [];
   }
 
   public async deletePass(code: string): Promise<FreePassRecord[]> {
-    const res = await fetch('/api/owner/free-passes/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...getOwnerAuthBody(),
-        code,
-      }),
-    });
-    const data = await res.json();
+    const res = await callOwnerFreePassApi<{
+      success?: boolean;
+      error?: string;
+      passes?: FreePassRecord[];
+    }>(
+      '/api/owner/free-passes/delete',
+      { code },
+      'Kunne ikke slette prøvepass.'
+    );
+    const data = res.data;
     if (!res.ok || !data?.success) {
-      throw new Error(data?.error || 'Kunne ikke slette prøvepass.');
+      throw new Error(data?.error || res.errorMessage || 'Kunne ikke slette prøvepass.');
     }
     if (isAuthorizedFirebaseAdmin(auth.currentUser)) {
-      void firebasePersistence.deleteTrialPass(code).catch(() => {});
+      try {
+        await firebasePersistence.deleteTrialPass(code);
+      } catch {
+        // Keep server state even if Firestore backup fails
+      }
     }
     return Array.isArray(data.passes) ? data.passes : [];
   }
@@ -210,26 +291,87 @@ class FreePassService {
     code: string;
     label: string;
     durationMinutes: number;
+    accessExpiresAtMs?: number;
     eventTitle: string;
     organizerName: string;
   }> {
     const cleanCode = (rawCode || '').trim().toUpperCase();
     if (!cleanCode) {
-      throw new Error('Skriv inn en prøvepass-kode først.');
+      throw new FreePassRedeemError('Skriv inn en prøvepass-kode først.');
     }
 
-    const res = await fetch('/api/free-passes/redeem', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code: cleanCode,
-        organizerName: (organizerName || '').trim(),
-        deviceId: getOrCreateDeviceId(),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data?.success || !data?.pass) {
-      throw new Error(data?.error || 'Ugyldig eller utløpt prøvepass-kode.');
+    // Prøvepass-økter skal aldri arve eier-/admin-tilgang fra annen fane eller Google-økt
+    ownerControl.suppressAutoUnlockForTrialPass();
+
+    const res = await safeFetchJson<{
+      success?: boolean;
+      error?: string;
+      reason?: string;
+      requiresPayment?: boolean;
+      passLabel?: string;
+      pass?: {
+        code: string;
+        label: string;
+        durationMinutes: number;
+        accessExpiresAtMs?: number;
+        eventTitle: string;
+        organizerName: string;
+      };
+    }>(
+      '/api/free-passes/redeem',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          code: cleanCode,
+          organizerName: (organizerName || '').trim(),
+          deviceId: getOrCreateDeviceId(),
+        }),
+      },
+      {
+        retries: 3,
+        fallbackError:
+          'Kunne ikke aktivere prøvepasset akkurat nå (midlertidig serverrespons). Prøv igjen om et øyeblikk.',
+      }
+    );
+
+    const data = res.data;
+    if (res.isHtmlOrNonJson || !data) {
+      throw new FreePassRedeemError(
+        res.errorMessage ||
+          'Serveren kobler til på nytt. Vent noen sekunder og prøv å aktivere lenken på nytt.',
+        {
+          reason: 'temporary_unavailable',
+          requiresPayment: false,
+          code: cleanCode,
+        }
+      );
+    }
+
+    if (!res.ok || !data.success || !data.pass) {
+      const requiresPayment = Boolean(data.requiresPayment);
+      if (requiresPayment) {
+        if (authService.getCurrentUser().role === 'host') {
+          authService.logout();
+        }
+        sessionTimer.markInvitedPassExpiredRequiringPayment(cleanCode, data.passLabel);
+      } else if (
+        sessionTimer.getInvitedPassCode() === cleanCode ||
+        sessionTimer.getActiveInvitedPassCode() === cleanCode
+      ) {
+        sessionTimer.revokeInvitedPassSession();
+        if (authService.getCurrentUser().role === 'host') {
+          authService.logout();
+        }
+      }
+      throw new FreePassRedeemError(
+        data.error || res.errorMessage || 'Ugyldig eller utløpt prøvepass-kode.',
+        {
+          reason: data.reason,
+          requiresPayment,
+          code: cleanCode,
+          passLabel: data.passLabel,
+        }
+      );
     }
 
     const pass = data.pass;
@@ -237,24 +379,84 @@ class FreePassService {
       Number(pass.durationMinutes) || 60,
       pass.code,
       pass.label,
-      pass.eventTitle
+      pass.eventTitle,
+      typeof pass.accessExpiresAtMs === 'number' ? pass.accessExpiresAtMs : undefined
     );
 
     const curUser = authService.getCurrentUser();
+    const nonOwnerExistingName =
+      curUser.isAuthenticated &&
+      curUser.role !== 'owner' &&
+      curUser.name &&
+      curUser.name !== 'Gjest' &&
+      !/eier/i.test(curUser.name)
+        ? curUser.name
+        : '';
+    const nonOwnerExistingEmail = curUser.role !== 'owner' ? curUser.email : '';
+
     const resolvedName =
       (organizerName && organizerName.trim()) ||
-      (curUser.isAuthenticated && curUser.name && curUser.name !== 'Gjest' ? curUser.name : '') ||
+      nonOwnerExistingName ||
       pass.organizerName ||
       'Invitert arrangør';
 
-    const activeUser = authService.ensureAuthenticatedFromPayment(
+    const activeUser = authService.activateInvitedOrganizerSession(
       resolvedName,
-      curUser.email
+      nonOwnerExistingEmail
     );
+    socialSocket.updateProfile(activeUser.name);
     remoteBingo.setHostName(activeUser.name);
     remoteBingo.activateHostSession(undefined, activeUser.name);
 
     return pass;
+  }
+
+  public async verifyActivePassStatus(): Promise<{
+    active: boolean;
+    code: string | null;
+    reason?: string;
+    requiresPayment?: boolean;
+    passLabel?: string;
+    error?: string;
+  }> {
+    const activeCode = sessionTimer.getActiveInvitedPassCode();
+    if (!activeCode || ownerControl.isUnlocked()) {
+      return { active: true, code: activeCode };
+    }
+    try {
+      const res = await safeFetchJson<{
+        valid?: boolean;
+        reason?: string;
+        requiresPayment?: boolean;
+        passLabel?: string;
+        error?: string;
+        pass?: { accessExpiresAtMs?: number };
+      }>(
+        '/api/free-passes/status',
+        {
+          method: 'POST',
+          body: JSON.stringify({ code: activeCode, deviceId: getOrCreateDeviceId() }),
+        },
+        { retries: 2 }
+      );
+      const data = res.data;
+      if (res.ok && data && data.valid === false) {
+        return {
+          active: false,
+          code: activeCode,
+          reason: typeof data.reason === 'string' ? data.reason : 'revoked',
+          requiresPayment: Boolean(data.requiresPayment),
+          passLabel: typeof data.passLabel === 'string' ? data.passLabel : undefined,
+          error: typeof data.error === 'string' ? data.error : 'Prøvepasset er deaktivert av eier.',
+        };
+      }
+      if (res.ok && data?.valid && typeof data?.pass?.accessExpiresAtMs === 'number') {
+        sessionTimer.syncInvitedPassExpiry(data.pass.accessExpiresAtMs);
+      }
+      return { active: true, code: activeCode };
+    } catch {
+      return { active: true, code: activeCode };
+    }
   }
 
   public async submitFeedback(params: {
@@ -266,14 +468,24 @@ class FreePassService {
     wouldRecommend: boolean;
     eventTitle?: string;
   }): Promise<OrganizerFeedbackRecord> {
-    const res = await fetch('/api/free-passes/feedback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const data = await res.json();
+    const res = await safeFetchJson<{
+      success?: boolean;
+      error?: string;
+      feedback?: OrganizerFeedbackRecord;
+    }>(
+      '/api/free-passes/feedback',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      },
+      {
+        retries: 3,
+        fallbackError: 'Kunne ikke sende tilbakemelding akkurat nå.',
+      }
+    );
+    const data = res.data;
     if (!res.ok || !data?.success || !data?.feedback) {
-      throw new Error(data?.error || 'Kunne ikke sende tilbakemelding.');
+      throw new Error(data?.error || res.errorMessage || 'Kunne ikke sende tilbakemelding.');
     }
     sessionTimer.markFeedbackSubmittedForPass(params.code);
     return data.feedback;

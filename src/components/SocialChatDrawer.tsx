@@ -175,8 +175,13 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
   };
 
   // Moderator / Host Action: Ban Disturbant from Game
-  const handleBanParticipant = (targetId: string, targetName: string) => {
+  const handleBanParticipant = (targetId: string, targetName: string, isTargetOwner?: boolean) => {
     if (targetId === myProfile.id) return;
+    if (isTargetOwner || targetId === 'usr-owner-active') {
+      setModerationWarning('👑 Eier/Admin kan ikke utestenges fra spillet.');
+      setTimeout(() => setModerationWarning(null), 3500);
+      return;
+    }
     const confirmed = window.confirm(
       `Are you sure you want to ban "${targetName}" from this game session? Disturbances are not permitted for social wellbeing.`
     );
@@ -189,8 +194,8 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
   };
 
   // Moderator / Host Action: Mute in Chat
-  const handleMuteParticipant = (targetId: string, targetName: string) => {
-    if (targetId === myProfile.id) return;
+  const handleMuteParticipant = (targetId: string, targetName: string, isTargetOwner?: boolean) => {
+    if (targetId === myProfile.id || isTargetOwner || targetId === 'usr-owner-active') return;
     socialSocket.muteUser(targetId);
     setModerationWarning(`🔇 Toggled chat mute for ${targetName}.`);
     setTimeout(() => setModerationWarning(null), 3000);
@@ -311,12 +316,18 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
               >
                 <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.color }} />
                 <span>{p.name}</span>
+                {p.isOwner && (
+                  <span className="text-[10px] text-amber-300 font-bold" title="Eier/Admin (Beskyttet)">
+                    👑
+                  </span>
+                )}
                 {p.id === myProfile.id ? (
                   <span className="text-amber-400 text-[10px]">(you)</span>
                 ) : (
-                  isModMode && (
+                  isModMode &&
+                  !p.isOwner && (
                     <button
-                      onClick={() => handleBanParticipant(p.id, p.name)}
+                      onClick={() => handleBanParticipant(p.id, p.name, p.isOwner)}
                       className="ml-1 text-[10px] text-rose-400 hover:text-rose-200 font-bold px-1 bg-rose-950/50 rounded border border-rose-500/30 cursor-pointer"
                       title="Ban disturbant from game session"
                     >

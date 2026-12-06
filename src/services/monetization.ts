@@ -4,6 +4,7 @@
  */
 
 import { firebasePersistence } from './firebasePersistence';
+import { safeFetchJson } from './safeFetch';
 
 export type PaymentMethod = 'card' | 'apple_pay' | 'google_pay' | 'vipps' | 'invoice' | 'stripe';
 
@@ -291,11 +292,13 @@ class MonetizationService {
   public async syncFromServer(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      const res = await fetch('/api/owner/public-config', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.success && data?.pricingSettings) {
-        this.applyServerSettings(data.pricingSettings);
+      const res = await safeFetchJson<{
+        success?: boolean;
+        pricingSettings?: Partial<OwnerMonetizationSettings>;
+      }>('/api/owner/public-config', { method: 'GET' }, { retries: 2 });
+      if (!res.ok || !res.data?.success) return;
+      if (res.data.pricingSettings) {
+        this.applyServerSettings(res.data.pricingSettings);
       }
     } catch {
       // Ignore offline/transient fetch errors

@@ -66,17 +66,19 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
           </div>
           <h2 className="font-heading font-black text-2xl text-amber-200">
             {isInvitedPassFinished
-              ? 'Ditt gratis prøvepass er nå fullført!'
+              ? 'Prøvetiden er utløpt — Betaling kreves'
               : isTrialFinished
               ? '10 minutter gratis prøvespill er fullført!'
               : 'Pakketiden er utløpt'}
           </h2>
           <span className="px-3 py-0.5 rounded-full text-xs font-bold mt-1 bg-rose-500/30 text-rose-200">
-            Automatisk utlogging utført
+            {isInvitedPassFinished
+              ? 'Gratis prøvepass fullført · Krever betaling for videre bruk'
+              : 'Automatisk utlogging utført'}
           </span>
           <p className="text-xs text-amber-100/90 mt-2 max-w-md leading-relaxed">
             {isInvitedPassFinished
-              ? 'Tusen takk for at du testet appen som invitert arrangør! Send oss gjerne en rask tilbakemelding om hva du og deltakerne syntes – det tar bare 30 sekunder.'
+              ? 'Den tildelte tiden for dette prøvepasset er nå utløpt. For å fortsette å arrangere Bingo, Quiz eller Memory må du kjøpe en spilletidspakke nedenfor (Visa, Mastercard, Apple Pay eller Google Pay).'
               : isTrialFinished
               ? 'Håper du likte å prøve alle spillene! De 10 minuttene med gratis prøvespill er brukt opp og nå skjult. Logg inn på nytt og kjøp spilletid med Visa, Mastercard, Apple Pay eller Google Pay for å fortsette med ubegrensede runder og koblingskode.'
               : 'Den betalte spilletiden for arrangementet er over, og du er logget ut automatisk. For å spille videre i Bingo eller Quiz må du logge inn på nytt og betale en ny spilletidspakke med Visa, Mastercard, Apple Pay eller Google Pay.'}
@@ -114,13 +116,17 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
             </div>
           )}
 
-          {/* Mandatory Login + Real Stripe Payment */}
+          {/* Mandatory Real Stripe Payment */}
           {onOpenVippsPayment && (
             <div className="p-4 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div>
                 <div className="font-heading font-bold text-sm text-emerald-200 flex items-center gap-1.5">
                   <span className="text-base">💳</span>
-                  <span>Logg inn & Betal ny spilletid (Stripe)</span>
+                  <span>
+                    {isInvitedPassFinished
+                      ? 'Betal for videre spilletid (Stripe)'
+                      : 'Logg inn & Betal ny spilletid (Stripe)'}
+                  </span>
                 </div>
                 <div className="text-xs text-amber-200/80 mt-0.5">
                   20 min ({settings.price20MinTrial ?? 19},-), 1t ({settings.price1Hour ?? 49},-), 2t ({settings.price2Hours ?? 89},-) eller helaften · Visa, Mastercard, Pay, GPay
@@ -136,7 +142,7 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
                 }}
                 className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-white font-black text-xs cursor-pointer shadow-lg transition-all shrink-0 flex items-center justify-center gap-1.5"
               >
-                <span>Logg inn & Betal ➔</span>
+                <span>{isInvitedPassFinished ? 'Betal for spilletid nå ➔' : 'Logg inn & Betal ➔'}</span>
               </button>
             </div>
           )}

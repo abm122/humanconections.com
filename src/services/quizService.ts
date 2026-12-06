@@ -7,6 +7,7 @@ import { socialSocket } from './socialSocket';
 import { moderation } from './moderation';
 import { sessionTimer } from './sessionTimer';
 import { remoteBingo } from './remoteBingo';
+import { authService } from './authService';
 import { firebasePersistence } from './firebasePersistence';
 import {
   QuizEdition,
@@ -31,6 +32,7 @@ export interface QuizParticipantInfo {
   teamName: string;
   teamColor: QuizTeamColor;
   joinedAt: number;
+  isOwner?: boolean;
 }
 
 export interface QuizSubmittedAnswer {
@@ -1170,8 +1172,15 @@ class QuizService {
     return { success: true, cleanText: mod.cleanText };
   }
 
-  public kickParticipant(userId: string, playerName: string) {
-    if (!this.getIsHost()) return;
+  public kickParticipant(userId: string, playerName: string): boolean {
+    if (!this.getIsHost()) return false;
+    const isProtectedOwner =
+      userId === 'usr-owner-active' ||
+      Boolean(this.snapshot?.participants.some((p) => p.id === userId && p.isOwner === true)) ||
+      (userId === socialSocket.getProfile().id && authService.isOwnerAuthenticated());
+    if (isProtectedOwner) {
+      return false;
+    }
     socialSocket.banUser(userId, playerName);
     if (this.snapshot) {
       this.broadcastLocalFallback({
@@ -1179,6 +1188,7 @@ class QuizService {
         participants: this.snapshot.participants.filter((p) => p.id !== userId),
       });
     }
+    return true;
   }
 
   public leaveQuiz() {

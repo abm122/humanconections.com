@@ -15,6 +15,7 @@ export interface SessionInfo {
   isTrial?: boolean; // 10 minutters gratis prøvespill på alle spill for nye brukere
   invitedPassCode?: string; // Invitert arrangør-prøvepass fra eier (1t, 2t, en kveld)
   invitedPassEventTitle?: string;
+  accessExpiresAtMs?: number; // Eksakt server-utløpstidspunkt for invitert prøvepass
   packageLabel?: string; // F.eks. "10 min prøvespill", "20 min prøvetid", "1 time", "2 timer"
   lastRenewalTime?: number;
   isPaused?: boolean;
@@ -66,6 +67,10 @@ class SessionTimerService {
           const totalMinutes = (parsed.maxDurationMinutes || DEFAULT_MAX_MINUTES) + (parsed.extendedByMinutes || 0);
           const totalAllowedMs = totalMinutes * 60 * 1000;
           const elapsed = Date.now() - (parsed.startTime || 0) - (parsed.totalPausedMs || 0);
+          const hasServerDeadlineExpired =
+            typeof parsed.accessExpiresAtMs === 'number' &&
+            parsed.accessExpiresAtMs > 0 &&
+            Date.now() >= parsed.accessExpiresAtMs;
 
           // Kun gyldig dersom det er registrert betaling eller aktiv prøveperiode (ikke gammel eier-økt når låst)
           const isStaleOwnerSession = parsed.packageLabel === 'Ubegrenset (Eier)' || parsed.maxDurationMinutes === 0;
@@ -73,6 +78,7 @@ class SessionTimerService {
             parsed.version === CURRENT_VERSION &&
             parsed.hasPaidAccess &&
             (!isStaleOwnerSession || ownerControl.isUnlocked()) &&
+            !hasServerDeadlineExpired &&
             elapsed < totalAllowedMs
           ) {
             return {
@@ -93,7 +99,7 @@ class SessionTimerService {
           // Hvis en betalt sesjon eller prøvespill har utløpt mens fanen var lukket eller allerede merket utløpt
           if (
             parsed.version === CURRENT_VERSION &&
-            (parsed.isExpired === true || (parsed.hasPaidAccess && elapsed >= totalAllowedMs))
+            (parsed.isExpired === true || (parsed.hasPaidAccess && (hasServerDeadlineExpired || elapsed >= totalAllowedMs)))
           ) {
             this.lastExpiredWasTrial = Boolean(parsed.isTrial);
             this.lastExpiredInvitedPassCode = parsed.invitedPassCode || null;
@@ -222,6 +228,9 @@ class SessionTimerService {
     }
     if (!this.session.hasPaidAccess) {
       return 0; // 0 ms dersom ubetalt
+    }
+    if (typeof this.session.accessExpiresAtMs === 'number' && this.session.accessExpiresAtMs > 0) {
+      return Math.max(0, this.session.accessExpiresAtMs - Date.now());
     }
     const currentPauseMs =
       this.session.isPaused && this.session.pausedAt
@@ -433,6 +442,8 @@ class SessionTimerService {
 
   public canStartFreeTrial(): boolean {
     if (ownerControl.isUnlocked()) return false;
+    if (ownerControl.isAutoUnlockSuppressed()) return false;
+    if (this.wasLastExpiredInvitedPass()) return false;
     if (this.hasFullPaidAccess()) return false;
     if (this.hasUsedTrial()) return false;
     return true;
@@ -473,24 +484,76 @@ class SessionTimerService {
     minutes: number,
     passCode: string,
     packageLabel?: string,
-    eventTitle?: string
+    eventTitle?: string,
+    accessExpiresAtMs?: number
   ) {
     const cleanCode = passCode.trim().toUpperCase();
     const label = packageLabel || (minutes >= 240 ? `En kveld (${Math.round(minutes / 60)}t gratis)` : `${Math.round(minutes / 60)}t gratis prøvepass`);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(TRIAL_USED_KEY, 'true');
+    }
+    const now = Date.now();
+    const resolvedExpiryMs =
+      typeof accessExpiresAtMs === 'number' && accessExpiresAtMs > 0
+        ? accessExpiresAtMs
+        : now + minutes * 60 * 1000;
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = null;
     this.session = {
-      startTime: Date.now(),
+      startTime: now,
       maxDurationMinutes: minutes,
-      isExpired: false,
+      isExpired: resolvedExpiryMs <= now,
       isExtended: false,
       extendedByMinutes: 0,
-      hasPaidAccess: true,
+      hasPaidAccess: resolvedExpiryMs > now,
       isTrial: false,
       invitedPassCode: cleanCode,
       invitedPassEventTitle: eventTitle || undefined,
+      accessExpiresAtMs: resolvedExpiryMs,
       packageLabel: label,
-      lastRenewalTime: Date.now(),
+      lastRenewalTime: now,
+      isPaused: false,
+      totalPausedMs: 0,
+      version: CURRENT_VERSION,
+    };
+    this.saveSession(this.session);
+    this.notify();
+  }
+
+  public syncInvitedPassExpiry(accessExpiresAtMs: number) {
+    if (!this.session.invitedPassCode || !Number.isFinite(accessExpiresAtMs) || accessExpiresAtMs <= 0) {
+      return;
+    }
+    const changed = this.session.accessExpiresAtMs !== accessExpiresAtMs;
+    this.session.accessExpiresAtMs = accessExpiresAtMs;
+    if (Date.now() >= accessExpiresAtMs) {
+      this.lastExpiredInvitedPassCode = this.session.invitedPassCode;
+      this.session.isExpired = true;
+      this.session.hasPaidAccess = false;
+    }
+    if (changed || this.session.isExpired) {
+      this.saveSession(this.session);
+      this.notify();
+    }
+  }
+
+  public markInvitedPassExpiredRequiringPayment(passCode: string, packageLabel?: string) {
+    const cleanCode = (passCode || '').trim().toUpperCase() || this.session.invitedPassCode || this.lastExpiredInvitedPassCode || '';
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(TRIAL_USED_KEY, 'true');
+    }
+    this.lastExpiredWasTrial = false;
+    this.lastExpiredInvitedPassCode = cleanCode || null;
+    this.session = {
+      startTime: Date.now(),
+      maxDurationMinutes: 0,
+      isExpired: true,
+      isExtended: false,
+      extendedByMinutes: 0,
+      hasPaidAccess: false,
+      isTrial: false,
+      invitedPassCode: cleanCode || undefined,
+      packageLabel: packageLabel || this.session.packageLabel || 'Utløpt prøvepass',
       isPaused: false,
       totalPausedMs: 0,
       version: CURRENT_VERSION,
@@ -502,6 +565,36 @@ class SessionTimerService {
   public getInvitedPassCode(): string | null {
     if (this.session.invitedPassCode) return this.session.invitedPassCode;
     return this.lastExpiredInvitedPassCode;
+  }
+
+  public getActiveInvitedPassCode(): string | null {
+    if (this.session.invitedPassCode && this.session.hasPaidAccess && !this.isExpired()) {
+      return this.session.invitedPassCode;
+    }
+    return null;
+  }
+
+  public revokeInvitedPassSession() {
+    this.lastExpiredInvitedPassCode = null;
+    this.lastExpiredWasTrial = false;
+    this.session = {
+      startTime: Date.now(),
+      maxDurationMinutes: DEFAULT_MAX_MINUTES,
+      isExpired: false,
+      isExtended: false,
+      extendedByMinutes: 0,
+      hasPaidAccess: false,
+      isTrial: false,
+      invitedPassCode: undefined,
+      invitedPassEventTitle: undefined,
+      accessExpiresAtMs: undefined,
+      packageLabel: undefined,
+      isPaused: false,
+      totalPausedMs: 0,
+      version: CURRENT_VERSION,
+    };
+    this.saveSession(this.session);
+    this.notify();
   }
 
   public getInvitedPassEventTitle(): string | undefined {

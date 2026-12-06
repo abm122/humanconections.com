@@ -22,6 +22,10 @@ interface GameModeSelectorModalProps {
   onSelectChristmasQuiz?: () => void;
   onSelectSeniorQuiz?: () => void;
   onSelectMemory?: () => void;
+  onSelectHintQuiz?: () => void;
+  onSelectStoryTwister?: () => void;
+  onSelectEscapeRoom?: () => void;
+  onSelectIqTest?: () => void;
   onSelectClassicBoard: () => void;
 }
 
@@ -36,6 +40,10 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
   onSelectChristmasQuiz,
   onSelectSeniorQuiz,
   onSelectMemory,
+  onSelectHintQuiz,
+  onSelectStoryTwister,
+  onSelectEscapeRoom,
+  onSelectIqTest,
   onSelectClassicBoard,
 }) => {
   const { lang } = useTranslation();
@@ -332,6 +340,134 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
                     onSelectSeniorQuiz();
                   }}
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-emerald-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>{ui.selectorSelectBtn}</span>
+                  <span>➔</span>
+                </button>
+              </div>
+            )}
+
+            {/* 8. LAG-QUIZ MED HEMMELIGE HINT */}
+            {onSelectHintQuiz && (
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#0e1a36] via-[#0c1428] to-black/80 border-2 border-cyan-400/60 hover:border-cyan-300 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg group">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 flex items-center justify-center text-2xl shrink-0">
+                    🕵️
+                  </div>
+                  <div>
+                    <h4 className="font-heading font-black text-sm sm:text-base text-cyan-100">
+                      8. Lag-Quiz: Hemmelige Hint (13–18 år)
+                    </h4>
+                    <p className="text-xs text-cyan-100/80 mt-0.5 leading-relaxed">
+                      Bilde, årstall og gåte fordelt på deltakerne · Snakk eller chat sammen innen 1 min!
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onSelectHintQuiz();
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-indigo-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>{ui.selectorSelectBtn}</span>
+                  <span>➔</span>
+                </button>
+              </div>
+            )}
+
+            {/* 9. LÆRERIK HISTORIE-TVISTER */}
+            {onSelectStoryTwister && (
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#2c1608] via-[#1c0f06] to-black/80 border-2 border-orange-400/60 hover:border-orange-300 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg group">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-orange-500/20 border border-orange-400/50 text-orange-200 flex items-center justify-center text-2xl shrink-0">
+                    📖
+                  </div>
+                  <div>
+                    <h4 className="font-heading font-black text-sm sm:text-base text-orange-100">
+                      9. Lærerik Historie-Tvister
+                    </h4>
+                    <p className="text-xs text-orange-100/80 mt-0.5 leading-relaxed">
+                      1 min til å skrive, skissere eller ta bilde · Appen skyter inn Fakta-kort underveis!
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onSelectStoryTwister();
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-rose-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>{ui.selectorSelectBtn}</span>
+                  <span>➔</span>
+                </button>
+              </div>
+            )}
+
+            {/* 10. DIGITALT ESCAPE ROOM */}
+            {onSelectEscapeRoom && (
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#08241d] via-[#091a16] to-black/80 border-2 border-emerald-400/65 hover:border-emerald-300 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg group">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 flex items-center justify-center text-2xl shrink-0">
+                    🔐
+                  </div>
+                  <div>
+                    <h4 className="font-heading font-black text-sm sm:text-base text-emerald-100">
+                      10. Digitalt Escape Room (Lab · Museum · Neo-Oslo · Ubåt)
+                    </h4>
+                    <p className="text-xs text-emerald-100/80 mt-0.5 leading-relaxed">
+                      4 ulike skjermer med unike brytere og ledetråder · Knekk 5 oppgaver før tiden renner ut!
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onSelectEscapeRoom();
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>{ui.selectorSelectBtn}</span>
+                  <span>➔</span>
+                </button>
+              </div>
+            )}
+
+            {/* 11. AVANSERT IQ-TEST */}
+            {onSelectIqTest && (
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#0b1933] via-[#0b1326] to-black/80 border-2 border-sky-400/65 hover:border-sky-300 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg group">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-500/20 border border-sky-400/50 text-sky-200 flex items-center justify-center text-2xl shrink-0">
+                    🧠
+                  </div>
+                  <div>
+                    <h4 className="font-heading font-black text-sm sm:text-base text-sky-100">
+                      11. Avansert IQ-Test (18 dype oppgaver · Kladd)
+                    </h4>
+                    <p className="text-xs text-sky-100/80 mt-0.5 leading-relaxed">
+                      Raven-matriser, XOR, 3D-terninger, chiffer og logikk · Velg med eller uten tid!
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onSelectIqTest();
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <span>{ui.selectorSelectBtn}</span>
                   <span>➔</span>

@@ -2964,16 +2964,22 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                                   className="inline-flex items-center gap-1.5 text-[11px] bg-black/40 px-2 py-0.5 rounded-md text-slate-200"
                                 >
                                   <span>{m.name}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      sounds.playClick();
-                                      quizService.kickParticipant(m.id, m.name);
-                                    }}
-                                    className="text-rose-400 hover:text-rose-200 font-bold cursor-pointer"
-                                  >
-                                    ✕
-                                  </button>
+                                  {m.isOwner ? (
+                                    <span className="text-amber-300 font-bold" title="Eier/Admin (Beskyttet)">
+                                      👑
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        sounds.playClick();
+                                        quizService.kickParticipant(m.id, m.name);
+                                      }}
+                                      className="text-rose-400 hover:text-rose-200 font-bold cursor-pointer"
+                                    >
+                                      ✕
+                                    </button>
+                                  )}
                                 </span>
                               ))}
                             </div>

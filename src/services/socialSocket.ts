@@ -39,6 +39,7 @@ export interface RoomParticipant {
   id: string;
   name: string;
   color: string;
+  isOwner?: boolean;
 }
 
 type EventListener = (payload: unknown) => void;
@@ -55,6 +56,7 @@ class SocialSocketService {
   private currentRoomId: string = 'joy-lounge';
   private isConnected: boolean = false;
   private tvWatchEmitter: (() => void) | null = null;
+  private ownerToken: string | null = null;
 
   constructor() {
     // Generate or restore user profile
@@ -82,6 +84,15 @@ class SocialSocketService {
     };
   }
 
+  public setOwnerToken(token: string | null) {
+    const cleanToken = token || null;
+    const changed = this.ownerToken !== cleanToken;
+    this.ownerToken = cleanToken;
+    if (changed && this.ws && this.ws.readyState === WebSocket.OPEN && !this.tvWatchEmitter) {
+      this.send('owner:auth_sync', { ownerToken: cleanToken });
+    }
+  }
+
   public updateProfile(name: string, color?: string) {
     this.currentUserName = name;
     if (color) this.currentUserColor = color;
@@ -94,6 +105,7 @@ class SocialSocketService {
       name: this.currentUserName,
       color: this.currentUserColor,
       roomId: this.currentRoomId,
+      ownerToken: this.ownerToken || undefined,
     });
   }
 
@@ -157,6 +169,7 @@ class SocialSocketService {
                 name: this.currentUserName,
                 color: this.currentUserColor,
                 roomId: this.currentRoomId,
+                ownerToken: this.ownerToken || undefined,
               },
             })
           );
@@ -257,6 +270,7 @@ class SocialSocketService {
         name: this.currentUserName,
         color: this.currentUserColor,
         roomId: this.currentRoomId,
+        ownerToken: this.ownerToken || undefined,
       });
     }
   }

@@ -46,7 +46,11 @@ class AuthService {
     // If ownerControl is already unlocked (e.g. tab sessionStorage or verified Firebase admin), sync authUser
     if (ownerControl.isUnlocked() && this.currentUser.role !== 'owner') {
       this.applyOwnerUserFromProfile();
-    } else if (this.currentUser.role === 'owner' && this.currentUser.isAuthenticated) {
+    } else if (
+      !ownerControl.isAutoUnlockSuppressed() &&
+      this.currentUser.role === 'owner' &&
+      this.currentUser.isAuthenticated
+    ) {
       ownerControl.unlockAdmin();
       sessionTimer.grantOwnerAccess();
     }
@@ -90,19 +94,27 @@ class AuthService {
   private loadSession(): AuthUser {
     try {
       if (typeof window !== 'undefined') {
-        const tabOwnerRaw = window.sessionStorage.getItem(AUTH_OWNER_TAB_KEY);
-        if (tabOwnerRaw) {
-          const parsed = JSON.parse(tabOwnerRaw);
-          if (parsed && parsed.role === 'owner' && parsed.isAuthenticated) {
-            return parsed;
+        const suppressed = ownerControl.isAutoUnlockSuppressed();
+        if (suppressed) {
+          window.sessionStorage.removeItem(AUTH_OWNER_TAB_KEY);
+        } else {
+          const tabOwnerRaw = window.sessionStorage.getItem(AUTH_OWNER_TAB_KEY);
+          if (tabOwnerRaw) {
+            const parsed = JSON.parse(tabOwnerRaw);
+            if (parsed && parsed.role === 'owner' && parsed.isAuthenticated) {
+              return parsed;
+            }
           }
         }
         const stored = localStorage.getItem(AUTH_STORAGE_KEY);
         if (stored) {
           const parsed = JSON.parse(stored);
           if (parsed && parsed.name) {
-            // Migrate any pre-existing localStorage owner session into tab-scoped sessionStorage
             if (parsed.role === 'owner' && parsed.isAuthenticated) {
+              if (suppressed) {
+                localStorage.removeItem(AUTH_STORAGE_KEY);
+                return { ...DEFAULT_GUEST_USER };
+              }
               window.sessionStorage.setItem(AUTH_OWNER_TAB_KEY, JSON.stringify(parsed));
               localStorage.removeItem(AUTH_STORAGE_KEY);
             }
@@ -279,6 +291,25 @@ class AuthService {
       return this.currentUser;
     }
     return this.loginAsHost(name?.trim() || 'Arrangør', email);
+  }
+
+  public activateInvitedOrganizerSession(name: string, email?: string): AuthUser {
+    ownerControl.suppressAutoUnlockForTrialPass();
+    const cleanName = (name || '').trim();
+    const safeName = cleanName && !/eier/i.test(cleanName) ? cleanName : 'Invitert arrangør';
+    this.currentUser = {
+      id: `usr-host-${Date.now()}`,
+      name: safeName,
+      email: (email || '').trim(),
+      role: 'host',
+      avatar: '🎤',
+      avatarColor: '#7c3aed',
+      isAuthenticated: true,
+      lastLoginAt: Date.now(),
+    };
+    this.saveSession();
+    this.emitLoginEvent();
+    return this.currentUser;
   }
 
   public logout(): void {

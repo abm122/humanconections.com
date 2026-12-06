@@ -8,11 +8,13 @@ import { sounds } from '../audio/soundEngine';
 import { monetization } from '../services/monetization';
 import { authService } from '../services/authService';
 import { freePassService } from '../services/freePassService';
+import { safeFetchJson } from '../services/safeFetch';
 
 interface VippsPaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultHours?: number;
+  paymentNotice?: string | null;
   onPaymentSuccess?: () => void;
   onBackToAuth?: () => void;
 }
@@ -27,6 +29,7 @@ interface DurationOption {
 export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
   isOpen,
   onClose,
+  paymentNotice,
   onBackToAuth,
 }) => {
   const [monetizationSettings, setMonetizationSettings] = useState(() => monetization.getSettings());
@@ -65,9 +68,12 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
       setStatusLoading(true);
       setStripeError(null);
       setStripeCheckoutUrl(null);
-      fetch('/api/stripe/status')
-        .then((res) => res.json())
-        .then((data) => setStripeStatus(data))
+      void safeFetchJson<{ configured: boolean; isLive: boolean; isTest: boolean; mode: string }>(
+        '/api/stripe/status',
+        { method: 'GET' },
+        { retries: 2 }
+      )
+        .then((res) => setStripeStatus(res.ok ? res.data : null))
         .catch(() => setStripeStatus(null))
         .finally(() => setStatusLoading(false));
     }
@@ -111,20 +117,30 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
         : undefined;
 
     try {
-      const res = await fetch('/api/stripe/create-checkout-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: currentOption.price,
-          minutes: currentOption.minutes,
-          packageLabel: currentOption.label,
-          payerName: authenticatedName,
-          payerEmail: authenticatedEmail,
-        }),
-      });
+      const res = await safeFetchJson<{
+        success?: boolean;
+        url?: string;
+        error?: string;
+      }>(
+        '/api/stripe/create-checkout-session',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: currentOption.price,
+            minutes: currentOption.minutes,
+            packageLabel: currentOption.label,
+            payerName: authenticatedName,
+            payerEmail: authenticatedEmail,
+          }),
+        },
+        {
+          retries: 2,
+          fallbackError: 'Stripe API-nøkkel er ikke konfigurert eller serveren er midlertidig utilgjengelig.',
+        }
+      );
 
-      const data = await res.json();
-      if (data.success && data.url) {
+      const data = res.data;
+      if (res.ok && data?.success && data.url) {
         const isEmbeddedInIframe = (() => {
           try {
             return window.self !== window.top;
@@ -144,7 +160,7 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
         return;
       }
 
-      setStripeError(data.error || 'Stripe API-nøkkel er ikke konfigurert av eier ennå.');
+      setStripeError(data?.error || res.errorMessage || 'Stripe API-nøkkel er ikke konfigurert av eier ennå.');
     } catch (err: any) {
       setStripeError(err?.message || 'Nettverksfeil ved tilkobling til Stripe.');
     } finally {
@@ -208,6 +224,15 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
 
         {/* Content Body */}
         <div className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+          {paymentNotice && (
+            <div className="p-3.5 rounded-2xl bg-rose-950/75 border-2 border-rose-400/70 text-rose-100 space-y-1 shadow-lg">
+              <div className="font-heading font-black text-xs sm:text-sm text-rose-200 flex items-center gap-1.5">
+                <span>⏱️</span>
+                <span>Prøvetiden er utløpt — Betaling kreves</span>
+              </div>
+              <p className="text-xs text-rose-100/90 leading-relaxed">{paymentNotice}</p>
+            </div>
+          )}
 
           {/* Trust Badge Bar */}
           <div className="p-2.5 rounded-xl bg-black/40 border border-amber-500/20 flex items-center justify-between text-2xs text-amber-200/80">

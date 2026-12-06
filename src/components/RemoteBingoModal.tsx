@@ -1137,8 +1137,15 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
   const executeKickParticipant = (p: RemoteParticipant) => {
     sounds.playClick();
     setConfirmAction(null);
-    remoteBingo.kickParticipant(p.id, p.name);
-    ownerControl.banParticipant(p.name, ex.autoExpiryNote);
+    if (p.isOwner || !remoteBingo.kickParticipant(p.id, p.name)) {
+      setSuccessNotice('👑 Eier/Admin kan ikke utestenges fra spillet.');
+      setTimeout(() => setSuccessNotice(null), 3500);
+      return;
+    }
+    ownerControl.banParticipant(p.name, ex.autoExpiryNote, {
+      targetUserId: p.id,
+      isOwner: p.isOwner,
+    });
     setBannedList(ownerControl.getBannedParticipants());
     setSuccessNotice(ex.kickedNotice.replace('{name}', p.name));
     setTimeout(() => setSuccessNotice(null), 3500);
@@ -1872,20 +1879,27 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                                 style={{ backgroundColor: p.color || '#f59e0b' }}
                               />
                               <span className="font-bold text-amber-100">{p.name}</span>
+                              {p.isOwner && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-200">
+                                  👑 Eier (Beskyttet)
+                                </span>
+                              )}
                               {p.game && (
                                 <span className="text-[10px] text-cyan-300/80 font-semibold">· {p.game}</span>
                               )}
                             </div>
 
-                            <button
-                              onClick={() => {
-                                sounds.playClick();
-                                setConfirmAction({ type: 'kick', participant: p });
-                              }}
-                              className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 border border-rose-500/30 text-[11px] font-bold cursor-pointer transition-all"
-                            >
-                              {ex.kickBtn}
-                            </button>
+                            {!p.isOwner && (
+                              <button
+                                onClick={() => {
+                                  sounds.playClick();
+                                  setConfirmAction({ type: 'kick', participant: p });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 border border-rose-500/30 text-[11px] font-bold cursor-pointer transition-all"
+                              >
+                                {ex.kickBtn}
+                              </button>
+                            )}
                           </div>
                         ))}
                         {musicParticipants

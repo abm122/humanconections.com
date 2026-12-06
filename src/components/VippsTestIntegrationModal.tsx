@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { sounds } from '../audio/soundEngine';
 import { monetization, OwnerMonetizationSettings } from '../services/monetization';
 import { ownerControl } from '../services/ownerControl';
+import { safeFetchJson } from '../services/safeFetch';
 
 interface VippsTestIntegrationModalProps {
   isOpen: boolean;
@@ -48,18 +49,23 @@ export const VippsTestIntegrationModal: React.FC<VippsTestIntegrationModalProps>
     setStep('api_call');
 
     try {
-      const res = await fetch('/api/vipps/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: currentAmount,
-          phone: testPhone,
-          packageLabel,
-          payerName: testPayerName,
-        }),
-      });
-      const data = await res.json();
-      setApiResponse(data);
+      const res = await safeFetchJson(
+        '/api/vipps/simulate',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: currentAmount,
+            phone: testPhone,
+            packageLabel,
+            payerName: testPayerName,
+          }),
+        },
+        { retries: 1 }
+      );
+      if (!res.ok || !res.data) {
+        throw new Error('Fallback to local simulation');
+      }
+      setApiResponse(res.data);
       setIsCallingApi(false);
       // Advance to device popup automatically after visual feedback
       setTimeout(() => {
@@ -92,19 +98,24 @@ export const VippsTestIntegrationModal: React.FC<VippsTestIntegrationModalProps>
     setIsCapturing(true);
 
     try {
-      const res = await fetch('/api/vipps/simulate-approval', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reference: apiResponse?.reference || `VIPPS-TEST-${Date.now().toString().slice(-6)}`,
-          amount: currentAmount,
-          payerName: testPayerName,
-          phone: testPhone,
-          packageLabel,
-        }),
-      });
-      const data = await res.json();
-      setCaptureResponse(data);
+      const res = await safeFetchJson(
+        '/api/vipps/simulate-approval',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            reference: apiResponse?.reference || `VIPPS-TEST-${Date.now().toString().slice(-6)}`,
+            amount: currentAmount,
+            payerName: testPayerName,
+            phone: testPhone,
+            packageLabel,
+          }),
+        },
+        { retries: 1 }
+      );
+      if (!res.ok || !res.data) {
+        throw new Error('Fallback to local simulation');
+      }
+      setCaptureResponse(res.data);
     } catch {
       setCaptureResponse({
         success: true,
