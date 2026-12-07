@@ -13,6 +13,8 @@ import {
   Eraser,
   KeyRound,
   Lightbulb,
+  Link2,
+  Lock,
   MessageSquare,
   Paintbrush,
   Play,
@@ -35,6 +37,9 @@ interface StoryTwisterModalProps {
   onClose: () => void;
   initialRoomCode?: string;
   initialPlayerName?: string;
+  canHost?: boolean;
+  suggestedHostCode?: string;
+  onRequireHostAccess?: () => void;
 }
 
 const BRUSH_COLORS = ['#f8fafc', '#fbbf24', '#38bdf8', '#34d399', '#fb7185', '#a855f7'];
@@ -74,6 +79,9 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
   onClose,
   initialRoomCode,
   initialPlayerName,
+  canHost = true,
+  suggestedHostCode = '',
+  onRequireHostAccess,
 }) => {
   const [roomState, setRoomState] = useState<GroupGameRoomState | null>(() => {
     const s = groupGamesService.getState();
@@ -81,13 +89,17 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
   });
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // Entry setup
-  const [entryMode, setEntryMode] = useState<'host' | 'join'>(initialRoomCode ? 'join' : 'host');
+  const [entryMode, setEntryMode] = useState<'host' | 'join'>(
+    initialRoomCode || !canHost ? 'join' : 'host'
+  );
   const [playerName, setPlayerName] = useState(
     () => initialPlayerName || socialSocket.getProfile().name || 'Forfatter'
   );
   const [joinCode, setJoinCode] = useState(initialRoomCode || '');
+  const [customHostCode, setCustomHostCode] = useState(suggestedHostCode || '');
   const [selectedThemeId, setSelectedThemeId] = useState(STORY_TWISTER_THEMES[0].id);
   const [turnDurationSec, setTurnDurationSec] = useState(60);
   const [maxTurns, setMaxTurns] = useState(6);
@@ -131,6 +143,16 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
       unsubErr();
     };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!roomState) {
+      setEntryMode(initialRoomCode || !canHost ? 'join' : 'host');
+    }
+    if (suggestedHostCode) {
+      setCustomHostCode((prev) => prev || suggestedHostCode);
+    }
+  }, [isOpen, canHost, initialRoomCode, suggestedHostCode, roomState]);
 
   useEffect(() => {
     if (!isOpen || !initialRoomCode) return;
@@ -323,6 +345,18 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
     }
   };
 
+  const handleCopyInviteLink = async () => {
+    if (!roomState?.roomCode || isLocal) return;
+    const url = `${window.location.origin}/?kode=${encodeURIComponent(roomState.roomCode)}&spill=story_twister`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
   const handleClose = () => {
     groupGamesService.leaveRoom();
     onClose();
@@ -350,15 +384,28 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {roomState && (
-              <button
-                type="button"
-                onClick={handleCopyCode}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-amber-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                <span className="tabular-nums tracking-wider">{roomState.roomCode}</span>
-                {copiedCode ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-amber-200 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="tabular-nums tracking-wider">{roomState.roomCode}</span>
+                  {copiedCode ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+                {!isLocal && (
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className="hidden sm:flex px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-xs font-bold text-amber-100 items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    title="Kopier direkte deltakerlenke"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-amber-300" />
+                    <span>{copiedLink ? 'Lenke kopiert!' : 'Kopier deltakerlenke'}</span>
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"
@@ -385,21 +432,21 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
               <div className="flex gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setEntryMode('host')}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold cursor-pointer ${
-                    entryMode === 'host' ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-white'
+                  onClick={() => setEntryMode('join')}
+                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold whitespace-nowrap cursor-pointer ${
+                    entryMode === 'join' ? 'bg-cyan-600 text-white shadow' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Velg fakta-tema & start gruppe
+                  Delta som spiller (Romkode)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEntryMode('join')}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold cursor-pointer ${
-                    entryMode === 'join' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                  onClick={() => setEntryMode('host')}
+                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold whitespace-nowrap cursor-pointer ${
+                    entryMode === 'host' ? 'bg-amber-600 text-white shadow' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Bli med med romkode
+                  Start som arrangør
                 </button>
               </div>
 
@@ -416,6 +463,36 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
               </div>
 
               {entryMode === 'host' ? (
+                !canHost ? (
+                  <div className="p-6 rounded-2xl bg-slate-950/90 border border-amber-500/40 text-center space-y-4">
+                    <Lock className="w-10 h-10 text-amber-300 mx-auto" />
+                    <div className="space-y-1">
+                      <h3 className="text-base font-black text-white">
+                        Arrangør-modus krever aktiv spilletid eller innlogging
+                      </h3>
+                      <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
+                        Skal du bli med i en historie som en arrangør allerede har startet? Velg{' '}
+                        <strong>Delta som spiller (Romkode)</strong> — det krever verken innlogging eller betaling.
+                      </p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onRequireHostAccess?.()}
+                        className="w-full sm:w-auto px-5 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 text-slate-950 font-black text-sm whitespace-nowrap cursor-pointer"
+                      >
+                        Logg inn / aktiver arrangørtid
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEntryMode('join')}
+                        className="w-full sm:w-auto px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-200 font-bold text-sm whitespace-nowrap cursor-pointer"
+                      >
+                        Delta som spiller med romkode
+                      </button>
+                    </div>
+                  </div>
+                ) : (
                 <div className="space-y-5">
                   <div>
                     <label className="block text-xs font-bold text-slate-300 mb-2">Velg fakta-historie (6 verdener)</label>
@@ -487,6 +564,34 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-300">
+                        Romkode / Deltakerkode (valgfri)
+                      </label>
+                      {customHostCode && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomHostCode('')}
+                          className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
+                        >
+                          Generer ny kode i stedet
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={customHostCode}
+                      onChange={(e) => setCustomHostCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      maxLength={8}
+                      placeholder="La stå tom for tilfeldig 5-tegns kode..."
+                      className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-black tracking-widest uppercase focus:outline-none focus:border-amber-400"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      Deltakere kan bruke denne koden under «Delta som spiller (Romkode)» eller via direkte deltakerlenke.
+                    </p>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <button
                       type="button"
@@ -494,6 +599,7 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                         setErrorMsg('');
                         socialSocket.updateProfile(playerName.trim() || 'Arrangør');
                         groupGamesService.createLiveRoom('story_twister', {
+                          roomCode: customHostCode.trim().toUpperCase() || undefined,
                           hostName: playerName.trim() || 'Arrangør',
                           themeId: selectedThemeId,
                           turnDurationSec,
@@ -523,6 +629,7 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                     </button>
                   </div>
                 </div>
+                )
               ) : (
                 <form
                   onSubmit={(e) => {
@@ -569,9 +676,30 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
                           <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                            {currentTheme.emoji} {currentTheme.title} · Rom {roomState.roomCode}
+                            {currentTheme.emoji} {currentTheme.title} · Rom{' '}
+                            <span className="tabular-nums">{roomState.roomCode}</span>
                           </div>
                           <h3 className="text-xl font-black text-white mt-1">Klar til å dikte med ekte fakta!</h3>
+                          {!isLocal && (
+                            <div className="flex flex-wrap items-center gap-2 mt-2">
+                              <button
+                                type="button"
+                                onClick={handleCopyCode}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>{copiedCode ? 'Kopiert!' : `Kopier kode (${roomState.roomCode})`}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleCopyInviteLink}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-xs font-bold text-amber-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>{copiedLink ? 'Lenke kopiert!' : 'Kopier deltakerlenke'}</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                         {isHost && (
                           <button

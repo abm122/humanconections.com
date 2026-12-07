@@ -243,14 +243,55 @@ interface BingoTvPlayerSummary {
 
 type ServerBingoMilestone = 'line1' | 'line3' | 'fullbrett';
 
-function resolveBingoMilestoneFromPattern(pattern: string, isFullHouse: boolean): ServerBingoMilestone {
-  if (isFullHouse || /fullbrett|fullt?\s*brett|full_?house|blackout/i.test(pattern)) {
+function normalizeExplicitMilestone(raw: unknown): ServerBingoMilestone | null {
+  if (raw === 'line1' || raw === 'line3' || raw === 'fullbrett') return raw;
+  return null;
+}
+
+function resolveBingoMilestoneFromPattern(
+  pattern: string,
+  isFullHouse: boolean,
+  explicitMilestone?: unknown
+): ServerBingoMilestone {
+  const forced = normalizeExplicitMilestone(explicitMilestone);
+  if (forced) return forced;
+  const normalized = (pattern || '').trim();
+  if (
+    isFullHouse ||
+    /fullbrett|fullt?\s*brett|full_?house|blackout|full\s*bricka|volle\s*karte|vollbild|cart[oó]n\s*lleno|carton\s*plein|ምሉእ\s*ሰሌዳ|اللوحة\s*الكاملة|کامل/i.test(
+      normalized
+    )
+  ) {
     return 'fullbrett';
   }
-  if (/3\s*\.?\s*rekke|3\s*line|tre\s*rekke/i.test(pattern)) {
+  if (
+    /3\s*\.?\s*(rekke|rekker|line|lines|rader|reihen|l[ií]neas|lignes)|tre\s*(rekke|rader)|three\s*lines|3\s*መስመር|3\s*خطوط/i.test(
+      normalized
+    )
+  ) {
     return 'line3';
   }
   return 'line1';
+}
+
+interface BingoClaimRecord {
+  userId?: string;
+  playerName: string;
+  pattern: string;
+  isFullHouse?: boolean;
+  milestone?: ServerBingoMilestone;
+  cardIndex?: number;
+  claimId?: string;
+  timestamp: number;
+}
+
+interface BingoRowAlertRecord {
+  playerName: string;
+  linesCompleted: number;
+  isFullHouse: boolean;
+  milestone: ServerBingoMilestone;
+  alertId: string;
+  timestamp: number;
 }
 
 interface BingoHostRoomEntry {
@@ -267,7 +308,11 @@ interface BingoHostRoomEntry {
   themeTitle?: string;
   claimedMilestones?: ServerBingoMilestone[];
   milestoneWinners?: Partial<Record<ServerBingoMilestone, string>>;
-  lastClaim?: { playerName: string; pattern: string; isFullHouse?: boolean; milestone?: ServerBingoMilestone; claimId?: string; timestamp: number } | null;
+  milestoneClaimants?: Partial<Record<ServerBingoMilestone, string[]>>;
+  claimedByParticipant?: Record<string, ServerBingoMilestone[]>;
+  recentClaims?: BingoClaimRecord[];
+  lastRowAlert?: BingoRowAlertRecord | null;
+  lastClaim?: BingoClaimRecord | null;
 }
 
 interface MusicBingoParticipantProgress {
@@ -290,9 +335,13 @@ interface MusicBingoRoomState {
   revealCurrentSong: boolean;
   clipStartedAt: number;
   clipDurationSec: number;
-  lastClaim: { playerName: string; pattern: string; isFullHouse?: boolean; milestone?: ServerBingoMilestone; claimId?: string; timestamp: number } | null;
+  lastClaim: BingoClaimRecord | null;
   claimedMilestones?: ServerBingoMilestone[];
   milestoneWinners?: Partial<Record<ServerBingoMilestone, string>>;
+  milestoneClaimants?: Partial<Record<ServerBingoMilestone, string[]>>;
+  claimedByParticipant?: Record<string, ServerBingoMilestone[]>;
+  recentClaims?: BingoClaimRecord[];
+  lastRowAlert?: BingoRowAlertRecord | null;
   participants: Map<string, MusicBingoParticipantProgress>;
 }
 
@@ -335,8 +384,11 @@ function serializeMusicRoom(room: MusicBingoRoomState) {
     clipStartedAt: room.clipStartedAt,
     clipDurationSec: room.clipDurationSec,
     lastClaim: room.lastClaim,
+    recentClaims: room.recentClaims || [],
+    lastRowAlert: room.lastRowAlert || null,
     claimedMilestones: room.claimedMilestones || [],
     milestoneWinners: room.milestoneWinners || {},
+    milestoneClaimants: room.milestoneClaimants || {},
     participants: Array.from(room.participants.values()).slice(0, 120),
     serverNow: Date.now(),
   };
@@ -591,6 +643,7 @@ function serializeGroupGameRoomForClient(
     ...(room.hintQuiz ? { hintQuiz: room.hintQuiz } : {}),
     ...(room.storyTwister ? { storyTwister: room.storyTwister } : {}),
     ...(room.escapeRoom ? { escapeRoom: room.escapeRoom } : {}),
+    ...(room.iqTest ? { iqTest: room.iqTest } : {}),
   };
 }
 
@@ -851,8 +904,11 @@ function serializeBingoTvState(entry: BingoHostRoomEntry, isTvViewer = false) {
     totalPlayersCount: mergedPlayers.length,
     themeTitle: entry.themeTitle || 'Storskjerm & Sosial Bingo',
     lastClaim: entry.lastClaim || null,
+    recentClaims: entry.recentClaims || [],
+    lastRowAlert: entry.lastRowAlert || null,
     claimedMilestones: entry.claimedMilestones || [],
     milestoneWinners: entry.milestoneWinners || {},
+    milestoneClaimants: entry.milestoneClaimants || {},
     serverNow: Date.now(),
   };
 }
@@ -985,8 +1041,12 @@ function executeBingoNewRound(
   entry.roundNumber = (entry.roundNumber || 1) + 1;
   entry.calledBalls = [];
   entry.lastClaim = null;
+  entry.recentClaims = [];
+  entry.lastRowAlert = null;
   entry.claimedMilestones = [];
   entry.milestoneWinners = {};
+  entry.milestoneClaimants = {};
+  entry.claimedByParticipant = {};
   entry.playersSummary = (entry.playersSummary || []).map((p) => ({
     ...p,
     linesCompleted: 0,
@@ -1022,6 +1082,7 @@ function executeBingoNewRound(
       reason,
       claimedMilestones: [],
       milestoneWinners: {},
+      milestoneClaimants: {},
       timestamp: Date.now(),
     },
   });
@@ -1049,8 +1110,12 @@ function executeMusicNewRound(
   mRoom.revealCurrentSong = false;
   mRoom.clipStartedAt = 0;
   mRoom.lastClaim = null;
+  mRoom.recentClaims = [];
+  mRoom.lastRowAlert = null;
   mRoom.claimedMilestones = [];
   mRoom.milestoneWinners = {};
+  mRoom.milestoneClaimants = {};
+  mRoom.claimedByParticipant = {};
   for (const [uid, prog] of mRoom.participants.entries()) {
     mRoom.participants.set(uid, { ...prog, markedCount: 0, linesCompleted: 0, hasBingo: false });
   }
@@ -1079,6 +1144,7 @@ function executeMusicNewRound(
       reason,
       claimedMilestones: [],
       milestoneWinners: {},
+      milestoneClaimants: {},
       timestamp: Date.now(),
     },
   });
@@ -1100,6 +1166,7 @@ async function processBingoRemoteClaim(params: {
   senderId: string;
   playerName?: unknown;
   pattern?: unknown;
+  milestone?: unknown;
   isFullHouse?: boolean;
   cardIndex?: unknown;
   confirmedNumbers?: unknown;
@@ -1118,6 +1185,7 @@ async function processBingoRemoteClaim(params: {
         message: 'Fant ingen aktiv bingorunde for denne koden.',
         claimedMilestones: [] as ServerBingoMilestone[],
         milestoneWinners: {} as Partial<Record<ServerBingoMilestone, string>>,
+        milestoneClaimants: {} as Partial<Record<ServerBingoMilestone, string[]>>,
       },
     };
   }
@@ -1144,18 +1212,23 @@ async function processBingoRemoteClaim(params: {
 
   const cleanName = sanitizeMessage(String(params.playerName || 'Spiller')).cleanText || 'Spiller';
   const cleanPattern = sanitizeMessage(String(params.pattern || 'FULLBRETT')).cleanText || 'FULLBRETT';
-  const isFullHouse = Boolean(params.isFullHouse) || /fullbrett|fullt?\s*brett|full_?house|blackout/i.test(cleanPattern);
-  const milestoneTier = resolveBingoMilestoneFromPattern(cleanPattern, isFullHouse);
+  const milestoneTier = resolveBingoMilestoneFromPattern(cleanPattern, Boolean(params.isFullHouse), params.milestone);
+  const isFullHouse = milestoneTier === 'fullbrett';
   const displayPattern = isFullHouse
     ? 'FULLBRETT BINGO'
     : milestoneTier === 'line3'
     ? '3. REKKER'
     : '1. REKKE';
+  const cardIdx = Math.max(0, Math.trunc(Number(params.cardIndex) || 0));
   const claimId = typeof params.claimId === 'string' ? params.claimId.slice(0, 64) : '';
+  const participantClaimKey = `${params.senderId}:${cleanName.toLowerCase()}:${cardIdx}`;
 
   if (entry) {
     const existingClaimed = Array.isArray(entry.claimedMilestones) ? entry.claimedMilestones : [];
     const existingWinners = entry.milestoneWinners || {};
+    const existingClaimants = entry.milestoneClaimants || {};
+    const byParticipant = entry.claimedByParticipant || {};
+    const playerOwnClaimed = Array.isArray(byParticipant[participantClaimKey]) ? byParticipant[participantClaimKey] : [];
 
     if (claimId && !recordProcessedClaimId(claimId)) {
       return {
@@ -1170,28 +1243,24 @@ async function processBingoRemoteClaim(params: {
           roundNumber: entry.roundNumber || 1,
           claimedMilestones: existingClaimed,
           milestoneWinners: existingWinners,
-          autoNewRoundDelayMs: isFullHouse ? 4500 : 0,
-          cardIndex: Number(params.cardIndex) || 0,
+          milestoneClaimants: existingClaimants,
+          autoNewRoundDelayMs: isFullHouse ? 10000 : 0,
+          cardIndex: cardIdx,
           claimId,
           timestamp: entry.lastClaim?.timestamp || Date.now(),
         },
       };
     }
 
-    if (existingClaimed.includes(milestoneTier)) {
-      const prevWinner = existingWinners[milestoneTier];
+    // Allow EVERY participant to claim 1. rekke, 3. rekker, and Full brett.
+    // Only reject duplicate claims by the SAME participant+card for the SAME tier.
+    if (playerOwnClaimed.includes(milestoneTier)) {
       const tierLabel =
         milestoneTier === 'fullbrett'
           ? 'Full brett'
           : milestoneTier === 'line3'
           ? '3. rekker'
           : '1. rekke';
-      const nextHint =
-        milestoneTier === 'line1'
-          ? 'Bingorop er låst til 3. rekker eller fullt brett er fullført.'
-          : milestoneTier === 'line3'
-          ? 'Bingorop er låst til fullt brett er fullført.'
-          : 'Runden avsluttes straks.';
       return {
         ok: false as const,
         status: 409,
@@ -1199,9 +1268,8 @@ async function processBingoRemoteClaim(params: {
           milestone: milestoneTier,
           claimedMilestones: existingClaimed,
           milestoneWinners: existingWinners,
-          message: prevWinner
-            ? `🔒 ${tierLabel} er allerede ropt av ${prevWinner}! ${nextHint}`
-            : `🔒 ${tierLabel} er allerede ropt i dette rommet! ${nextHint}`,
+          milestoneClaimants: existingClaimants,
+          message: `Du har allerede ropt ${tierLabel} på dette brettet i denne runden.`,
         },
       };
     }
@@ -1215,6 +1283,7 @@ async function processBingoRemoteClaim(params: {
           milestone: milestoneTier,
           claimedMilestones: existingClaimed,
           milestoneWinners: existingWinners,
+          milestoneClaimants: existingClaimants,
           message: 'For få kuler er trukket til å rope bingo for dette mønsteret ennå.',
         },
       };
@@ -1235,6 +1304,7 @@ async function processBingoRemoteClaim(params: {
             milestone: milestoneTier,
             claimedMilestones: existingClaimed,
             milestoneWinners: existingWinners,
+            milestoneClaimants: existingClaimants,
             message: 'Alle tall i vinnerrekken må være trukket og bekreftet før du kan rope BINGO!',
           },
         };
@@ -1250,19 +1320,47 @@ async function processBingoRemoteClaim(params: {
       nextClaimedSet.add('line3');
     }
     entry.claimedMilestones = Array.from(nextClaimedSet);
+
+    const nextPlayerTiers = new Set<ServerBingoMilestone>(playerOwnClaimed);
+    nextPlayerTiers.add(milestoneTier);
+    byParticipant[participantClaimKey] = Array.from(nextPlayerTiers);
+    entry.claimedByParticipant = byParticipant;
+
     entry.milestoneWinners = {
       ...existingWinners,
-      [milestoneTier]: cleanName,
+      [milestoneTier]: existingWinners[milestoneTier] || cleanName,
     };
+    const prevTierClaimants = Array.isArray(existingClaimants[milestoneTier])
+      ? existingClaimants[milestoneTier]!
+      : existingWinners[milestoneTier]
+      ? [existingWinners[milestoneTier]!]
+      : [];
+    const nextTierClaimants = prevTierClaimants.includes(cleanName)
+      ? prevTierClaimants
+      : [...prevTierClaimants, cleanName];
+    entry.milestoneClaimants = {
+      ...existingClaimants,
+      [milestoneTier]: nextTierClaimants,
+    };
+
     const claimTs = Date.now();
-    entry.lastClaim = {
+    const resolvedClaimId = claimId || `cl-${claimTs}-${Math.random().toString(36).slice(2, 6)}`;
+    const claimRecord: BingoClaimRecord = {
+      userId: params.senderId,
       playerName: cleanName,
       pattern: displayPattern,
       isFullHouse,
       milestone: milestoneTier,
-      claimId: claimId || `cl-${claimTs}`,
+      cardIndex: cardIdx,
+      claimId: resolvedClaimId,
       timestamp: claimTs,
     };
+    entry.lastClaim = claimRecord;
+    entry.recentClaims = [
+      ...(Array.isArray(entry.recentClaims) ? entry.recentClaims : []).filter((c) => c.claimId !== resolvedClaimId),
+      claimRecord,
+    ].slice(-16);
+
     scheduleSaveActiveRooms();
     broadcastBingoTvState(targetBingoRoom, entry);
   }
@@ -1276,8 +1374,9 @@ async function processBingoRemoteClaim(params: {
     roundNumber: entry?.roundNumber || 1,
     claimedMilestones: entry?.claimedMilestones || [milestoneTier],
     milestoneWinners: entry?.milestoneWinners || { [milestoneTier]: cleanName },
-    autoNewRoundDelayMs: isFullHouse ? 4500 : 0,
-    cardIndex: Number(params.cardIndex) || 0,
+    milestoneClaimants: entry?.milestoneClaimants || { [milestoneTier]: [cleanName] },
+    autoNewRoundDelayMs: isFullHouse ? 10000 : 0,
+    cardIndex: cardIdx,
     claimId: claimId || entry?.lastClaim?.claimId || `cl-${Date.now()}`,
     timestamp: entry?.lastClaim?.timestamp || Date.now(),
   };
@@ -1294,7 +1393,7 @@ async function processBingoRemoteClaim(params: {
       if (latest) {
         executeBingoNewRound(targetBingoRoom, latest, cleanName, 'fullbrett');
       }
-    }, 4500);
+    }, 10000);
     pendingBingoRoundTimers.set(targetBingoRoom, timer);
   }
 
@@ -1306,6 +1405,7 @@ function processMusicBingoClaim(params: {
   senderId: string;
   playerName?: unknown;
   pattern?: unknown;
+  milestone?: unknown;
   linesCompleted?: unknown;
   hasFullHouse?: boolean;
   claimId?: unknown;
@@ -1319,6 +1419,7 @@ function processMusicBingoClaim(params: {
         message: 'Ugyldig romkode for Musikkbingo.',
         claimedMilestones: [] as ServerBingoMilestone[],
         milestoneWinners: {} as Partial<Record<ServerBingoMilestone, string>>,
+        milestoneClaimants: {} as Partial<Record<ServerBingoMilestone, string[]>>,
       },
     };
   }
@@ -1339,8 +1440,12 @@ function processMusicBingoClaim(params: {
       clipStartedAt: 0,
       clipDurationSec: 30,
       lastClaim: null,
+      recentClaims: [],
+      lastRowAlert: null,
       claimedMilestones: [],
       milestoneWinners: {},
+      milestoneClaimants: {},
+      claimedByParticipant: {},
       participants: new Map(),
     };
     musicBingoRooms.set(code, mRoom);
@@ -1348,10 +1453,12 @@ function processMusicBingoClaim(params: {
 
   const cleanName = sanitizeMessage(String(params.playerName || 'Deltaker')).cleanText || 'Deltaker';
   const cleanPattern = sanitizeMessage(String(params.pattern || 'MUSIKKBINGO')).cleanText || 'MUSIKKBINGO';
-  const isFull = Boolean(params.hasFullHouse) || /fullt?\s*brett|full_?house|blackout/i.test(cleanPattern);
-  const tier = resolveBingoMilestoneFromPattern(cleanPattern, isFull);
+  const tier = resolveBingoMilestoneFromPattern(cleanPattern, Boolean(params.hasFullHouse), params.milestone);
   const claimedList = Array.isArray(mRoom.claimedMilestones) ? mRoom.claimedMilestones : [];
   const claimId = typeof params.claimId === 'string' ? params.claimId.slice(0, 64) : '';
+  const participantClaimKey = `${params.senderId}:${cleanName.toLowerCase()}`;
+  const byParticipant = mRoom.claimedByParticipant || {};
+  const playerOwnClaimed = Array.isArray(byParticipant[participantClaimKey]) ? byParticipant[participantClaimKey] : [];
 
   if (claimId && !recordProcessedClaimId(claimId)) {
     return {
@@ -1366,15 +1473,15 @@ function processMusicBingoClaim(params: {
         roundNumber: mRoom.roundNumber || 1,
         claimedMilestones: claimedList,
         milestoneWinners: mRoom.milestoneWinners || {},
-        autoNewRoundDelayMs: tier === 'fullbrett' ? 4500 : 0,
+        milestoneClaimants: mRoom.milestoneClaimants || {},
+        autoNewRoundDelayMs: tier === 'fullbrett' ? 10000 : 0,
         claimId,
         timestamp: mRoom.lastClaim?.timestamp || Date.now(),
       },
     };
   }
 
-  if (claimedList.includes(tier)) {
-    const prevWinner = mRoom.milestoneWinners?.[tier];
+  if (playerOwnClaimed.includes(tier)) {
     const tierLabel = tier === 'fullbrett' ? 'Fullt brett' : tier === 'line3' ? '3. rekker' : '1. rekke';
     return {
       ok: false as const,
@@ -1383,9 +1490,8 @@ function processMusicBingoClaim(params: {
         milestone: tier,
         claimedMilestones: claimedList,
         milestoneWinners: mRoom.milestoneWinners || {},
-        message: prevWinner
-          ? `🔒 ${tierLabel} er allerede ropt av ${prevWinner}! Vent til neste rekke/brett er fullført.`
-          : `🔒 ${tierLabel} er allerede ropt! Vent til neste rekke/brett er fullført.`,
+        milestoneClaimants: mRoom.milestoneClaimants || {},
+        message: `Du har allerede ropt ${tierLabel} i denne runden.`,
       },
     };
   }
@@ -1404,6 +1510,7 @@ function processMusicBingoClaim(params: {
         milestone: tier,
         claimedMilestones: claimedList,
         milestoneWinners: mRoom.milestoneWinners || {},
+        milestoneClaimants: mRoom.milestoneClaimants || {},
         message: `🔒 Du må ha fylt minst ${requiredLines} ${requiredLines === 1 ? 'hel rekke' : 'rekker'} på brettet før du kan rope BINGO!`,
       },
     };
@@ -1414,13 +1521,31 @@ function processMusicBingoClaim(params: {
   if (tier === 'line3' || tier === 'fullbrett') nextSet.add('line1');
   if (tier === 'fullbrett') nextSet.add('line3');
   mRoom.claimedMilestones = Array.from(nextSet);
+
+  const nextPlayerTiers = new Set<ServerBingoMilestone>(playerOwnClaimed);
+  nextPlayerTiers.add(tier);
+  byParticipant[participantClaimKey] = Array.from(nextPlayerTiers);
+  mRoom.claimedByParticipant = byParticipant;
+
   mRoom.milestoneWinners = {
     ...(mRoom.milestoneWinners || {}),
-    [tier]: cleanName,
+    [tier]: mRoom.milestoneWinners?.[tier] || cleanName,
   };
+  const prevClaimants = Array.isArray(mRoom.milestoneClaimants?.[tier])
+    ? mRoom.milestoneClaimants![tier]!
+    : mRoom.milestoneWinners?.[tier]
+    ? [mRoom.milestoneWinners![tier]!]
+    : [];
+  const nextClaimants = prevClaimants.includes(cleanName) ? prevClaimants : [...prevClaimants, cleanName];
+  mRoom.milestoneClaimants = {
+    ...(mRoom.milestoneClaimants || {}),
+    [tier]: nextClaimants,
+  };
+
   const claimTimestamp = Date.now();
   const resolvedClaimId = claimId || `mcl-${claimTimestamp}`;
-  mRoom.lastClaim = {
+  const claimRec: BingoClaimRecord = {
+    userId: params.senderId,
     playerName: cleanName,
     pattern: cleanPattern,
     isFullHouse: tier === 'fullbrett',
@@ -1428,6 +1553,11 @@ function processMusicBingoClaim(params: {
     claimId: resolvedClaimId,
     timestamp: claimTimestamp,
   };
+  mRoom.lastClaim = claimRec;
+  mRoom.recentClaims = [
+    ...(Array.isArray(mRoom.recentClaims) ? mRoom.recentClaims : []).filter((c) => c.claimId !== resolvedClaimId),
+    claimRec,
+  ].slice(-16);
   broadcastMusicBingoState(code, mRoom);
 
   const claimPayload = {
@@ -1439,7 +1569,8 @@ function processMusicBingoClaim(params: {
     roundNumber: mRoom.roundNumber || 1,
     claimedMilestones: mRoom.claimedMilestones,
     milestoneWinners: mRoom.milestoneWinners,
-    autoNewRoundDelayMs: tier === 'fullbrett' ? 4500 : 0,
+    milestoneClaimants: mRoom.milestoneClaimants,
+    autoNewRoundDelayMs: tier === 'fullbrett' ? 10000 : 0,
     claimId: resolvedClaimId,
     timestamp: claimTimestamp,
   };
@@ -1466,7 +1597,7 @@ function processMusicBingoClaim(params: {
       if (latest) {
         executeMusicNewRound(code, latest, cleanName, 'fullbrett');
       }
-    }, 4500);
+    }, 10000);
     pendingMusicRoundTimers.set(code, timer);
   }
 
@@ -2197,6 +2328,7 @@ wss.on('connection', (ws) => {
             senderId: currentClient.id,
             playerName: payload?.playerName || currentClient.name,
             pattern: payload?.pattern || 'FULLBRETT',
+            milestone: payload?.milestone,
             isFullHouse: payload?.isFullHouse,
             cardIndex: payload?.cardIndex,
             confirmedNumbers: payload?.confirmedNumbers,
@@ -2238,14 +2370,45 @@ wss.on('connection', (ws) => {
           }
           const progMap = bingoRemoteProgressByRoom.get(targetBingoRoom)!;
           const cleanName = sanitizeMessage(String(payload?.playerName || currentClient.name || 'Spiller')).cleanText || 'Spiller';
+          const prevProg = progMap.get(currentClient.id);
+          const prevLines = prevProg?.linesCompleted || 0;
+          const prevHasBingo = Boolean(prevProg?.hasBingo);
+          const nextLines = Math.max(0, Math.trunc(Number(payload?.linesCompleted) || 0));
+          const nextHasBingo = Boolean(payload?.hasBingo);
           progMap.set(currentClient.id, {
             id: currentClient.id,
             name: cleanName,
             avatarColor: String(payload?.avatarColor || currentClient.color || '#06b6d4'),
-            linesCompleted: Math.max(0, Math.trunc(Number(payload?.linesCompleted) || 0)),
-            hasBingo: Boolean(payload?.hasBingo),
+            linesCompleted: nextLines,
+            hasBingo: nextHasBingo,
             isRemote: true,
           });
+
+          // Broadcast an immediate "row filled" alert when a participant completes 1 line, 3 lines, or full house
+          let crossedMilestone: ServerBingoMilestone | null = null;
+          if (nextHasBingo && !prevHasBingo) {
+            crossedMilestone = 'fullbrett';
+          } else if (nextLines >= 3 && prevLines < 3) {
+            crossedMilestone = 'line3';
+          } else if (nextLines >= 1 && prevLines < 1) {
+            crossedMilestone = 'line1';
+          }
+          if (crossedMilestone) {
+            const alertTs = Date.now();
+            const alertPayload: BingoRowAlertRecord = {
+              playerName: cleanName,
+              linesCompleted: nextLines,
+              isFullHouse: crossedMilestone === 'fullbrett',
+              milestone: crossedMilestone,
+              alertId: `row-${currentClient.id}-${entry.roundNumber || 1}-${crossedMilestone}-${alertTs}`,
+              timestamp: alertTs,
+            };
+            entry.lastRowAlert = alertPayload;
+            broadcastToRoom(targetBingoRoom, {
+              type: 'bingo:row_filled_alert',
+              payload: alertPayload,
+            });
+          }
           broadcastBingoTvState(targetBingoRoom, entry);
           break;
         }
@@ -2349,8 +2512,12 @@ wss.on('connection', (ws) => {
               playersSummary: existing?.playersSummary || [],
               themeTitle: existing?.themeTitle,
               lastClaim: existing?.lastClaim || null,
+              recentClaims: existing?.recentClaims || [],
+              lastRowAlert: existing?.lastRowAlert || null,
               claimedMilestones: existing?.claimedMilestones || [],
               milestoneWinners: existing?.milestoneWinners || {},
+              milestoneClaimants: existing?.milestoneClaimants || {},
+              claimedByParticipant: existing?.claimedByParticipant || {},
             };
             bingoHostRooms.set(bingoRoomId, nextEntry);
             currentClient.hostedBingoRoomId = bingoRoomId;
@@ -3253,7 +3420,9 @@ wss.on('connection', (ws) => {
           cleanupExpiredGroupGameRooms();
           const rawType = String(payload?.gameType || 'hint_quiz');
           const gameType: GroupGameType =
-            rawType === 'story_twister' || rawType === 'escape_room' ? rawType : 'hint_quiz';
+            rawType === 'story_twister' || rawType === 'escape_room' || rawType === 'iq_test'
+              ? rawType
+              : 'hint_quiz';
           const requestedCode = cleanRoomCode(payload?.roomCode);
           const roomCode =
             requestedCode.length >= 4 && !groupGameRooms.has(requestedCode)
@@ -3326,6 +3495,20 @@ wss.on('connection', (ws) => {
               activeFactCardId: null,
               entries: [],
             };
+          } else if (gameType === 'iq_test') {
+            const lengthMode: 'full' | 'quick' = payload?.lengthMode === 'quick' ? 'quick' : 'full';
+            const isTimed = payload?.isTimed !== false;
+            const totalQuestions = lengthMode === 'quick' ? 10 : 18;
+            const durationSec = lengthMode === 'quick' ? 15 * 60 : 25 * 60;
+            baseRoom.iqTest = {
+              lengthMode,
+              isTimed,
+              phase: 'lobby',
+              startedAt: 0,
+              totalQuestions,
+              durationSec,
+              submissions: {},
+            };
           } else {
             const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === payload?.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
             baseRoom.escapeRoom = {
@@ -3366,6 +3549,7 @@ wss.on('connection', (ws) => {
               hint_quiz: 'Lag-Quiz med Hemmelige Hint',
               story_twister: 'Historie-Tvister',
               escape_room: 'Digitalt Escape Room',
+              iq_test: 'Avansert IQ-Test',
             };
             ws.send(JSON.stringify({
               type: 'groupgame:error',
@@ -3921,6 +4105,69 @@ wss.on('connection', (ws) => {
           broadcastGroupGameRoom(room);
           break;
         }
+
+        // ---- Avansert IQ-Test Live Room Actions ----
+        case 'groupgame:iq_configure': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest || room.hostId !== currentClient.id) break;
+          if (payload?.lengthMode === 'full' || payload?.lengthMode === 'quick') {
+            room.iqTest.lengthMode = payload.lengthMode;
+            room.iqTest.totalQuestions = payload.lengthMode === 'quick' ? 10 : 18;
+            room.iqTest.durationSec = payload.lengthMode === 'quick' ? 15 * 60 : 25 * 60;
+          }
+          if (typeof payload?.isTimed === 'boolean') {
+            room.iqTest.isTimed = payload.isTimed;
+          }
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:iq_start': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest || room.hostId !== currentClient.id) break;
+          room.iqTest.phase = 'playing';
+          room.iqTest.startedAt = Date.now();
+          room.iqTest.submissions = {};
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:iq_progress': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest) break;
+          const participant = room.participants.find((p) => p.id === currentClient.id);
+          const name = participant?.name || sanitizeMessage(String(payload?.name || currentClient.name || 'Deltaker')).cleanText || 'Deltaker';
+          const totalQuestions = room.iqTest.totalQuestions || 18;
+          room.iqTest.submissions[currentClient.id] = {
+            participantId: currentClient.id,
+            name,
+            color: participant?.color || currentClient.color || '#38bdf8',
+            answeredCount: Math.max(0, Math.min(totalQuestions, Math.trunc(Number(payload?.answeredCount) || 0))),
+            totalQuestions,
+            rawCorrect: Math.max(0, Math.min(totalQuestions, Math.trunc(Number(payload?.rawCorrect) || 0))),
+            estimatedIq: Math.max(70, Math.min(160, Math.trunc(Number(payload?.estimatedIq) || 85))),
+            percent: Math.max(0, Math.min(100, Math.trunc(Number(payload?.percent) || 0))),
+            elapsedSeconds: Math.max(0, Math.trunc(Number(payload?.elapsedSeconds) || 0)),
+            finished: Boolean(payload?.finished),
+            updatedAt: Date.now(),
+          };
+          broadcastGroupGameRoom(room);
+          break;
+        }
+
+        case 'groupgame:iq_reset': {
+          const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
+          const room = code ? groupGameRooms.get(code) : undefined;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest || room.hostId !== currentClient.id) break;
+          room.iqTest.phase = 'lobby';
+          room.iqTest.startedAt = 0;
+          room.iqTest.submissions = {};
+          broadcastGroupGameRoom(room);
+          break;
+        }
       }
     } catch {
       // ignore malformed ws messages
@@ -4326,8 +4573,11 @@ app.get('/api/rooms/state', async (req, res) => {
       ? getRoomParticipants(entry.roomId).filter((p) => p.id !== entry.hostId)
       : [],
     lastClaim: entry?.lastClaim || null,
+    recentClaims: entry?.recentClaims || [],
+    lastRowAlert: entry?.lastRowAlert || null,
     claimedMilestones: entry?.claimedMilestones || [],
     milestoneWinners: entry?.milestoneWinners || {},
+    milestoneClaimants: entry?.milestoneClaimants || {},
     showCodeOnScreen: Boolean(entry?.showCodeOnScreen ?? qRoom?.showCodeOnScreen ?? true),
     edition: qRoom?.edition || 'adult',
     quizSnapshot: hasQuiz && qRoom ? serializeQuizRoomPublic(qRoom, false) : null,
@@ -4337,12 +4587,13 @@ app.get('/api/rooms/state', async (req, res) => {
 
 // HTTP fallbacks for reliable Bingo & Music Bingo shouts and round resets across reconnects / multi-instance setups
 app.post('/api/rooms/bingo/claim', async (req, res) => {
-  const { roomCode, senderId, playerName, pattern, isFullHouse, cardIndex, confirmedNumbers, calledBalls, claimId } = req.body || {};
+  const { roomCode, senderId, playerName, pattern, milestone, isFullHouse, cardIndex, confirmedNumbers, calledBalls, claimId } = req.body || {};
   const result = await processBingoRemoteClaim({
     roomCode,
     senderId: typeof senderId === 'string' && senderId.trim() ? senderId.trim().slice(0, 64) : 'http-client',
     playerName,
     pattern,
+    milestone,
     isFullHouse,
     cardIndex,
     confirmedNumbers,
@@ -4384,12 +4635,13 @@ app.post('/api/rooms/bingo/new_round', (req, res) => {
 });
 
 app.post('/api/rooms/music/claim', (req, res) => {
-  const { roomCode, senderId, playerName, pattern, linesCompleted, hasFullHouse, claimId } = req.body || {};
+  const { roomCode, senderId, playerName, pattern, milestone, linesCompleted, hasFullHouse, claimId } = req.body || {};
   const result = processMusicBingoClaim({
     roomCode,
     senderId: typeof senderId === 'string' && senderId.trim() ? senderId.trim().slice(0, 64) : 'http-client',
     playerName,
     pattern,
+    milestone,
     linesCompleted,
     hasFullHouse,
     claimId,
@@ -6227,7 +6479,7 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
   },
   ti: {
     style:
-      'Speak strictly in clear, authentic Tigrinya (ትግርኛ, Eritrean/Ethiopian pronunciation) as a warm Bingo caller reading the Ge’ez letter and Tigrinya number words aloud. Articulate every Tigrinya syllable distinctly (ሓ, ዓ, ቐ). Do NOT speak Amharic or English.',
+      'Speak ONLY in pure, native Eritrean Tigrinya (ትግርኛ, Asmara dialect) as a warm Bingo caller. Strictly pronounce Tigrinya pharyngeal consonants ሓ/ሐ [ħ], ዓ/ዐ [ʕ], and ejective/fricative ቐ [qʼ/χʼ] clearly and naturally in Eritrean Tigrinya phonology. NEVER use Amharic pronunciation, Amharic accent, Amharic vowel coloring, or English.',
     voice: 'Kore',
   },
   sv: {
@@ -6252,6 +6504,7 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
   },
 };
 
+const TTS_CACHE_VERSION = 'v3';
 const TTS_CACHE_MAX_ENTRIES = 1200;
 const TTS_DISK_CACHE_DIR = path.join(ROOM_DATA_DIR, 'tts-cache');
 const ttsAudioCache = new Map<string, { buffer: Buffer; mimeType: string }>();
@@ -6262,11 +6515,28 @@ let ttsLiteCooldownUntil = 0;
 let ttsFlashCooldownUntil = 0;
 let ttsLastQuotaLogAt = 0;
 
+// Purge legacy Tigrinya cached audio files from earlier versions so stale/Amharic-accented clips are never served
+try {
+  if (fs.existsSync(TTS_DISK_CACHE_DIR)) {
+    for (const file of fs.readdirSync(TTS_DISK_CACHE_DIR)) {
+      if (file.startsWith('ti_')) {
+        try {
+          fs.unlinkSync(path.join(TTS_DISK_CACHE_DIR, file));
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+} catch {
+  // ignore startup cleanup error
+}
+
 function getTtsDiskCachePaths(lang: string, cacheKey: string): { wav: string; mp3: string } {
   const hash = crypto.createHash('sha1').update(cacheKey).digest('hex');
   return {
-    wav: path.join(TTS_DISK_CACHE_DIR, `${lang}_${hash}.wav`),
-    mp3: path.join(TTS_DISK_CACHE_DIR, `${lang}_${hash}.mp3`),
+    wav: path.join(TTS_DISK_CACHE_DIR, `${lang}_${TTS_CACHE_VERSION}_${hash}.wav`),
+    mp3: path.join(TTS_DISK_CACHE_DIR, `${lang}_${TTS_CACHE_VERSION}_${hash}.mp3`),
   };
 }
 
@@ -6304,21 +6574,6 @@ function writeTtsDiskCache(lang: string, cacheKey: string, buffer: Buffer, mimeT
   } catch {
     // non-fatal disk cache write failure
   }
-}
-
-function normalizeTigrinyaForEthiopicTts(input: string): string {
-  // Normalize Tigrinya-specific Ge'ez consonants (ሓ-ሖ, ዓ-ዖ, ቐ-ቖ) to Amharic-compatible Ethiopic syllables
-  // so Ethiopic TTS reads every syllable smoothly while preserving vowel order.
-  const map: Record<string, string> = {
-    'ሐ': 'ሀ', 'ሑ': 'ሁ', 'ሒ': 'ሂ', 'ሓ': 'ሃ', 'ሔ': 'ሄ', 'ሕ': 'ህ', 'ሖ': 'ሆ',
-    'ዐ': 'አ', 'ዑ': 'ኡ', 'ዒ': 'ኢ', 'ዓ': 'ኣ', 'ዔ': 'ኤ', 'ዕ': 'እ', 'ዖ': 'ኦ',
-    'ቐ': 'ቀ', 'ቑ': 'ቁ', 'ቒ': 'ቂ', 'ቓ': 'ቃ', 'ቔ': 'ቄ', 'ቕ': 'ቅ', 'ቖ': 'ቆ',
-    'ቘ': 'ቆ', 'ቚ': 'ቁ', 'ቛ': 'ቋ', 'ቜ': 'ቄ', 'ቝ': 'ቅ',
-    'ዀ': 'ኮ', 'ዂ': 'ኩ', 'ዃ': 'ኳ', 'ዄ': 'ኬ', 'ዅ': 'ክ',
-  };
-  return input
-    .replace(/፣/g, ', ')
-    .replace(/[ሐ-ሖዐ-ዖቐ-ቖቘ-ቝዀ-ዅ]/g, (ch) => map[ch] || ch);
 }
 
 function splitTextForFallbackTts(text: string, maxLen = 175): string[] {
@@ -6369,13 +6624,15 @@ const FALLBACK_TTS_LOCALE_MAP: Record<string, string> = {
   de: 'de',
   es: 'es',
   fr: 'fr',
-  ti: 'am', // Ethiopic Ge'ez speech engine (Tigrinya text normalized for clear syllable pronunciation)
 };
 
 async function synthesizeFallbackTts(text: string, lang: string): Promise<{ buffer: Buffer; mimeType: string }> {
-  const targetTl = FALLBACK_TTS_LOCALE_MAP[lang] || 'nb';
-  const preparedText = lang === 'ti' ? normalizeTigrinyaForEthiopicTts(text) : text;
-  const chunks = splitTextForFallbackTts(preparedText, 175);
+  // Never synthesize Amharic (am) for Tigrinya (ti) — Tigrinya must ONLY use native Tigrinya synthesis.
+  const targetTl = FALLBACK_TTS_LOCALE_MAP[lang];
+  if (!targetTl) {
+    throw new Error(`No native HTTP fallback locale for language: ${lang}`);
+  }
+  const chunks = splitTextForFallbackTts(text, 175);
   if (chunks.length === 0) {
     throw new Error('Empty TTS text.');
   }
@@ -6417,6 +6674,7 @@ function getGeminiTtsClient(): GoogleGenAI | null {
       apiKey,
       client: new GoogleGenAI({
         apiKey,
+        apiVersion: 'v1beta',
         httpOptions: {
           headers: {
             'User-Agent': 'aistudio-build',
@@ -6514,7 +6772,7 @@ app.post('/api/tts/speak', async (req, res) => {
     return res.status(400).json({ error: 'Invalid TTS text.' });
   }
 
-  const cacheKey = `${lang}:${rawText}`;
+  const cacheKey = `${TTS_CACHE_VERSION}:${lang}:${rawText}`;
   const cached = ttsAudioCache.get(cacheKey) || readTtsDiskCache(lang, cacheKey);
   if (cached) {
     cacheTtsAudio(cacheKey, cached);
@@ -6530,7 +6788,7 @@ app.post('/api/tts/speak', async (req, res) => {
   const canTryFlash = Boolean(ai) && now >= ttsFlashCooldownUntil;
 
   // If Gemini is temporarily cooling down, check short-lived fallback memory cache before re-fetching
-  if (ai && !canTryLite && !canTryFlash) {
+  if (ai && !canTryLite && !canTryFlash && lang !== 'ti') {
     const shortCached = ttsFallbackMemoryCache.get(cacheKey);
     if (shortCached && shortCached.expiresAt > now) {
       res.setHeader('Content-Type', shortCached.mimeType);
@@ -6592,8 +6850,14 @@ app.post('/api/tts/speak', async (req, res) => {
   const runGenerateAudio = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
     const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
     if (ai) {
-      if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
-      if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
+      if (lang === 'ti') {
+        // For Tigrinya, ALWAYS prefer the full Gemini TTS model first for authentic Eritrean Tigrinya phonology
+        if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
+        if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
+      } else {
+        if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
+        if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
+      }
     }
 
     for (const model of modelsToTry) {
@@ -6618,8 +6882,14 @@ app.post('/api/tts/speak', async (req, res) => {
       }
     }
 
-    // Automatic real speech fallback so nb, ti, sv, ar, en, de, es, fr ALWAYS speak clearly.
-    // When Gemini API key is configured, store fallback only in short-TTL memory cache so native Gemini WAV upgrades automatically after cooldown.
+    if (lang === 'ti') {
+      // Never fall back to Amharic (`tl=am`) for Tigrinya.
+      const err: any = new Error('Native Tigrinya TTS temporarily unavailable.');
+      err.code = 'TI_NATIVE_TTS_UNAVAILABLE';
+      throw err;
+    }
+
+    // Automatic real speech fallback for languages with native HTTP fallback locale.
     const fb = await synthesizeFallbackTts(rawText, lang);
     if (!ai) {
       cacheTtsAudio(cacheKey, fb);
@@ -6652,9 +6922,10 @@ app.post('/api/tts/speak', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=86400');
     return res.send(result.buffer);
   } catch (err) {
+    const code = (err as any)?.code === 'TI_NATIVE_TTS_UNAVAILABLE' ? 'TI_NATIVE_TTS_UNAVAILABLE' : 'TTS_UPSTREAM_ERROR';
     console.warn('TTS synthesis fallback error:', (err as Error)?.message || err);
-    return res.status(502).json({
-      code: 'TTS_UPSTREAM_ERROR',
+    return res.status(code === 'TI_NATIVE_TTS_UNAVAILABLE' ? 503 : 502).json({
+      code,
       error: 'Kunne ikke generere tale akkurat nå.',
     });
   }
@@ -6983,6 +7254,7 @@ app.get('/api/group-games/lookup/:code', (req, res) => {
     hint_quiz: 'Lag-Quiz med Hemmelige Hint',
     story_twister: 'Lærerik Historie-Tvister',
     escape_room: 'Digitalt Escape Room',
+    iq_test: 'Avansert IQ-Test',
   };
   return res.json({
     exists: true,

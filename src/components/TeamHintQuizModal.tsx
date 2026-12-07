@@ -11,6 +11,8 @@ import {
   Eye,
   HelpCircle,
   KeyRound,
+  Link2,
+  Lock,
   MessageSquare,
   Play,
   RotateCcw,
@@ -36,6 +38,9 @@ interface TeamHintQuizModalProps {
   onClose: () => void;
   initialRoomCode?: string;
   initialPlayerName?: string;
+  canHost?: boolean;
+  suggestedHostCode?: string;
+  onRequireHostAccess?: () => void;
 }
 
 const ROLE_LABELS = ['Rolle A · Bilde-hint', 'Rolle B · Årstall & Tall', 'Rolle C · Gåte-hint', 'Rolle D · Bonus-spor'] as const;
@@ -52,6 +57,9 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   onClose,
   initialRoomCode,
   initialPlayerName,
+  canHost = true,
+  suggestedHostCode = '',
+  onRequireHostAccess,
 }) => {
   const [roomState, setRoomState] = useState<GroupGameRoomState | null>(() => {
     const s = groupGamesService.getState();
@@ -59,13 +67,17 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   });
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // Entry setup state
-  const [entryMode, setEntryMode] = useState<'host' | 'join'>(initialRoomCode ? 'join' : 'host');
+  const [entryMode, setEntryMode] = useState<'host' | 'join'>(
+    initialRoomCode || !canHost ? 'join' : 'host'
+  );
   const [playerName, setPlayerName] = useState(
     () => initialPlayerName || socialSocket.getProfile().name || 'Spiller'
   );
   const [joinCode, setJoinCode] = useState(initialRoomCode || '');
+  const [customHostCode, setCustomHostCode] = useState(suggestedHostCode || '');
   const [joinTeamId, setJoinTeamId] = useState(DEFAULT_GROUP_TEAMS[0].id);
   const [selectedCategory, setSelectedCategory] = useState<HintQuizCategory>('all');
   const [roundDurationSec, setRoundDurationSec] = useState<number>(60);
@@ -100,6 +112,17 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
       unsubErr();
     };
   }, [isOpen]);
+
+  // Sync entry mode & suggested host code when opening without an active room
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!roomState) {
+      setEntryMode(initialRoomCode || !canHost ? 'join' : 'host');
+    }
+    if (suggestedHostCode) {
+      setCustomHostCode((prev) => prev || suggestedHostCode);
+    }
+  }, [isOpen, canHost, initialRoomCode, suggestedHostCode, roomState]);
 
   // Auto-join if opened with an initialRoomCode
   useEffect(() => {
@@ -162,9 +185,14 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   };
 
   const handleCreateLive = () => {
+    if (!canHost) {
+      onRequireHostAccess?.();
+      return;
+    }
     setErrorMsg('');
     socialSocket.updateProfile(playerName.trim() || 'Arrangør');
     groupGamesService.createLiveRoom('hint_quiz', {
+      roomCode: customHostCode.trim().toUpperCase() || undefined,
       hostName: playerName.trim() || 'Arrangør',
       category: selectedCategory,
       roundDurationSec,
@@ -173,6 +201,10 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   };
 
   const handleStartLocal = () => {
+    if (!canHost) {
+      onRequireHostAccess?.();
+      return;
+    }
     setErrorMsg('');
     groupGamesService.startLocalRoom('hint_quiz', {
       hostName: playerName.trim() || 'Lagleder',
@@ -198,6 +230,18 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
       await navigator.clipboard.writeText(roomState.roomCode);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!roomState?.roomCode || isLocal) return;
+    const url = `${window.location.origin}/?kode=${encodeURIComponent(roomState.roomCode)}&spill=hint_quiz`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       // ignore
     }
@@ -295,16 +339,29 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {roomState && (
-              <button
-                type="button"
-                onClick={handleCopyCode}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-cyan-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Kopier romkode"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="tabular-nums tracking-wider">{roomState.roomCode}</span>
-                {copiedCode ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-cyan-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Kopier romkode"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="tabular-nums tracking-wider">{roomState.roomCode}</span>
+                  {copiedCode ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+                {!isLocal && (
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className="hidden sm:flex px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-xs font-bold text-cyan-100 items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Kopier direkte deltakerlenke"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-cyan-300" />
+                    <span>{copiedLink ? 'Lenke kopiert!' : 'Kopier deltakerlenke'}</span>
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"
@@ -350,17 +407,6 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
               <div className="flex gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setEntryMode('host')}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
-                    entryMode === 'host'
-                      ? 'bg-indigo-600 text-white shadow'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Start nytt lagspill
-                </button>
-                <button
-                  type="button"
                   onClick={() => setEntryMode('join')}
                   className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
                     entryMode === 'join'
@@ -368,7 +414,18 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Bli med med kode
+                  Delta som spiller (Romkode)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('host')}
+                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    entryMode === 'host'
+                      ? 'bg-indigo-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Start som arrangør
                 </button>
               </div>
 
@@ -385,6 +442,36 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
               </div>
 
               {entryMode === 'host' ? (
+                !canHost ? (
+                  <div className="p-6 rounded-2xl bg-slate-950/90 border border-indigo-500/40 text-center space-y-4">
+                    <Lock className="w-10 h-10 text-indigo-300 mx-auto" />
+                    <div className="space-y-1">
+                      <h3 className="text-base font-black text-white">
+                        Arrangør-modus krever aktiv spilletid eller innlogging
+                      </h3>
+                      <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
+                        Skal du delta i en quiz som en arrangør allerede har startet? Velg{' '}
+                        <strong>Delta som spiller (Romkode)</strong> — det krever verken innlogging eller betaling.
+                      </p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onRequireHostAccess?.()}
+                        className="w-full sm:w-auto px-5 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-black text-sm whitespace-nowrap cursor-pointer"
+                      >
+                        Logg inn / aktiver arrangørtid
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEntryMode('join')}
+                        className="w-full sm:w-auto px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-200 font-bold text-sm whitespace-nowrap cursor-pointer"
+                      >
+                        Delta som spiller med romkode
+                      </button>
+                    </div>
+                  </div>
+                ) : (
                 <div className="space-y-5">
                   <div>
                     <label className="block text-xs font-bold text-slate-300 mb-2">Velg tema (36 ungdomsspørsmål)</label>
@@ -448,7 +535,35 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-300">
+                        Romkode / Deltakerkode (valgfri)
+                      </label>
+                      {customHostCode && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomHostCode('')}
+                          className="text-[11px] font-bold text-cyan-300 hover:underline cursor-pointer"
+                        >
+                          Generer ny kode i stedet
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={customHostCode}
+                      onChange={(e) => setCustomHostCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      maxLength={8}
+                      placeholder="La stå tom for tilfeldig 5-tegns kode..."
+                      className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-black tracking-widest uppercase focus:outline-none focus:border-cyan-400"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      Deltakere kan bruke denne koden under «Delta som spiller (Romkode)» eller via direkte deltakerlenke.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <button
                       type="button"
                       onClick={handleCreateLive}
@@ -467,6 +582,7 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                     </button>
                   </div>
                 </div>
+                )
               ) : (
                 <form onSubmit={handleJoinLive} className="space-y-4">
                   <div>
@@ -527,8 +643,30 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                         <div className="text-xs font-bold uppercase tracking-wider text-cyan-400">
                           {isLocal ? 'Lokal gruppe-modus' : 'Del romkoden med deltakerne'}
                         </div>
-                        <div className="text-3xl font-black text-white tracking-widest mt-1 tabular-nums">
-                          {roomState.roomCode}
+                        <div className="flex flex-wrap items-center gap-2.5 mt-1">
+                          <span className="text-3xl font-black text-white tracking-widest tabular-nums">
+                            {roomState.roomCode}
+                          </span>
+                          {!isLocal && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={handleCopyCode}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-cyan-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>{copiedCode ? 'Kopiert!' : 'Kopier kode'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleCopyInviteLink}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-xs font-bold text-cyan-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>{copiedLink ? 'Lenke kopiert!' : 'Kopier deltakerlenke'}</span>
+                              </button>
+                            </>
+                          )}
                         </div>
                         <div className="text-xs text-slate-400 mt-1">
                           Tema: {HINT_QUIZ_CATEGORIES.find((c) => c.id === hq.category)?.label} · {hq.totalRounds} runder · {hq.roundDurationSec}s

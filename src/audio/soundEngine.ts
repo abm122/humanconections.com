@@ -762,7 +762,7 @@ class SoundEngine {
       es: ['es-es', 'es-mx', 'es-us', 'es-419', 'es', 'spa-esp', 'spa'],
       fr: ['fr-fr', 'fr-ca', 'fr-be', 'fr-ch', 'fr', 'fra-fra', 'fra', 'fre'],
       ar: ['ar-sa', 'ar-eg', 'ar-ae', 'ar-ma', 'ar-jo', 'ar-lb', 'ar', 'ara-sau', 'ara'],
-      ti: ['ti-et', 'ti-er', 'ti', 'tir-eth', 'tir-eri', 'tir'],
+      ti: ['ti-er', 'ti-et', 'ti', 'tir-eri', 'tir-eth', 'tir'],
     };
 
     const prefixCandidates: Record<SupportedLanguage, string[]> = {
@@ -777,7 +777,16 @@ class SoundEngine {
     };
 
     const usableVoices = voices.filter((v) => !this.failedVoiceURIs.has(v.voiceURI));
-    const pool = usableVoices.length > 0 ? usableVoices : voices;
+    const basePool = usableVoices.length > 0 ? usableVoices : voices;
+    // Never allow Amharic voices to impersonate Tigrinya
+    const pool =
+      lang === 'ti'
+        ? basePool.filter((v) => {
+            const vl = (v.lang || '').trim().toLowerCase().replace(/_/g, '-');
+            const vn = (v.name || '').toLowerCase();
+            return !vl.startsWith('am') && !/amharic|amarisk|አማርኛ/i.test(vn);
+          })
+        : basePool;
 
     // Prefer dedicated single-language voices over "Multilingual" voices (which auto-switch languages mid-sentence)
     const orderedPool = [
@@ -994,7 +1003,7 @@ class SoundEngine {
     if (seq !== this.speechSequence || this.getActiveLanguage() !== lang) return;
 
     this.stopServerTtsPlayback();
-    const cacheKey = `${lang}:${text}`;
+    const cacheKey = `v3:${lang}:${text}`;
     let objectUrl = this.serverTtsCache.get(cacheKey);
 
     if (!objectUrl) {
@@ -1120,8 +1129,18 @@ class SoundEngine {
         const { voice: matchedVoice } = this.selectVoiceForLanguage(lang, speechLocale);
         const isDedicatedVoice = Boolean(matchedVoice && !/multilingual/i.test(matchedVoice.name || ''));
 
+        // Always route Tigrinya directly through server Gemini TTS (authentic Eritrean Tigrinya),
+        // because browser/OS voices either lack native Tigrinya or mispronounce Ge'ez with an Amharic accent.
+        if (lang === 'ti') {
+          if (synth.speaking || synth.pending) {
+            synth.cancel();
+          }
+          void this.speakViaServerTts(cleanText, lang, seq, opts, isDedicatedVoice ? matchedVoice : null);
+          return;
+        }
+
         // If the browser lacks a dedicated single-language voice for the selected menu language
-        // (common for nb, ti, ar, sv), synthesize authentic speech directly via server TTS.
+        // (common for nb, ar, sv), synthesize authentic speech directly via server TTS.
         if (!isDedicatedVoice || !matchedVoice) {
           if (synth.speaking || synth.pending) {
             synth.cancel();
@@ -1201,7 +1220,7 @@ class SoundEngine {
       es: { bingo: 'BINGO! Felicidades!', line: 'Línea completa!' },
       fr: { bingo: 'BINGO! Félicitations!', line: 'Ligne complète!' },
       ar: { bingo: 'بينجو! مبروك الفوز!', line: 'تم إكمال الصف!' },
-      ti: { bingo: 'ቢንጎ! እንቋዕ ሓጎሰኩም!', line: 'ሓደ መስመር ተዛዚሙ!' },
+      ti: { bingo: 'ቢንጎ! እንቋዕ ሓጎሰኩም!', line: 'መስመር መሊኡ!' },
     };
 
     const phrase = winPhrases[currentLang] || winPhrases.nb;

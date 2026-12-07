@@ -11,6 +11,7 @@ import { ownerControl } from './ownerControl';
 import { firebasePersistence } from './firebasePersistence';
 import { BingoMilestone, CalledBall } from '../types/bingo';
 import { JOYFUL_BALLS_MAP } from '../data/prompts';
+import { resolveBingoMilestoneFromText } from './bingoUiI18n';
 
 export interface RemoteParticipant {
   id: string;
@@ -23,7 +24,7 @@ export interface RemoteParticipant {
 
 export interface HostActivityNotification {
   id: string;
-  type: 'join' | 'bingo';
+  type: 'join' | 'bingo' | 'row';
   playerName: string;
   gameLabel: string;
   detail: string;
@@ -31,6 +32,15 @@ export interface HostActivityNotification {
   nextTargetLabel?: string;
   timestamp: number;
   read: boolean;
+}
+
+export interface RowFilledAlert {
+  alertId: string;
+  playerName: string;
+  linesCompleted: number;
+  isFullHouse: boolean;
+  milestone: BingoMilestone;
+  timestamp: number;
 }
 
 export interface RemoteBingoClaim {
@@ -44,6 +54,7 @@ export interface RemoteBingoClaim {
   roundNumber?: number;
   claimedMilestones?: BingoMilestone[];
   milestoneWinners?: Partial<Record<BingoMilestone, string>>;
+  milestoneClaimants?: Partial<Record<BingoMilestone, string[]>>;
   autoNewRoundDelayMs?: number;
   timestamp: number;
 }
@@ -76,9 +87,12 @@ export interface BingoTvState {
   connectedParticipants?: RemoteParticipant[];
   totalPlayersCount?: number;
   themeTitle?: string;
-  lastClaim?: { playerName: string; pattern: string; isFullHouse?: boolean; milestone?: BingoMilestone; timestamp: number } | null;
+  lastClaim?: { playerName: string; pattern: string; isFullHouse?: boolean; milestone?: BingoMilestone; claimId?: string; timestamp: number } | null;
+  recentClaims?: RemoteBingoClaim[];
+  lastRowAlert?: RowFilledAlert | null;
   claimedMilestones?: BingoMilestone[];
   milestoneWinners?: Partial<Record<BingoMilestone, string>>;
+  milestoneClaimants?: Partial<Record<BingoMilestone, string[]>>;
   serverNow: number;
 }
 
@@ -124,10 +138,14 @@ class RemoteBingoService {
   private tvModeChangeListeners: Set<(game: 'bingo' | 'quiz') => void> = new Set();
   private claimedMilestones: BingoMilestone[] = [];
   private milestoneWinners: Partial<Record<BingoMilestone, string>> = {};
-  private preClaimSnapshot: { claimedMilestones: BingoMilestone[]; milestoneWinners: Partial<Record<BingoMilestone, string>> } | null = null;
+  private milestoneClaimants: Partial<Record<BingoMilestone, string[]>> = {};
+  private localPlayerClaimedTiers: Map<string, Set<BingoMilestone>> = new Map();
+  private preClaimSnapshot: { claimedMilestones: BingoMilestone[]; milestoneWinners: Partial<Record<BingoMilestone, string>>; milestoneClaimants: Partial<Record<BingoMilestone, string[]>> } | null = null;
   private hostNotifications: HostActivityNotification[] = [];
   private recentActivityKeys: Map<string, number> = new Map();
   private seenClaimIds: Set<string> = new Set();
+  private seenRowAlertIds: Set<string> = new Set();
+  private rowFilledListeners: Set<(alert: RowFilledAlert) => void> = new Set();
   private claimRejectedListeners: Set<(payload: { message?: string; milestone?: BingoMilestone; claimedMilestones?: BingoMilestone[]; milestoneWinners?: Partial<Record<BingoMilestone, string>> }) => void> = new Set();
   private statePollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -479,7 +497,8 @@ class RemoteBingoService {
       if (payload && payload.playerName) {
         const tier = this.resolveMilestoneFromPattern(
           String(payload.pattern || ''),
-          Boolean(payload.isFullHouse)
+          Boolean(payload.isFullHouse),
+          payload.milestone
         );
         const dedupKey = String(
           payload.claimId || `${String(payload.playerName).trim().toLowerCase()}:${tier}:${Number(payload.roundNumber) || this.roundNumber}:${payload.timestamp || ''}`
@@ -500,23 +519,35 @@ class RemoteBingoService {
         } else if (!this.milestoneWinners[tier]) {
           this.milestoneWinners = { ...this.milestoneWinners, [tier]: String(payload.playerName) };
         }
+        if (payload.milestoneClaimants && typeof payload.milestoneClaimants === 'object') {
+          this.milestoneClaimants = { ...payload.milestoneClaimants };
+        } else {
+          this.appendMilestoneClaimant(tier, String(payload.playerName));
+        }
         const claim: RemoteBingoClaim = {
           claimId: payload.claimId ? String(payload.claimId) : dedupKey,
           userId: payload.userId || 'remote-user',
           playerName: payload.playerName,
           pattern: payload.pattern || 'FULLBRETT BINGO',
-          milestone: (payload.milestone as BingoMilestone) || tier,
+          milestone: tier,
           cardIndex: payload.cardIndex ?? 0,
-          isFullHouse: Boolean(payload.isFullHouse),
+          isFullHouse: Boolean(payload.isFullHouse) || tier === 'fullbrett',
           roundNumber: Number(payload.roundNumber) || this.roundNumber,
           claimedMilestones: [...this.claimedMilestones],
           milestoneWinners: { ...this.milestoneWinners },
+          milestoneClaimants: { ...this.milestoneClaimants },
           autoNewRoundDelayMs: Number(payload.autoNewRoundDelayMs) || 0,
           timestamp: payload.timestamp || Date.now(),
         };
-        this.recordBingoClaimActivity(claim.playerName, claim.milestone || tier, claim.pattern, 'Avstandsbingo');
+        this.recordBingoClaimActivity(claim.playerName, tier, claim.pattern, 'Avstandsbingo');
         this.claimListeners.forEach((fn) => fn(claim));
         this.notify();
+      }
+    });
+
+    socialSocket.on('bingo:row_filled_alert', (payload: any) => {
+      if (payload && payload.playerName) {
+        this.ingestRowFilledAlert(payload);
       }
     });
 
@@ -541,6 +572,9 @@ class RemoteBingoService {
       this.calledBallNumbersCache = [];
       this.claimedMilestones = [];
       this.milestoneWinners = {};
+      this.milestoneClaimants = {};
+      this.localPlayerClaimedTiers.clear();
+      this.seenRowAlertIds.clear();
       this.lastCloudSyncSignature = '';
       const effectiveCode = incomingNewCode || this.currentRoomCode || this.hostCode || '';
       if (this.tvState) {
@@ -551,8 +585,11 @@ class RemoteBingoService {
           roundNumber: nextRound,
           calledBalls: [],
           lastClaim: null,
+          recentClaims: [],
+          lastRowAlert: null,
           claimedMilestones: [],
           milestoneWinners: {},
+          milestoneClaimants: {},
           serverNow: Date.now(),
         };
         this.tvStateListeners.forEach((fn) => fn(this.tvState!));
@@ -605,6 +642,12 @@ class RemoteBingoService {
         if (payload.milestoneWinners && typeof payload.milestoneWinners === 'object') {
           this.milestoneWinners = { ...payload.milestoneWinners };
         }
+        if (payload.milestoneClaimants && typeof payload.milestoneClaimants === 'object') {
+          this.milestoneClaimants = { ...payload.milestoneClaimants };
+        }
+        if (payload.lastRowAlert && typeof payload.lastRowAlert === 'object') {
+          this.ingestRowFilledAlert(payload.lastRowAlert);
+        }
         if (Array.isArray(payload.connectedParticipants)) {
           const incomingConn = payload.connectedParticipants as RemoteParticipant[];
           const myId = socialSocket.getProfile().id;
@@ -637,6 +680,10 @@ class RemoteBingoService {
             payload.milestoneWinners && typeof payload.milestoneWinners === 'object'
               ? { ...payload.milestoneWinners }
               : { ...this.milestoneWinners },
+          milestoneClaimants:
+            payload.milestoneClaimants && typeof payload.milestoneClaimants === 'object'
+              ? { ...payload.milestoneClaimants }
+              : { ...this.milestoneClaimants },
           roomCode:
             this.isTvViewerMode && !showCode
               ? ''
@@ -658,14 +705,55 @@ class RemoteBingoService {
     });
   }
 
-  private resolveMilestoneFromPattern(pattern: string, isFullHouse: boolean): BingoMilestone {
-    if (isFullHouse || /fullbrett|fullt?\s*brett|full_?house|blackout/i.test(pattern)) {
-      return 'fullbrett';
+  private resolveMilestoneFromPattern(
+    pattern: string,
+    isFullHouse: boolean,
+    explicitMilestone?: unknown
+  ): BingoMilestone {
+    return resolveBingoMilestoneFromText(
+      pattern,
+      isFullHouse,
+      explicitMilestone === 'line1' || explicitMilestone === 'line3' || explicitMilestone === 'fullbrett'
+        ? explicitMilestone
+        : null
+    );
+  }
+
+  private appendMilestoneClaimant(tier: BingoMilestone, winnerName: string) {
+    const clean = (winnerName || '').trim();
+    if (!clean) return;
+    const prev = Array.isArray(this.milestoneClaimants[tier])
+      ? this.milestoneClaimants[tier]!
+      : this.milestoneWinners[tier]
+      ? [this.milestoneWinners[tier]!]
+      : [];
+    if (!prev.includes(clean)) {
+      this.milestoneClaimants = {
+        ...this.milestoneClaimants,
+        [tier]: [...prev, clean],
+      };
     }
-    if (/3\s*\.?\s*rekke|3\s*line|tre\s*rekke/i.test(pattern)) {
-      return 'line3';
-    }
-    return 'line1';
+  }
+
+  private ingestRowFilledAlert(raw: any) {
+    if (!raw || !raw.playerName) return;
+    const tier = this.resolveMilestoneFromPattern('', Boolean(raw.isFullHouse), raw.milestone);
+    const alertId = String(
+      raw.alertId || `${String(raw.playerName).trim().toLowerCase()}:${tier}:${this.roundNumber}:${raw.timestamp || ''}`
+    );
+    if (this.seenRowAlertIds.has(alertId)) return;
+    this.seenRowAlertIds.add(alertId);
+    const alert: RowFilledAlert = {
+      alertId,
+      playerName: String(raw.playerName),
+      linesCompleted: Math.max(1, Math.trunc(Number(raw.linesCompleted) || 1)),
+      isFullHouse: Boolean(raw.isFullHouse) || tier === 'fullbrett',
+      milestone: tier,
+      timestamp: Number(raw.timestamp) || Date.now(),
+    };
+    this.recordRowFilledActivity(alert.playerName, tier);
+    this.rowFilledListeners.forEach((fn) => fn(alert));
+    this.notify();
   }
 
   private applyLocalMilestoneClaim(tier: BingoMilestone, winnerName: string) {
@@ -681,6 +769,7 @@ class RemoteBingoService {
     if (winnerName && !this.milestoneWinners[tier]) {
       this.milestoneWinners = { ...this.milestoneWinners, [tier]: winnerName };
     }
+    this.appendMilestoneClaimant(tier, winnerName);
   }
 
   private handleClaimRejectionPayload(payload: {
@@ -698,6 +787,9 @@ class RemoteBingoService {
       this.milestoneWinners = { ...payload.milestoneWinners };
     } else if (this.preClaimSnapshot) {
       this.milestoneWinners = { ...this.preClaimSnapshot.milestoneWinners };
+    }
+    if (this.preClaimSnapshot) {
+      this.milestoneClaimants = { ...this.preClaimSnapshot.milestoneClaimants };
     }
     this.preClaimSnapshot = null;
     this.claimRejectedListeners.forEach((fn) => fn(payload));
@@ -737,6 +829,10 @@ class RemoteBingoService {
             this.claimedMilestones = Array.isArray(st.claimedMilestones) ? st.claimedMilestones : [];
             this.milestoneWinners =
               st.milestoneWinners && typeof st.milestoneWinners === 'object' ? { ...st.milestoneWinners } : {};
+            this.milestoneClaimants =
+              st.milestoneClaimants && typeof st.milestoneClaimants === 'object' ? { ...st.milestoneClaimants } : {};
+            this.localPlayerClaimedTiers.clear();
+            this.seenRowAlertIds.clear();
             this.lastCloudSyncSignature = '';
             this.newRoundListeners.forEach((fn) =>
               fn({
@@ -764,6 +860,13 @@ class RemoteBingoService {
               changed = true;
             }
           }
+          if (st.milestoneClaimants && typeof st.milestoneClaimants === 'object') {
+            const nextCStr = JSON.stringify(st.milestoneClaimants);
+            if (nextCStr !== JSON.stringify(this.milestoneClaimants)) {
+              this.milestoneClaimants = { ...st.milestoneClaimants };
+              changed = true;
+            }
+          }
           if (this.isRemotePlayer && Array.isArray(st.calledBalls) && st.calledBalls.length > 0) {
             this.syncProvidedListeners.forEach((fn) => fn(st.calledBalls as CalledBall[]));
           }
@@ -781,9 +884,21 @@ class RemoteBingoService {
             }
             this.remoteParticipants = incomingConn;
           }
-          if (st.lastClaim && st.lastClaim.playerName && st.lastClaim.timestamp) {
-            const lc = st.lastClaim;
-            const tier = lc.milestone || this.resolveMilestoneFromPattern(String(lc.pattern || ''), Boolean(lc.isFullHouse));
+          if (st.lastRowAlert && typeof st.lastRowAlert === 'object') {
+            this.ingestRowFilledAlert(st.lastRowAlert);
+          }
+          const incomingClaims: any[] = Array.isArray(st.recentClaims) && st.recentClaims.length > 0
+            ? st.recentClaims
+            : st.lastClaim && st.lastClaim.playerName && st.lastClaim.timestamp
+            ? [st.lastClaim]
+            : [];
+          for (const lc of incomingClaims) {
+            if (!lc || !lc.playerName || !lc.timestamp) continue;
+            const tier = this.resolveMilestoneFromPattern(
+              String(lc.pattern || ''),
+              Boolean(lc.isFullHouse),
+              lc.milestone
+            );
             const dedupKey = String(
               lc.claimId || `${String(lc.playerName).trim().toLowerCase()}:${tier}:${Number(st.roundNumber) || this.roundNumber}:${lc.timestamp}`
             );
@@ -791,16 +906,17 @@ class RemoteBingoService {
               this.seenClaimIds.add(dedupKey);
               const claim: RemoteBingoClaim = {
                 claimId: dedupKey,
-                userId: 'remote-poll',
+                userId: lc.userId || 'remote-poll',
                 playerName: String(lc.playerName),
                 pattern: String(lc.pattern || 'BINGO'),
                 milestone: tier,
-                cardIndex: 0,
+                cardIndex: Number(lc.cardIndex) || 0,
                 isFullHouse: Boolean(lc.isFullHouse) || tier === 'fullbrett',
                 roundNumber: Number(st.roundNumber) || this.roundNumber,
                 claimedMilestones: [...this.claimedMilestones],
                 milestoneWinners: { ...this.milestoneWinners },
-                autoNewRoundDelayMs: tier === 'fullbrett' ? 4500 : 0,
+                milestoneClaimants: { ...this.milestoneClaimants },
+                autoNewRoundDelayMs: tier === 'fullbrett' ? 10000 : 0,
                 timestamp: Number(lc.timestamp),
               };
               this.recordBingoClaimActivity(claim.playerName, tier, claim.pattern, 'Avstandsbingo');
@@ -1086,6 +1202,9 @@ class RemoteBingoService {
     this.calledBallNumbersCache = [];
     this.claimedMilestones = [];
     this.milestoneWinners = {};
+    this.milestoneClaimants = {};
+    this.localPlayerClaimedTiers.clear();
+    this.seenRowAlertIds.clear();
     this.lastCloudSyncSignature = '';
     this.codeLockedForRound = false;
     this.isHost = false;
@@ -1502,19 +1621,24 @@ class RemoteBingoService {
     calledBalls?: CalledBall[]
   ) {
     const tier = this.resolveMilestoneFromPattern(pattern, isFullHouse);
-    if (this.claimedMilestones.includes(tier)) {
-      return;
-    }
     const activeCode = this.currentRoomCode || this.hostCode || undefined;
     const claimerName =
       (overridePlayerName && overridePlayerName.trim()) ||
       this.playerName ||
       socialSocket.getProfile().name;
+    const localKey = `${claimerName.trim().toLowerCase()}:${cardIndex}:${this.roundNumber}`;
+    const localTiers = this.localPlayerClaimedTiers.get(localKey) || new Set<BingoMilestone>();
+    if (localTiers.has(tier)) {
+      return;
+    }
 
     this.preClaimSnapshot = {
       claimedMilestones: [...this.claimedMilestones],
       milestoneWinners: { ...this.milestoneWinners },
+      milestoneClaimants: { ...this.milestoneClaimants },
     };
+    localTiers.add(tier);
+    this.localPlayerClaimedTiers.set(localKey, localTiers);
     this.applyLocalMilestoneClaim(tier, claimerName);
 
     const claimId = `cl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1527,11 +1651,12 @@ class RemoteBingoService {
       pattern,
       milestone: tier,
       cardIndex,
-      isFullHouse,
+      isFullHouse: tier === 'fullbrett' || isFullHouse,
       roundNumber: this.roundNumber,
       claimedMilestones: [...this.claimedMilestones],
       milestoneWinners: { ...this.milestoneWinners },
-      autoNewRoundDelayMs: isFullHouse ? 4500 : 0,
+      milestoneClaimants: { ...this.milestoneClaimants },
+      autoNewRoundDelayMs: tier === 'fullbrett' || isFullHouse ? 10000 : 0,
       timestamp: Date.now(),
     };
 
@@ -1541,7 +1666,7 @@ class RemoteBingoService {
       playerName: claim.playerName,
       pattern: claim.pattern,
       milestone: tier,
-      isFullHouse,
+      isFullHouse: tier === 'fullbrett' || isFullHouse,
       cardIndex: claim.cardIndex,
       confirmedNumbers,
       calledBalls: calledBalls && calledBalls.length > 0 ? calledBalls : this.mapBallNumbersToCalledBalls(this.calledBallNumbersCache),
@@ -1561,6 +1686,7 @@ class RemoteBingoService {
         .then(async (resp) => {
           const data = await resp.json().catch(() => null);
           if (!resp.ok || data?.success === false) {
+            localTiers.delete(tier);
             if (data) {
               this.handleClaimRejectionPayload(data);
             }
@@ -1595,13 +1721,28 @@ class RemoteBingoService {
     hasBingo: boolean;
     avatarColor?: string;
   }) {
-    if (!this.isRemotePlayer || !this.currentRoomCode) return;
+    const activeCode = this.currentRoomCode || this.hostCode;
+    if (!activeCode) return;
+    if (!this.isRemotePlayer && !this.isHost) return;
     socialSocket.send('bingo:player_progress', {
-      roomCode: this.currentRoomCode,
+      roomCode: activeCode,
       playerName: data.playerName,
       linesCompleted: data.linesCompleted,
       hasBingo: data.hasBingo,
       avatarColor: data.avatarColor,
+    });
+  }
+
+  public emitLocalRowFilledAlert(playerName: string, linesCompleted: number, isFullHouse: boolean) {
+    const tier: BingoMilestone = isFullHouse ? 'fullbrett' : linesCompleted >= 3 ? 'line3' : 'line1';
+    const ts = Date.now();
+    this.ingestRowFilledAlert({
+      alertId: `local-row-${playerName.trim().toLowerCase()}-${this.roundNumber}-${tier}`,
+      playerName,
+      linesCompleted,
+      isFullHouse,
+      milestone: tier,
+      timestamp: ts,
     });
   }
 
@@ -1730,6 +1871,15 @@ class RemoteBingoService {
     return { ...this.milestoneWinners };
   }
 
+  public getMilestoneClaimants(): Partial<Record<BingoMilestone, string[]>> {
+    return { ...this.milestoneClaimants };
+  }
+
+  public onRowFilled(fn: (alert: RowFilledAlert) => void): () => void {
+    this.rowFilledListeners.add(fn);
+    return () => this.rowFilledListeners.delete(fn);
+  }
+
   public onNewRound(fn: (ev: BingoNewRoundEvent) => void): () => void {
     this.newRoundListeners.add(fn);
     return () => this.newRoundListeners.delete(fn);
@@ -1794,6 +1944,24 @@ class RemoteBingoService {
       playerName: cleanName,
       gameLabel,
       detail: `${cleanName} ble med i ${gameLabel}`,
+      timestamp: Date.now(),
+    });
+  }
+
+  private recordRowFilledActivity(playerName: string, milestone: BingoMilestone) {
+    const cleanName = (playerName || 'Deltaker').trim() || 'Deltaker';
+    const tierText =
+      milestone === 'fullbrett'
+        ? 'Full brett'
+        : milestone === 'line3'
+        ? '3. rekker'
+        : '1. rekke';
+    this.pushHostNotification({
+      type: 'row',
+      playerName: cleanName,
+      gameLabel: 'Bingo',
+      milestone,
+      detail: `Rekka er full! ${cleanName} har fylt ${tierText}!`,
       timestamp: Date.now(),
     });
   }
@@ -1982,8 +2150,10 @@ class RemoteBingoService {
       totalPlayersCount: mergedForCloud.length,
       themeTitle: data.themeTitle,
       lastClaim: this.tvState?.lastClaim || null,
+      lastRowAlert: this.tvState?.lastRowAlert || null,
       claimedMilestones: [...this.claimedMilestones],
       milestoneWinners: { ...this.milestoneWinners },
+      milestoneClaimants: { ...this.milestoneClaimants },
       serverNow: Date.now(),
     };
     this.tvState = localTvPayload;
@@ -2020,6 +2190,9 @@ class RemoteBingoService {
             if (st.milestoneWinners && typeof st.milestoneWinners === 'object') {
               this.milestoneWinners = { ...st.milestoneWinners };
             }
+            if (st.milestoneClaimants && typeof st.milestoneClaimants === 'object') {
+              this.milestoneClaimants = { ...st.milestoneClaimants };
+            }
             const tvPayload: BingoTvState = {
               roomId,
               roomCode: showCode ? cleanCode : '',
@@ -2031,9 +2204,12 @@ class RemoteBingoService {
               connectedParticipants: Array.isArray(st.connectedParticipants) ? st.connectedParticipants : [],
               totalPlayersCount: Array.isArray(st.playersSummary) ? st.playersSummary.length : 0,
               lastClaim: st.lastClaim || null,
+              lastRowAlert: st.lastRowAlert || null,
               claimedMilestones: Array.isArray(st.claimedMilestones) ? (st.claimedMilestones as BingoMilestone[]) : [],
               milestoneWinners:
                 st.milestoneWinners && typeof st.milestoneWinners === 'object' ? { ...st.milestoneWinners } : {},
+              milestoneClaimants:
+                st.milestoneClaimants && typeof st.milestoneClaimants === 'object' ? { ...st.milestoneClaimants } : {},
               serverNow: st.serverNow || Date.now(),
             };
             this.tvState = tvPayload;

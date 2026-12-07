@@ -10,12 +10,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Eraser,
   Flag,
   HelpCircle,
+  KeyRound,
+  Lightbulb,
+  Link2,
+  Lock,
   MinusCircle,
+  Play,
   RotateCcw,
   Sparkles,
+  Trophy,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -33,10 +41,18 @@ import {
   IqSpatialShapeSvg,
 } from './IqMatrixSvg';
 import { sounds } from '../audio/soundEngine';
+import { groupGamesService } from '../services/groupGamesService';
+import { socialSocket } from '../services/socialSocket';
+import type { GroupGameRoomState } from '../types/groupGames';
 
 interface IqTestModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialRoomCode?: string;
+  initialPlayerName?: string;
+  canHost?: boolean;
+  suggestedHostCode?: string;
+  onRequireHostAccess?: () => void;
 }
 
 type TestPhase = 'setup' | 'active' | 'results';
@@ -55,18 +71,134 @@ const formatMmSs = (totalSeconds: number): string => {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 };
 
-export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => {
+export const IqTestModal: React.FC<IqTestModalProps> = ({
+  isOpen,
+  onClose,
+  initialRoomCode,
+  initialPlayerName,
+  canHost = true,
+  suggestedHostCode = '',
+  onRequireHostAccess,
+}) => {
+  const [roomState, setRoomState] = useState<GroupGameRoomState | null>(() => {
+    const s = groupGamesService.getState();
+    return s?.gameType === 'iq_test' ? s : null;
+  });
+  const [errorMsg, setErrorMsg] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  // Entry / setup mode
+  const [entryMode, setEntryMode] = useState<'host' | 'join'>(
+    initialRoomCode || !canHost ? 'join' : 'host'
+  );
+  const [playerName, setPlayerName] = useState(
+    () => initialPlayerName || socialSocket.getProfile().name || 'Deltaker'
+  );
+  const [joinCode, setJoinCode] = useState(initialRoomCode || '');
+  const [customHostCode, setCustomHostCode] = useState(suggestedHostCode || '');
+
   const [phase, setPhase] = useState<TestPhase>('setup');
   const [lengthMode, setLengthMode] = useState<TestLengthMode>('full');
   const [isTimed, setIsTimed] = useState<boolean>(true);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
+  const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
   const [scratchpad, setScratchpad] = useState<string>('');
   const [showAlphabetRef, setShowAlphabetRef] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState<boolean>(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'missed'>('all');
+  const [lastSyncedStartedAt, setLastSyncedStartedAt] = useState<number>(0);
+
+  const myProfile = socialSocket.getProfile();
+  const iqRoom = roomState?.iqTest;
+  const isLocalRoom = groupGamesService.isLocal();
+  const me = useMemo(
+    () => roomState?.participants.find((p) => p.id === myProfile.id) || roomState?.participants[0],
+    [roomState?.participants, myProfile.id]
+  );
+  const isRoomHost = Boolean(me?.isHost || roomState?.hostId === myProfile.id);
+
+  // Subscribe to groupGamesService for IQ Test rooms
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsubState = groupGamesService.subscribe((next) => {
+      if (next && next.gameType === 'iq_test') {
+        setRoomState(next);
+        setErrorMsg('');
+      } else if (!next) {
+        setRoomState(null);
+      }
+    });
+    const unsubErr = groupGamesService.onError((err) => {
+      setErrorMsg(err.message);
+    });
+    return () => {
+      unsubState();
+      unsubErr();
+    };
+  }, [isOpen]);
+
+  // Sync entryMode & suggestedHostCode when opening without an active room
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!roomState) {
+      setEntryMode(initialRoomCode || !canHost ? 'join' : 'host');
+    }
+    if (suggestedHostCode) {
+      setCustomHostCode((prev) => prev || suggestedHostCode);
+    }
+  }, [isOpen, canHost, initialRoomCode, suggestedHostCode, roomState]);
+
+  // Auto-join if opened with an initialRoomCode
+  useEffect(() => {
+    if (!isOpen || !initialRoomCode) return;
+    setJoinCode(initialRoomCode);
+    setEntryMode('join');
+    if (!roomState || roomState.roomCode !== initialRoomCode) {
+      setPhase('setup');
+      setLastSyncedStartedAt(0);
+      groupGamesService.joinLiveRoom(initialRoomCode, playerName, 'iq_test');
+    }
+  }, [isOpen, initialRoomCode]);
+
+  // Sync local test phase when room host starts or resets IQ test
+  useEffect(() => {
+    if (!iqRoom) return;
+    if (iqRoom.phase === 'lobby') {
+      if (lastSyncedStartedAt !== 0 || phase !== 'setup') {
+        setLastSyncedStartedAt(0);
+        setPhase('setup');
+        setCurrentIndex(0);
+        setAnswers({});
+        setFlaggedIds({});
+        setRevealedHints({});
+        setElapsedSeconds(0);
+        setConfirmSubmitOpen(false);
+        setReviewFilter('all');
+      }
+      setLengthMode(iqRoom.lengthMode);
+      setIsTimed(iqRoom.isTimed);
+      return;
+    }
+
+    if (iqRoom.phase === 'playing' && iqRoom.startedAt && iqRoom.startedAt !== lastSyncedStartedAt) {
+      setLastSyncedStartedAt(iqRoom.startedAt);
+      setLengthMode(iqRoom.lengthMode);
+      setIsTimed(iqRoom.isTimed);
+      setCurrentIndex(0);
+      setAnswers({});
+      setFlaggedIds({});
+      setRevealedHints({});
+      setScratchpad('');
+      setElapsedSeconds(0);
+      setConfirmSubmitOpen(false);
+      setReviewFilter('all');
+      setPhase('active');
+    }
+  }, [iqRoom?.phase, iqRoom?.startedAt, iqRoom?.lengthMode, iqRoom?.isTimed, lastSyncedStartedAt, phase]);
 
   const activeQuestions: IqQuestion[] = useMemo(() => {
     if (lengthMode === 'quick') {
@@ -86,11 +218,33 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
     return () => window.clearInterval(timer);
   }, [isOpen, phase]);
 
+  const syncLiveProgress = (
+    nextAnswers: Record<string, number>,
+    finished: boolean,
+    secondsOverride?: number
+  ) => {
+    if (!iqRoom) return;
+    const count = activeQuestions.filter((q) => typeof nextAnswers[q.id] === 'number').length;
+    const report = computeIqScoreReport(activeQuestions, nextAnswers);
+    groupGamesService.submitIqTestProgress({
+      name: playerName.trim() || myProfile.name || 'Deltaker',
+      answeredCount: count,
+      rawCorrect: report.rawCorrect,
+      estimatedIq: report.tier.estimatedIq,
+      percent: report.percent,
+      elapsedSeconds: typeof secondsOverride === 'number' ? secondsOverride : elapsedSeconds,
+      finished,
+    });
+  };
+
   useEffect(() => {
     if (isOpen && phase === 'active' && isTimed && elapsedSeconds >= timeLimitSeconds) {
       sounds.playLineComplete();
       setConfirmSubmitOpen(false);
       setPhase('results');
+      if (iqRoom) {
+        syncLiveProgress(answers, true, timeLimitSeconds);
+      }
     }
   }, [isOpen, phase, isTimed, elapsedSeconds, timeLimitSeconds]);
 
@@ -99,6 +253,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
     setCurrentIndex(0);
     setAnswers({});
     setFlaggedIds({});
+    setRevealedHints({});
     setScratchpad('');
     setElapsedSeconds(0);
     setConfirmSubmitOpen(false);
@@ -108,25 +263,92 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
 
   const handleClose = () => {
     sounds.playClick();
+    if (roomState) {
+      groupGamesService.leaveRoom();
+      setLastSyncedStartedAt(0);
+      resetForNewTest();
+    }
     onClose();
   };
 
-  const handleStartTest = () => {
+  const handleStartSoloTest = () => {
+    if (!canHost) {
+      onRequireHostAccess?.();
+      return;
+    }
     sounds.playClick();
     setCurrentIndex(0);
     setAnswers({});
     setFlaggedIds({});
+    setRevealedHints({});
     setElapsedSeconds(0);
     setConfirmSubmitOpen(false);
     setReviewFilter('all');
     setPhase('active');
   };
 
+  const handleCreateLiveIqRoom = () => {
+    if (!canHost) {
+      onRequireHostAccess?.();
+      return;
+    }
+    setErrorMsg('');
+    sounds.playClick();
+    socialSocket.updateProfile(playerName.trim() || 'Arrangør');
+    groupGamesService.createLiveRoom('iq_test', {
+      roomCode: customHostCode.trim().toUpperCase() || undefined,
+      hostName: playerName.trim() || 'Arrangør',
+      lengthMode,
+      isTimed,
+    });
+  };
+
+  const handleJoinLiveIqRoom = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!joinCode.trim()) {
+      setErrorMsg('Skriv inn en romkode først.');
+      return;
+    }
+    sounds.playClick();
+    groupGamesService.joinLiveRoom(joinCode, playerName.trim() || 'Deltaker', 'iq_test');
+  };
+
+  const handleCopyCode = async () => {
+    if (!roomState?.roomCode) return;
+    try {
+      await navigator.clipboard.writeText(roomState.roomCode);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!roomState?.roomCode || isLocalRoom) return;
+    const url = `${window.location.origin}/?kode=${encodeURIComponent(roomState.roomCode)}&spill=iq_test`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSelectOption = (questionId: string, optionIdx: number) => {
+    sounds.playClick();
+    const nextAnswers = { ...answers, [questionId]: optionIdx };
+    setAnswers(nextAnswers);
+    if (iqRoom) {
+      syncLiveProgress(nextAnswers, false);
+    }
+  };
+
   const handleSubmitTest = (force = false) => {
-    const answeredCount = activeQuestions.filter(
-      (q) => typeof answers[q.id] === 'number'
-    ).length;
-    if (!force && answeredCount < activeQuestions.length) {
+    const count = activeQuestions.filter((q) => typeof answers[q.id] === 'number').length;
+    if (!force && count < activeQuestions.length) {
       sounds.playClick();
       setConfirmSubmitOpen(true);
       return;
@@ -134,6 +356,9 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
     sounds.playLineComplete();
     setConfirmSubmitOpen(false);
     setPhase('results');
+    if (iqRoom) {
+      syncLiveProgress(answers, true);
+    }
   };
 
   const currentQuestion = activeQuestions[currentIndex] || activeQuestions[0];
@@ -147,6 +372,15 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
     if (phase !== 'results') return null;
     return computeIqScoreReport(activeQuestions, answers);
   }, [phase, activeQuestions, answers]);
+
+  const sortedSubmissions = useMemo(() => {
+    if (!iqRoom) return [];
+    return Object.values(iqRoom.submissions || {}).sort((a, b) => {
+      if (b.estimatedIq !== a.estimatedIq) return b.estimatedIq - a.estimatedIq;
+      if (b.rawCorrect !== a.rawCorrect) return b.rawCorrect - a.rawCorrect;
+      return a.elapsedSeconds - b.elapsedSeconds;
+    });
+  }, [iqRoom]);
 
   if (!isOpen) return null;
 
@@ -179,7 +413,32 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {roomState && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-sky-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Kopier romkode"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="tabular-nums tracking-wider">{roomState.roomCode}</span>
+                  {copiedCode ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+                {!isLocalRoom && (
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className="hidden sm:flex px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-xs font-bold text-sky-100 items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Kopier direkte deltakerlenke"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-sky-300" />
+                    <span>{copiedLink ? 'Lenke kopiert!' : 'Kopier deltakerlenke'}</span>
+                  </button>
+                )}
+              </>
+            )}
             {phase === 'active' && (
               <>
                 <div
@@ -216,8 +475,148 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
           </div>
         </div>
 
-        {/* SETUP PHASE */}
-        {phase === 'setup' && (
+        {errorMsg && (
+          <div className="mx-4 sm:mx-6 mt-4 p-3 rounded-xl bg-rose-500/15 border border-rose-400/50 text-rose-200 text-sm font-medium">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* LIVE MULTIPLAYER LOBBY PHASE */}
+        {roomState && iqRoom && iqRoom.phase === 'lobby' && (
+          <div className="p-5 sm:p-8 overflow-y-auto flex-1 space-y-6">
+            <div className="max-w-3xl mx-auto space-y-5">
+              <div className="p-5 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                    Del romkoden med deltakerne
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 mt-1">
+                    <span className="text-3xl font-black text-white tracking-widest tabular-nums">
+                      {roomState.roomCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-sky-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copiedCode ? 'Kopiert!' : 'Kopier kode'}</span>
+                    </button>
+                    {!isLocalRoom && (
+                      <button
+                        type="button"
+                        onClick={handleCopyInviteLink}
+                        className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-xs font-bold text-sky-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>{copiedLink ? 'Lenke kopiert!' : 'Kopier deltakerlenke'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1.5">
+                    {iqRoom.totalQuestions} oppgaver ·{' '}
+                    {iqRoom.isTimed
+                      ? `Tidsgrense ${iqRoom.lengthMode === 'full' ? '25:00' : '15:00'}`
+                      : 'Uten tidsgrense'}
+                  </div>
+                </div>
+
+                {isRoomHost ? (
+                  <button
+                    type="button"
+                    onClick={() => groupGamesService.startIqTest()}
+                    className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 hover:brightness-110 text-slate-950 font-black text-sm shadow-lg flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    Start IQ-Test for alle
+                  </button>
+                ) : (
+                  <div className="px-4 py-2.5 rounded-xl bg-sky-500/10 border border-sky-400/30 text-xs font-bold text-sky-200">
+                    Venter på at arrangøren starter testen...
+                  </div>
+                )}
+              </div>
+
+              {isRoomHost && (
+                <div className="p-4 rounded-2xl bg-slate-950/75 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-slate-300 mr-1">Format:</span>
+                    <button
+                      type="button"
+                      onClick={() => groupGamesService.configureIqTest({ lengthMode: 'full' })}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                        iqRoom.lengthMode === 'full'
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 border border-slate-700'
+                      }`}
+                    >
+                      18 oppgaver (25 min)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => groupGamesService.configureIqTest({ lengthMode: 'quick' })}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                        iqRoom.lengthMode === 'quick'
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 border border-slate-700'
+                      }`}
+                    >
+                      10 oppgaver (15 min)
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => groupGamesService.configureIqTest({ isTimed: true })}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                        iqRoom.isTimed
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 border border-slate-700'
+                      }`}
+                    >
+                      Med tidsgrense
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => groupGamesService.configureIqTest({ isTimed: false })}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                        !iqRoom.isTimed
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 border border-slate-700'
+                      }`}
+                    >
+                      Uten tidsgrense
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Tilkoblede deltakere ({roomState.participants.length})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {roomState.participants.map((p) => (
+                    <div
+                      key={p.id}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between text-xs"
+                    >
+                      <span className="font-bold text-white">
+                        {p.name} {p.id === myProfile.id ? '(deg)' : ''}
+                      </span>
+                      <span className="text-sky-300 font-semibold">
+                        {p.isHost ? 'Arrangør' : 'Deltaker'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SETUP PHASE (when not yet in a room) */}
+        {!roomState && phase === 'setup' && (
           <div className="p-5 sm:p-8 overflow-y-auto flex-1 space-y-6">
             <div className="max-w-3xl mx-auto space-y-6">
               <div className="space-y-2">
@@ -225,152 +624,271 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                   Utfordre hjernecellene med ekte dybdeoppgaver
                 </h3>
                 <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                  Denne testen inneholder ingen enkle oppvarmingsspørsmål. Her møter du
-                  flerdimensjonale Raven-matriser, visuell XOR-logikk, 3D-terningbretting,
-                  rekursive tallfølger, sannhetsgåter, chiffer og Bayesiansk tenkning.
+                  Konkurrer live med romkode eller løs testen alene: flerdimensjonale Raven-matriser,
+                  visuell XOR-logikk, 3D-terningbretting, rekursive tallfølger, sannhetsgåter og chiffer.
                 </p>
               </div>
 
-              {/* Format picker */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Player vs Organizer mode tabs */}
+              <div className="flex gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
                 <button
                   type="button"
-                  onClick={() => {
-                    sounds.playClick();
-                    setLengthMode('full');
-                  }}
-                  className={`p-5 rounded-2xl border-2 text-left transition-all cursor-pointer space-y-2 ${
-                    lengthMode === 'full'
-                      ? 'bg-sky-950/50 border-sky-400 shadow-lg ring-2 ring-sky-400/30'
-                      : 'bg-slate-900/70 border-slate-700 hover:border-slate-500'
+                  onClick={() => setEntryMode('join')}
+                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    entryMode === 'join'
+                      ? 'bg-cyan-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-heading font-black text-base sm:text-lg text-white">
-                      Komplett IQ-Test
-                    </span>
-                    <span className="font-mono text-xs font-bold text-sky-300">
-                      {lengthMode === 'full' ? '✓ Valgt' : '18 oppgaver'}
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    18 håndlagde oppgaver på middels til ekspertnivå · Anbefalt tid: 25 minutter.
-                  </p>
+                  Delta som spiller (Romkode)
                 </button>
-
                 <button
                   type="button"
-                  onClick={() => {
-                    sounds.playClick();
-                    setLengthMode('quick');
-                  }}
-                  className={`p-5 rounded-2xl border-2 text-left transition-all cursor-pointer space-y-2 ${
-                    lengthMode === 'quick'
-                      ? 'bg-sky-950/50 border-sky-400 shadow-lg ring-2 ring-sky-400/30'
-                      : 'bg-slate-900/70 border-slate-700 hover:border-slate-500'
+                  onClick={() => setEntryMode('host')}
+                  className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    entryMode === 'host'
+                      ? 'bg-sky-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-heading font-black text-base sm:text-lg text-white">
-                      Kort Dybdetest
-                    </span>
-                    <span className="font-mono text-xs font-bold text-sky-300">
-                      {lengthMode === 'quick' ? '✓ Valgt' : '10 oppgaver'}
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    10 utvalgte nøtter på tvers av alle 5 områder · Anbefalt tid: 15 minutter.
-                  </p>
+                  Start som arrangør
                 </button>
               </div>
 
-              {/* Timer mode toggle */}
-              <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-700 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <div>
-                  <div className="font-heading font-bold text-sm text-white">
-                    Nedtelling og tidsramme
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">Ditt navn</label>
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  maxLength={32}
+                  placeholder="Skriv navnet ditt..."
+                  className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white text-sm focus:outline-none focus:border-sky-400"
+                />
+              </div>
+
+              {entryMode === 'join' ? (
+                <form onSubmit={handleJoinLiveIqRoom} className="space-y-4 max-w-md mx-auto pt-1">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">5-tegns Romkode</label>
+                    <input
+                      type="text"
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      maxLength={8}
+                      placeholder="F.eks. Q8K2M"
+                      className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white text-lg font-black tracking-widest uppercase focus:outline-none focus:border-sky-400"
+                    />
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {isTimed
-                      ? `Klokken teller ned fra ${lengthMode === 'full' ? '25:00' : '15:00'} og leverer automatisk når tiden er ute.`
-                      : 'Uten tidsgrense — tiden telles oppover så du kan tenke så lenge du vil.'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
                   <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playClick();
-                      setIsTimed(true);
-                    }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all whitespace-nowrap shrink-0 border ${
-                      isTimed
-                        ? 'bg-sky-500 text-slate-950 border-sky-400'
-                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
-                    }`}
+                    type="submit"
+                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 text-slate-950 font-black text-sm shadow-lg cursor-pointer"
                   >
-                    Med tidsgrense
+                    Bli med i Live IQ-Test
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playClick();
-                      setIsTimed(false);
-                    }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all whitespace-nowrap shrink-0 border ${
-                      !isTimed
-                        ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
-                    }`}
-                  >
-                    Uten tidsgrense
-                  </button>
+                </form>
+              ) : !canHost ? (
+                <div className="p-6 rounded-2xl bg-slate-950/90 border border-sky-500/40 text-center space-y-4">
+                  <Lock className="w-10 h-10 text-sky-300 mx-auto" />
+                  <div className="space-y-1">
+                    <h3 className="text-base font-black text-white">
+                      Arrangør-modus krever aktiv spilletid eller innlogging
+                    </h3>
+                    <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
+                      Skal du delta i en IQ-test som arrangøren allerede har startet? Velg{' '}
+                      <strong>Delta som spiller (Romkode)</strong> — det krever verken innlogging eller betaling.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onRequireHostAccess?.()}
+                      className="w-full sm:w-auto px-5 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-400 text-slate-950 font-black text-sm whitespace-nowrap cursor-pointer"
+                    >
+                      Logg inn / aktiver arrangørtid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEntryMode('join')}
+                      className="w-full sm:w-auto px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-200 font-bold text-sm whitespace-nowrap cursor-pointer"
+                    >
+                      Delta som spiller med romkode
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <>
+                  {/* Format picker */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        setLengthMode('full');
+                      }}
+                      className={`p-5 rounded-2xl border-2 text-left transition-all cursor-pointer space-y-2 ${
+                        lengthMode === 'full'
+                          ? 'bg-sky-950/50 border-sky-400 shadow-lg ring-2 ring-sky-400/30'
+                          : 'bg-slate-900/70 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-heading font-black text-base sm:text-lg text-white">
+                          Komplett IQ-Test
+                        </span>
+                        <span className="font-mono text-xs font-bold text-sky-300">
+                          {lengthMode === 'full' ? '✓ Valgt' : '18 oppgaver'}
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        18 håndlagde oppgaver på middels til ekspertnivå · Anbefalt tid: 25 minutter.
+                      </p>
+                    </button>
 
-              {/* Domains overview */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                {(Object.keys(IQ_DOMAIN_META) as (keyof typeof IQ_DOMAIN_META)[]).map((dom) => (
-                  <div
-                    key={dom}
-                    className="p-3 rounded-xl bg-slate-900/60 border border-slate-800"
-                  >
-                    <div className={`text-xs font-bold ${IQ_DOMAIN_META[dom].accent}`}>
-                      {IQ_DOMAIN_META[dom].shortLabel}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        setLengthMode('quick');
+                      }}
+                      className={`p-5 rounded-2xl border-2 text-left transition-all cursor-pointer space-y-2 ${
+                        lengthMode === 'quick'
+                          ? 'bg-sky-950/50 border-sky-400 shadow-lg ring-2 ring-sky-400/30'
+                          : 'bg-slate-900/70 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-heading font-black text-base sm:text-lg text-white">
+                          Kort Dybdetest
+                        </span>
+                        <span className="font-mono text-xs font-bold text-sky-300">
+                          {lengthMode === 'quick' ? '✓ Valgt' : '10 oppgaver'}
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        10 utvalgte nøtter på tvers av alle 5 områder · Anbefalt tid: 15 minutter.
+                      </p>
+                    </button>
+                  </div>
+
+                  {/* Timer mode toggle */}
+                  <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-700 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="font-heading font-bold text-sm text-white">
+                        Nedtelling og tidsramme
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {isTimed
+                          ? `Klokken teller ned fra ${lengthMode === 'full' ? '25:00' : '15:00'} og leverer automatisk når tiden er ute.`
+                          : 'Uten tidsgrense — tiden telles oppover så du kan tenke så lenge du vil.'}
+                      </p>
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-1">
-                      {IQ_DOMAIN_META[dom].label}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsTimed(true);
+                        }}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all whitespace-nowrap shrink-0 border ${
+                          isTimed
+                            ? 'bg-sky-500 text-slate-950 border-sky-400'
+                            : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                        }`}
+                      >
+                        Med tidsgrense
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsTimed(false);
+                        }}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all whitespace-nowrap shrink-0 border ${
+                          !isTimed
+                            ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                            : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-500'
+                        }`}
+                      >
+                        Uten tidsgrense
+                      </button>
                     </div>
                   </div>
-                ))}
-              </div>
 
-              <div className="p-4 rounded-2xl bg-slate-900/50 border border-slate-800 text-xs text-slate-300 leading-relaxed flex items-start gap-2.5">
-                <HelpCircle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                <span>
-                  Du får innebygd <strong>Kladd &amp; Notatblokk</strong>, alfabettabell (A=1..Z=26)
-                  og mulighet til å flagge vanskelige oppgaver og hoppe fritt frem og tilbake.
-                  Resultatet gir en estimert kognitiv indeks med full steg-for-steg fasit, ment for
-                  trening og underholdning (ikke klinisk diagnostikk).
-                </span>
-              </div>
+                  {/* Domains overview */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    {(Object.keys(IQ_DOMAIN_META) as (keyof typeof IQ_DOMAIN_META)[]).map((dom) => (
+                      <div
+                        key={dom}
+                        className="p-3 rounded-xl bg-slate-900/60 border border-slate-800"
+                      >
+                        <div className={`text-xs font-bold ${IQ_DOMAIN_META[dom].accent}`}>
+                          {IQ_DOMAIN_META[dom].shortLabel}
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-1">
+                          {IQ_DOMAIN_META[dom].label}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
 
-              <div className="flex items-center justify-end gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                >
-                  Avbryt
-                </button>
-                <button
-                  type="button"
-                  onClick={handleStartTest}
-                  className="px-6 py-3 rounded-xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-sm sm:text-base cursor-pointer shadow-lg transition-all whitespace-nowrap shrink-0"
-                >
-                  Start IQ-test ({activeQuestions.length} oppgaver)
-                </button>
-              </div>
+                  <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-300">
+                        Romkode / Deltakerkode (valgfri for Live IQ-rom)
+                      </label>
+                      {customHostCode && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomHostCode('')}
+                          className="text-[11px] font-bold text-sky-300 hover:underline cursor-pointer"
+                        >
+                          Generer ny kode i stedet
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={customHostCode}
+                      onChange={(e) => setCustomHostCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      maxLength={8}
+                      placeholder="La stå tom for tilfeldig 5-tegns kode..."
+                      className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-black tracking-widest uppercase focus:outline-none focus:border-sky-400"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      Opprett et Live rom for å invitere deltakere og sammenligne IQ-resultater i sanntid, eller start alene.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-slate-900/50 border border-slate-800 text-xs text-slate-300 leading-relaxed flex items-start gap-2.5">
+                    <HelpCircle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                    <span>
+                      Innebygd <strong>Kladd &amp; Notatblokk</strong>, alfabettabell (A=1..Z=26),{' '}
+                      <strong>Hint-knapp</strong> på hver oppgave og flagging. Resultatet gir en
+                      estimert kognitiv indeks med steg-for-steg fasit (kun trening og underholdning).
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCreateLiveIqRoom}
+                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-sm cursor-pointer shadow-lg transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Users className="w-4 h-4" />
+                      Opprett Live IQ-rom (med kode)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartSoloTest}
+                      className="py-3.5 px-5 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-sm cursor-pointer transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Play className="w-4 h-4 text-sky-400" />
+                      Start alene ({activeQuestions.length} oppgaver)
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -418,31 +936,66 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                     </h3>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playClick();
-                      setFlaggedIds((prev) => ({
-                        ...prev,
-                        [currentQuestion.id]: !prev[currentQuestion.id],
-                      }));
-                    }}
-                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
-                      flaggedIds[currentQuestion.id]
-                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                        : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    <Flag className="w-3.5 h-3.5" />
-                    <span>
-                      {flaggedIds[currentQuestion.id] ? 'Flagget' : 'Flagg oppgave'}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        setRevealedHints((prev) => ({
+                          ...prev,
+                          [currentQuestion.id]: !prev[currentQuestion.id],
+                        }));
+                      }}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+                        revealedHints[currentQuestion.id]
+                          ? 'bg-amber-400 border-amber-300 text-slate-950 shadow-sm'
+                          : 'bg-amber-500/15 border-amber-400/50 text-amber-200 hover:bg-amber-500/25'
+                      }`}
+                    >
+                      <Lightbulb className="w-3.5 h-3.5" />
+                      <span>
+                        {revealedHints[currentQuestion.id] ? 'Skjul hint' : 'Hint'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        setFlaggedIds((prev) => ({
+                          ...prev,
+                          [currentQuestion.id]: !prev[currentQuestion.id],
+                        }));
+                      }}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+                        flaggedIds[currentQuestion.id]
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <Flag className="w-3.5 h-3.5" />
+                      <span>
+                        {flaggedIds[currentQuestion.id] ? 'Flagget' : 'Flagg oppgave'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="text-sm sm:text-[15px] text-slate-200 leading-relaxed whitespace-pre-line font-medium bg-slate-950/60 border border-slate-800/90 rounded-xl p-4">
                   {currentQuestion.prompt}
                 </div>
+
+                {currentQuestion.hintNote && revealedHints[currentQuestion.id] && (
+                  <div className="rounded-xl bg-amber-950/45 border border-amber-400/50 p-3.5 text-xs sm:text-sm text-amber-100 leading-relaxed flex items-start gap-2.5 animate-fadeIn">
+                    <Lightbulb className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-black text-amber-300 uppercase tracking-wider text-[11px]">
+                        Hint
+                      </div>
+                      <p>{currentQuestion.hintNote}</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* VISUAL MATRIX 3x3 + OPTIONS A-F */}
                 {currentQuestion.type === 'matrix_visual' &&
@@ -503,13 +1056,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                               <button
                                 key={idx}
                                 type="button"
-                                onClick={() => {
-                                  sounds.playClick();
-                                  setAnswers((prev) => ({
-                                    ...prev,
-                                    [currentQuestion.id]: idx,
-                                  }));
-                                }}
+                                onClick={() => handleSelectOption(currentQuestion.id, idx)}
                                 className={`p-2 rounded-xl border-2 flex flex-col items-center gap-1.5 cursor-pointer transition-all ${
                                   isSelected
                                     ? 'bg-sky-500/20 border-sky-400 ring-2 ring-sky-400/40'
@@ -549,13 +1096,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                           <button
                             key={opt.label}
                             type="button"
-                            onClick={() => {
-                              sounds.playClick();
-                              setAnswers((prev) => ({
-                                ...prev,
-                                [currentQuestion.id]: idx,
-                              }));
-                            }}
+                            onClick={() => handleSelectOption(currentQuestion.id, idx)}
                             className={`p-3 rounded-2xl border-2 flex flex-col items-center gap-2 cursor-pointer transition-all ${
                               isSelected
                                 ? 'bg-sky-500/20 border-sky-400 ring-2 ring-sky-400/40'
@@ -593,13 +1134,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                             <button
                               key={opt.label}
                               type="button"
-                              onClick={() => {
-                                sounds.playClick();
-                                setAnswers((prev) => ({
-                                  ...prev,
-                                  [currentQuestion.id]: idx,
-                                }));
-                              }}
+                              onClick={() => handleSelectOption(currentQuestion.id, idx)}
                               className={`p-3 rounded-2xl border-2 flex flex-col items-center gap-2 cursor-pointer transition-all ${
                                 isSelected
                                   ? 'bg-sky-500/20 border-sky-400 ring-2 ring-sky-400/40'
@@ -626,13 +1161,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => {
-                            sounds.playClick();
-                            setAnswers((prev) => ({
-                              ...prev,
-                              [currentQuestion.id]: idx,
-                            }));
-                          }}
+                          onClick={() => handleSelectOption(currentQuestion.id, idx)}
                           className={`w-full p-3.5 rounded-xl border-2 text-left flex items-center justify-between gap-3 cursor-pointer transition-all ${
                             isSelected
                               ? 'bg-sky-500/20 border-sky-400 text-white ring-2 ring-sky-400/30'
@@ -826,6 +1355,38 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                     className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none p-3 text-xs sm:text-sm font-mono text-slate-100 placeholder:text-slate-500 resize-y"
                   />
                 </div>
+
+                {/* Live room participant status */}
+                {roomState && iqRoom && (
+                  <div className="bg-slate-900/75 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                      <span>Deltakere i testen ({roomState.participants.length})</span>
+                      <span className="text-sky-300 tabular-nums">Rom {roomState.roomCode}</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {roomState.participants.map((p) => {
+                        const sub = iqRoom.submissions?.[p.id];
+                        return (
+                          <div
+                            key={p.id}
+                            className="px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between text-xs"
+                          >
+                            <span className="font-bold text-slate-100 truncate">
+                              {p.name} {p.id === myProfile.id ? '(deg)' : ''}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-sky-300 shrink-0">
+                              {sub
+                                ? sub.finished
+                                  ? `Ferdig · IQ ${sub.estimatedIq}`
+                                  : `${sub.answeredCount}/${sub.totalQuestions}`
+                                : `0/${iqRoom.totalQuestions}`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -906,6 +1467,46 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
                 </p>
               </div>
             </div>
+
+            {/* Live Room Leaderboard in Results */}
+            {roomState && iqRoom && sortedSubmissions.length > 0 && (
+              <div className="p-5 rounded-2xl bg-slate-900/80 border border-sky-500/30 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-heading font-black text-base text-white flex items-center gap-2">
+                    <Trophy className="w-4 h-4 text-amber-400" />
+                    <span>Resultatliste · Rom {roomState.roomCode}</span>
+                  </h4>
+                  <span className="text-xs text-slate-400">
+                    {sortedSubmissions.filter((s) => s.finished).length} av {roomState.participants.length} ferdig
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {sortedSubmissions.map((sub, idx) => (
+                    <div
+                      key={sub.participantId}
+                      className={`p-3 rounded-xl border flex items-center justify-between text-xs ${
+                        sub.participantId === myProfile.id
+                          ? 'bg-sky-500/15 border-sky-400/50 text-white'
+                          : 'bg-slate-950/80 border-slate-800 text-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">
+                          #{idx + 1} · {sub.name} {sub.participantId === myProfile.id ? '(deg)' : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-400 tabular-nums">
+                          {sub.rawCorrect}/{sub.totalQuestions} riktige · {formatMmSs(sub.elapsedSeconds)} ·{' '}
+                          {sub.finished ? 'Ferdig' : 'Pågår'}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 ml-2">
+                        <div className="text-sm font-black text-sky-300 tabular-nums">IQ {sub.estimatedIq}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Detailed Step-by-Step Review */}
             <div className="space-y-3">
@@ -1084,17 +1685,37 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({ isOpen, onClose }) => 
 
             {/* Results Footer */}
             <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  sounds.playClick();
-                  resetForNewTest();
-                }}
-                className="px-5 py-2.5 rounded-xl bg-sky-400 hover:brightness-110 text-slate-950 font-black text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Ta testen på nytt</span>
-              </button>
+              {roomState ? (
+                isRoomHost ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      groupGamesService.resetIqTest();
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-sky-400 hover:brightness-110 text-slate-950 font-black text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Tilbake til lobby (ny runde)</span>
+                  </button>
+                ) : (
+                  <div className="text-xs text-slate-400">
+                    Du kan følge resultatlisten ovenfor mens de andre fullfører.
+                  </div>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    resetForNewTest();
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-sky-400 hover:brightness-110 text-slate-950 font-black text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Ta testen på nytt</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleClose}

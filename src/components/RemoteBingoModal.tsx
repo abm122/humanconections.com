@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { sounds } from '../audio/soundEngine';
-import { remoteBingo, RemoteParticipant, HostActivityNotification } from '../services/remoteBingo';
+import { remoteBingo, RemoteParticipant, HostActivityNotification, RowFilledAlert } from '../services/remoteBingo';
 import { moderation } from '../services/moderation';
 import { sessionTimer } from '../services/sessionTimer';
 import { ownerControl, BannedParticipant } from '../services/ownerControl';
@@ -14,11 +14,15 @@ import { authService, AuthUser } from '../services/authService';
 import { musicBingoService } from '../services/musicBingoService';
 import { DigitalMusicBingoBoard } from './DigitalMusicBingoBoard';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
+import { BingoMilestone } from '../types/bingo';
 import {
+  formatBingoPressedNotice,
   formatMilestoneLabel,
+  formatRowFilledNotice,
   getBingoUiTexts,
-  localizeBingoPattern,
+  localizeDefaultPlayerName,
   localizeServerBingoMessage,
+  resolveBingoMilestoneFromText,
 } from '../services/bingoUiI18n';
 
 interface RemoteExtraTexts {
@@ -803,9 +807,12 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
   );
   const [liveHostAlert, setLiveHostAlert] = useState<{
     id: string;
-    type: 'join' | 'bingo';
+    type: 'join' | 'bingo' | 'row';
     text: string;
   } | null>(null);
+  const [milestoneClaimants, setMilestoneClaimants] = useState<Partial<Record<BingoMilestone, string[]>>>(() =>
+    remoteBingo.getMilestoneClaimants()
+  );
   const [musicParticipants, setMusicParticipants] = useState(() =>
     musicBingoService.getSnapshot().participants || []
   );
@@ -868,6 +875,22 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       setShowCodeOnBigScreen(remoteBingo.isShowCodeOnBigScreen());
       setHostNotifications(remoteBingo.getHostNotifications());
       setUnreadHostAlerts(remoteBingo.getUnreadNotificationCount());
+      setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
+    });
+
+    const unsubRowAlert = remoteBingo.onRowFilled((alert: RowFilledAlert) => {
+      const curLang = langRef.current;
+      sounds.playLineComplete();
+      const id = alert.alertId || `row-${Date.now()}`;
+      setLiveHostAlert({
+        id,
+        type: 'row',
+        text: formatRowFilledNotice(localizeDefaultPlayerName(alert.playerName, curLang), alert.milestone, curLang),
+      });
+      setHostNotifications(remoteBingo.getHostNotifications());
+      setTimeout(() => {
+        setLiveHostAlert((prev) => (prev?.id === id ? null : prev));
+      }, 7500);
     });
 
     const unsubJoinAlert = remoteBingo.onParticipantJoined((p, total) => {
@@ -892,26 +915,22 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
     const unsubClaimAlert = remoteBingo.onClaim((claim) => {
       const curLang = langRef.current;
       const curUi = getBingoUiTexts(curLang);
-      const tier =
-        claim.milestone ||
-        (claim.isFullHouse || /fullt?\s*brett|full_?house|blackout/i.test(claim.pattern)
-          ? 'fullbrett'
-          : /3\s*\.?\s*rekke|3\s*lines?/i.test(claim.pattern)
-          ? 'line3'
-          : 'line1');
-      const tierLabel = formatMilestoneLabel(tier, curLang);
+      const tier = resolveBingoMilestoneFromText(claim.pattern, claim.isFullHouse, claim.milestone);
       const nextText =
         tier === 'fullbrett'
           ? curUi.newRoundStartsSoon
           : tier === 'line3'
           ? curUi.continuesToFullbrett
           : curUi.continuesToLine3;
+      if (claim.milestoneClaimants) {
+        setMilestoneClaimants(claim.milestoneClaimants);
+      }
       sounds.playLineComplete();
       const id = `claim-${Date.now()}`;
       setLiveHostAlert({
         id,
         type: 'bingo',
-        text: `${curUi.shoutedBannerPrefix} ${claim.playerName} ${curUi.shoutedBannerMid} ${tierLabel} ${curUi.shoutedBannerSuffix} ➡️ ${nextText}`,
+        text: `${formatBingoPressedNotice(localizeDefaultPlayerName(claim.playerName, curLang), tier, curLang)} ➡️ ${nextText}`,
       });
       setHostNotifications(remoteBingo.getHostNotifications());
       setTimeout(() => {
@@ -922,6 +941,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
     const unsubRemoteNewRound = remoteBingo.onNewRound((nr) => {
       const curUi = getBingoUiTexts(langRef.current);
       setLiveHostAlert(null);
+      setMilestoneClaimants({});
       setRoundNumber(nr.roundNumber);
       setSuccessNotice(curUi.roundManualResetMsg.replace('{n}', String(nr.roundNumber)));
       setTimeout(() => setSuccessNotice(null), 3500);
@@ -936,14 +956,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       const curLang = langRef.current;
       const curUi = getBingoUiTexts(curLang);
       sounds.playLineComplete();
-      const tier =
-        mClaim.milestone ||
-        (mClaim.isFullHouse || /fullt?\s*brett|full_?house|blackout/i.test(mClaim.pattern)
-          ? 'fullbrett'
-          : /3\s*\.?\s*rekke|3\s*lines?/i.test(mClaim.pattern)
-          ? 'line3'
-          : 'line1');
-      const tierLabel = localizeBingoPattern(mClaim.pattern, curLang);
+      const tier = resolveBingoMilestoneFromText(mClaim.pattern, mClaim.isFullHouse, mClaim.milestone);
       const nextText =
         tier === 'fullbrett'
           ? curUi.newRoundStartsSoon
@@ -954,7 +967,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       setLiveHostAlert({
         id,
         type: 'bingo',
-        text: `🎵 ${mClaim.playerName} ${curUi.shoutedBannerMid} ${tierLabel} ${curUi.shoutedBannerSuffix} ➡️ ${nextText}`,
+        text: `🎵 ${formatBingoPressedNotice(localizeDefaultPlayerName(mClaim.playerName, curLang), tier, curLang)} ➡️ ${nextText}`,
       });
       setHostNotifications(remoteBingo.getHostNotifications());
       setTimeout(() => {
@@ -1025,6 +1038,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
 
     return () => {
       unsubRemote();
+      unsubRowAlert();
       unsubJoinAlert();
       unsubClaimAlert();
       unsubRemoteNewRound();
@@ -1207,7 +1221,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn">
       <div
-        className={`relative w-full bg-gradient-to-b from-[#26150a] via-[#1a0f08] to-[#0d0804] border-2 border-amber-500/50 rounded-3xl p-5 sm:p-7 shadow-2xl text-amber-50 overflow-hidden flex flex-col max-h-[92vh] transition-all ${
+        className={`relative w-full bg-gradient-to-b from-[#26150a] via-[#1a0f08] to-[#0d0804] border-2 border-amber-500/50 rounded-3xl p-4 sm:p-7 shadow-2xl text-amber-50 overflow-hidden flex flex-col max-h-[92dvh] transition-all ${
           activeTab === 'join' && participantBoardMode === 'music_bingo' ? 'max-w-3xl' : 'max-w-xl'
         }`}
       >
@@ -1355,9 +1369,12 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
         {/* Live Host Alert Banner inside Modal */}
         {liveHostAlert && (
           <div
+            dir="auto"
             className={`mb-3 p-3 rounded-xl border-2 text-xs font-black flex items-center justify-between gap-2 shadow-lg animate-fadeIn ${
               liveHostAlert.type === 'bingo'
-                ? 'bg-gradient-to-r from-amber-500/30 to-emerald-500/30 border-amber-300 text-amber-100'
+                ? 'bg-gradient-to-r from-amber-500/30 to-rose-500/30 border-amber-300 text-amber-100'
+                : liveHostAlert.type === 'row'
+                ? 'bg-gradient-to-r from-emerald-500/30 to-cyan-500/30 border-cyan-300 text-cyan-50'
                 : 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
             }`}
           >
@@ -1431,6 +1448,32 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                       >
                         {ex.musicBingoBtn}
                       </button>
+                    </div>
+
+                    <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 text-left">
+                      {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
+                        const claimants = milestoneClaimants[tier] || [];
+                        return (
+                          <div
+                            key={tier}
+                            className={`px-2.5 py-1.5 rounded-xl border text-[11px] ${
+                              claimants.length > 0
+                                ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-100'
+                                : 'bg-black/40 border-white/10 text-amber-200/75'
+                            }`}
+                          >
+                            <div className="font-black flex items-center justify-between gap-1">
+                              <span>{formatMilestoneLabel(tier, lang)}</span>
+                              <span className="font-mono text-[10px]">({claimants.length})</span>
+                            </div>
+                            <div className="text-[10px] opacity-85 truncate">
+                              {claimants.length > 0
+                                ? claimants.map((n) => localizeDefaultPlayerName(n, lang)).join(', ')
+                                : '—'}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <div className="pt-1 flex flex-wrap justify-center gap-2">
@@ -1804,6 +1847,33 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Persistent 1., 3., & Fullbrett Row Overview */}
+                  <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
+                      const claimants = milestoneClaimants[tier] || [];
+                      return (
+                        <div
+                          key={tier}
+                          className={`p-2.5 rounded-xl border text-xs flex flex-col gap-1 ${
+                            claimants.length > 0
+                              ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100'
+                              : 'bg-black/45 border-amber-500/25 text-amber-200/80'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 font-black">
+                            <span>{tier === 'fullbrett' ? '🏆' : '🎯'} {formatMilestoneLabel(tier, lang)}</span>
+                            <span className="font-mono text-[10px]">({claimants.length})</span>
+                          </div>
+                          <div className="text-[11px] opacity-85 break-words">
+                            {claimants.length > 0
+                              ? claimants.map((n) => localizeDefaultPlayerName(n, lang)).join(', ')
+                              : '—'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
                   {/* Live Organizer Notifications */}
                   <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-950/35 via-black/45 to-amber-950/35 border border-emerald-400/40 space-y-2.5">
                     <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-300 uppercase tracking-wider">
@@ -1828,15 +1898,18 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                         {hostNotifications.map((item) => (
                           <div
                             key={item.id}
+                            dir="auto"
                             className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
                               item.type === 'bingo'
                                 ? 'bg-amber-500/20 border-amber-400/60 text-amber-100 font-bold'
+                                : item.type === 'row'
+                                ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-100 font-bold'
                                 : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-100'
                             }`}
                           >
                             <div className="space-y-0.5 min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span>{item.type === 'bingo' ? '🏆' : '👋'}</span>
+                                <span>{item.type === 'bingo' ? '🏆' : item.type === 'row' ? '🔔' : '👋'}</span>
                                 <span className="font-black">
                                   {localizeServerBingoMessage(item.detail, lang)}
                                 </span>

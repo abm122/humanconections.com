@@ -149,7 +149,7 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
   return (
     <div className="relative w-full max-w-xl mx-auto flex flex-col items-center">
       {/* Top Header: Player name, Card # and Display Mode Switcher */}
-      <div className="flex items-center justify-between w-full mb-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 w-full mb-2 px-1">
         <div className="flex items-center gap-2">
           {displayPlayerName && (
             <span className="text-xs font-heading font-bold text-amber-200 px-2.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-500/30">
@@ -358,8 +358,8 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                       <div
                         className={`font-heading font-black tabular-nums transition-transform ${
                           cell.number && cell.number > 9
-                            ? 'text-xl sm:text-3xl'
-                            : 'text-2xl sm:text-4xl'
+                            ? 'text-lg sm:text-3xl'
+                            : 'text-xl sm:text-4xl'
                         } ${
                           isWin
                             ? 'text-slate-950'

@@ -141,12 +141,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     return 'desktop';
   };
   const userPickedScreenRef = useRef<boolean>(false);
-  const [screenDevice, setScreenDevice] = useState<'mobile' | 'desktop' | 'big_screen'>(() => {
-    if (initialDefaults.defaultScreenDevice) {
-      return initialDefaults.defaultScreenDevice;
-    }
-    return detectDeviceFromWidth();
-  });
+  const [screenDevice, setScreenDevice] = useState<'mobile' | 'desktop' | 'big_screen'>(() =>
+    detectDeviceFromWidth()
+  );
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
   const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const [isQuizMenuOpen, setIsQuizMenuOpen] = useState<boolean>(false);
@@ -338,8 +335,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         setSelectedMode(d.defaultMode || 'ALL_IN_ONE');
         setCardDisplayMode(d.defaultCardDisplayMode || 'both');
         setNumCardsPerPlayer(d.defaultCardsPerPlayer || 1);
-        if (d.defaultScreenDevice) {
-          setScreenDevice(d.defaultScreenDevice);
+        if (!userPickedScreenRef.current) {
+          setScreenDevice(detectDeviceFromWidth());
         }
         if (nextProfile.categoryOrder && nextProfile.categoryOrder.length > 0) {
           setSelectedTheme(nextProfile.categoryOrder[0]);
@@ -394,9 +391,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       }
     };
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
     document.addEventListener('mousedown', handleClickOutside);
     return () => {
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, []);
@@ -770,7 +769,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   };
 
   return (
-    <div className="relative min-h-screen w-full flex flex-col justify-start px-3 py-2.5 sm:px-5 sm:py-3.5 lg:px-6 overflow-x-clip pb-24 sm:pb-10 bg-gradient-to-b from-[#130d07] via-[#211409] to-[#0c0804] text-amber-50">
+    <div className="relative min-h-[100dvh] w-full flex flex-col justify-start px-3 py-2.5 sm:px-5 sm:py-3.5 lg:px-6 overflow-x-clip pb-24 sm:pb-10 bg-gradient-to-b from-[#130d07] via-[#211409] to-[#0c0804] text-amber-50">
       {/* Ambient background with generated table texture */}
       <div
         className="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-luminosity filter blur-xs pointer-events-none"
@@ -1835,7 +1834,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             {(onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom || onOpenIqTest) && (
               <div className="pt-2 border-t border-emerald-400/20 space-y-1.5">
                 <div className="text-[11px] font-bold text-cyan-200/90">
-                  Nye lagspill, mysterier &amp; hjernetrim:
+                  Nye lagspill, mysterier &amp; hjernetrim (arrangør eller spiller med romkode):
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {onOpenHintQuiz && (
@@ -2562,9 +2561,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-amber-300/80">{ts.screenLabel}</span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => selectScreenPreset('mobile')}

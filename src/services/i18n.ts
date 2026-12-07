@@ -38,7 +38,7 @@ export const SUPPORTED_LANGUAGES: LanguageInfo[] = [
     name: 'ትግርኛ (Tigrinya)',
     englishName: 'Tigrinya',
     flag: '🇪🇷',
-    speechLocale: 'ti-ET',
+    speechLocale: 'ti-ER',
     dir: 'ltr',
   },
   {

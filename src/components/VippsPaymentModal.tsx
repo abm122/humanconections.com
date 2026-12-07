@@ -174,7 +174,7 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
         sounds.playClick();
         handleClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md overflow-y-auto"
     >
       <div
         onClick={(e) => e.stopPropagation()}

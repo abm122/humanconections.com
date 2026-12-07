@@ -116,7 +116,7 @@ function numberToTigrinyaWords(n: number): string {
   const ones = [
     '', 'ሓደ', 'ክልተ', 'ሰለስተ', 'ኣርባዕተ', 'ሓሙሽተ', 'ሽዱሽተ', 'ሸውዓተ', 'ሸሞንተ', 'ትሽዓተ',
   ];
-  const tens = ['', 'ዓሰርተ', 'ዒስራ', 'ሰላሳ', 'ኣርብዓ', 'ሓምሳ', 'ሱሳ', 'ሰብዓ'];
+  const tens = ['', 'ዓሰርተ', 'ዕስራ', 'ሰላሳ', 'ኣርብዓ', 'ሓምሳ', 'ሱሳ', 'ሰብዓ'];
   if (n < 10) return ones[n] || String(n);
   const t = Math.floor(n / 10);
   const u = n % 10;

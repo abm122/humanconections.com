@@ -2853,6 +2853,37 @@ export function localizeDefaultPlayerName(name: string, lang: SupportedLanguage)
   return raw;
 }
 
+export function resolveBingoMilestoneFromText(
+  pattern?: string | null,
+  isFullHouse?: boolean | null,
+  explicitMilestone?: BingoMilestone | string | null
+): BingoMilestone {
+  if (
+    explicitMilestone === 'line1' ||
+    explicitMilestone === 'line3' ||
+    explicitMilestone === 'fullbrett'
+  ) {
+    return explicitMilestone;
+  }
+  const p = (pattern || '').trim();
+  if (
+    Boolean(isFullHouse) ||
+    /fullbrett|fullt?\s*brett|full_?house|blackout|full\s*bricka|volle\s*karte|vollbild|cart[oó]n\s*lleno|carton\s*plein|ምሉእ\s*ሰሌዳ|اللوحة\s*الكاملة|کامل/i.test(
+      p
+    )
+  ) {
+    return 'fullbrett';
+  }
+  if (
+    /3\s*\.?\s*(rekke|rekker|line|lines|rader|reihen|l[ií]neas|lignes)|tre\s*(rekke|rader)|three\s*lines|3\s*መስመር|3\s*خطوط/i.test(
+      p
+    )
+  ) {
+    return 'line3';
+  }
+  return 'line1';
+}
+
 export function formatMilestoneLabel(tier: BingoMilestone, lang: SupportedLanguage): string {
   const ui = getBingoUiTexts(lang);
   if (tier === 'fullbrett') return ui.milestoneFullbrett;
@@ -2860,13 +2891,62 @@ export function formatMilestoneLabel(tier: BingoMilestone, lang: SupportedLangua
   return ui.milestoneLine1;
 }
 
-export function localizeBingoPattern(pattern: string, lang: SupportedLanguage): string {
+export function localizeBingoPattern(
+  pattern: string,
+  lang: SupportedLanguage,
+  isFullHouse?: boolean,
+  explicitMilestone?: BingoMilestone | string | null
+): string {
+  const tier = resolveBingoMilestoneFromText(pattern, isFullHouse, explicitMilestone);
   const p = (pattern || '').trim();
   const ui = getBingoUiTexts(lang);
-  if (/fullbrett|fullt?\s*brett|full_?house|blackout/i.test(p)) return ui.milestoneFullbrett;
-  if (/3\s*\.?\s*rekke|3\s*line|tre\s*rekke/i.test(p)) return ui.milestoneLine3;
-  if (/1\s*\.?\s*rekke|1\s*line|en\s*rekke/i.test(p)) return ui.milestoneLine1;
+  if (tier === 'fullbrett') return ui.milestoneFullbrett;
+  if (tier === 'line3') return ui.milestoneLine3;
+  if (
+    /1\s*\.?\s*(rekke|line|rad|reihe|l[ií]nea|ligne)|en\s*rekke|1ይ\s*መስመር|خط\s*واحد/i.test(p) ||
+    !p
+  ) {
+    return ui.milestoneLine1;
+  }
   return p || ui.milestoneLine1;
+}
+
+export function formatRowFilledNotice(
+  playerName: string,
+  tier: BingoMilestone,
+  lang: SupportedLanguage
+): string {
+  const tierLabel = formatMilestoneLabel(tier, lang);
+  const byLang: Record<SupportedLanguage, string> = {
+    nb: `🔔 Rekka er full! ${playerName} har fylt ${tierLabel}!`,
+    en: `🔔 Row filled! ${playerName} completed ${tierLabel}!`,
+    ti: `🔔 መስመር መሊኡ! ${playerName} ${tierLabel} መሊኡ ኣሎ!`,
+    sv: `🔔 Raden är full! ${playerName} har fyllt ${tierLabel}!`,
+    de: `🔔 Reihe voll! ${playerName} hat ${tierLabel} gefüllt!`,
+    es: `🔔 ¡Línea llena! ¡${playerName} completó ${tierLabel}!`,
+    fr: `🔔 Ligne remplie ! ${playerName} a complété ${tierLabel} !`,
+    ar: `🔔 الصف ممتلئ! أكمل ${playerName} ${tierLabel}!`,
+  };
+  return byLang[lang] || byLang.nb;
+}
+
+export function formatBingoPressedNotice(
+  playerName: string,
+  tier: BingoMilestone,
+  lang: SupportedLanguage
+): string {
+  const tierLabel = formatMilestoneLabel(tier, lang);
+  const byLang: Record<SupportedLanguage, string> = {
+    nb: `📣 ${playerName} har trykket BINGO (${tierLabel})!`,
+    en: `📣 ${playerName} pressed BINGO (${tierLabel})!`,
+    ti: `📣 ${playerName} BINGO ጠዊቑ (${tierLabel})!`,
+    sv: `📣 ${playerName} har tryckt BINGO (${tierLabel})!`,
+    de: `📣 ${playerName} hat BINGO gedrückt (${tierLabel})!`,
+    es: `📣 ¡${playerName} pulsó BINGO (${tierLabel})!`,
+    fr: `📣 ${playerName} a appuyé sur BINGO (${tierLabel}) !`,
+    ar: `📣 ضغط ${playerName} على BINGO (${tierLabel})!`,
+  };
+  return byLang[lang] || byLang.nb;
 }
 
 export function localizeServerBingoMessage(msg: string, lang: SupportedLanguage): string {
@@ -2874,7 +2954,7 @@ export function localizeServerBingoMessage(msg: string, lang: SupportedLanguage)
   const raw = (msg || '').trim();
   if (!raw) return ui.noEligibleLineYet;
   if (lang === 'nb') return raw;
-  if (/allerede vunnet|already.*claimed/i.test(raw)) return ui.musicAlreadyClaimedWarn;
+  if (/allerede vunnet|allerede ropt|already.*claimed/i.test(raw)) return ui.musicAlreadyClaimedWarn;
   if (/alle milepæler/i.test(raw)) return ui.allMilestonesWon;
   if (/ikke spilt.*sangen|not played/i.test(raw)) return ui.musicNotPlayedWarn;
   if (/tall i rekken|ikke trukket|trukket og bekreftet|fullført en ny/i.test(raw)) {
@@ -2883,4 +2963,3 @@ export function localizeServerBingoMessage(msg: string, lang: SupportedLanguage)
   if (/ugyldig.*kode|ingen aktiv bingorunde/i.test(raw)) return ui.remoteInvalidCode;
   return raw;
 }
-

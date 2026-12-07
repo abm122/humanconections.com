@@ -11,10 +11,17 @@ import { LanguageSelector } from './LanguageSelector';
 import { JOYFUL_BALLS_MAP } from '../data/prompts';
 import { MUSIC_BINGO_SONGS } from '../data/musicBingoSongs';
 import { CalledBall } from '../types/bingo';
-import { BingoTvState, remoteBingo } from '../services/remoteBingo';
+import { BingoTvState, remoteBingo, RowFilledAlert } from '../services/remoteBingo';
 import { firebasePersistence } from '../services/firebasePersistence';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
-import { formatMilestoneLabel, getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
+import {
+  formatMilestoneLabel,
+  formatRowFilledNotice,
+  formatBingoPressedNotice,
+  resolveBingoMilestoneFromText,
+  getBingoUiTexts,
+  localizeDefaultPlayerName,
+} from '../services/bingoUiI18n';
 import {
   getCachedBingoPromptTranslation,
   translateBingoPromptsBatch,
@@ -603,6 +610,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
   const [bingoTvState, setBingoTvState] = useState<BingoTvState | null>(() =>
     remoteBingo.getTvState()
   );
+  const [liveRowAlert, setLiveRowAlert] = useState<RowFilledAlert | null>(null);
   const [quizSnapshot, setQuizSnapshot] = useState<QuizRoomSnapshot | null>(() =>
     quizService.getSnapshot()
   );
@@ -691,7 +699,16 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
       setBingoTvState(state);
     });
 
+    const unsubRowFilled = remoteBingo.onRowFilled((alert) => {
+      sounds.playLineComplete();
+      setLiveRowAlert(alert);
+      window.setTimeout(() => {
+        setLiveRowAlert((prev) => (prev?.alertId === alert.alertId ? null : prev));
+      }, 7500);
+    });
+
     const unsubNewRound = remoteBingo.onNewRound((ev) => {
+      setLiveRowAlert(null);
       const nextCode = (ev.roomCode || '').trim().toUpperCase();
       if (nextCode.length >= 3 && nextCode !== connectedCode) {
         setConnectedCode(nextCode);
@@ -715,6 +732,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
 
     return () => {
       unsubBingoTv();
+      unsubRowFilled();
       unsubNewRound();
       unsubMode();
       unsubQuiz();
@@ -1105,19 +1123,35 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
       {/* BINGO STORSKJERM / TV MODE */}
       {activeGame === 'bingo' && (
         <main className="flex-1 max-w-[1880px] mx-auto w-full py-4 space-y-5">
-          {bingoTvState?.lastClaim && (() => {
-            const tier =
-              bingoTvState.lastClaim.milestone ||
-              (bingoTvState.lastClaim.isFullHouse || /fullt?\s*brett|full_?house|blackout/i.test(bingoTvState.lastClaim.pattern)
-                ? 'fullbrett'
-                : /3\s*\.?\s*rekke|3\s*lines?/i.test(bingoTvState.lastClaim.pattern)
-                ? 'line3'
-                : 'line1');
-            const tierText = formatMilestoneLabel(tier, lang);
+          {(liveRowAlert || (bingoTvState?.lastRowAlert && Date.now() - bingoTvState.lastRowAlert.timestamp < 9000)) && (() => {
+            const alert = liveRowAlert || bingoTvState!.lastRowAlert!;
             return (
-              <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-amber-500 text-white text-center shadow-2xl border-2 border-white space-y-1">
+              <div dir="auto" className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-emerald-500/90 via-cyan-500/85 to-teal-500/90 text-slate-950 text-center shadow-2xl border-2 border-white">
+                <div className="font-heading font-black text-base sm:text-2xl">
+                  {formatRowFilledNotice(
+                    localizeDefaultPlayerName(alert.playerName, lang),
+                    alert.milestone,
+                    lang
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {bingoTvState?.lastClaim && (() => {
+            const tier = resolveBingoMilestoneFromText(
+              bingoTvState.lastClaim.pattern,
+              bingoTvState.lastClaim.isFullHouse,
+              bingoTvState.lastClaim.milestone
+            );
+            return (
+              <div dir="auto" className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-amber-500 text-white text-center shadow-2xl border-2 border-white space-y-1">
                 <div className="font-heading font-black text-xl sm:text-3xl">
-                  {ui.shoutedBannerPrefix} {localizeDefaultPlayerName(bingoTvState.lastClaim.playerName, lang).toUpperCase()} {ui.shoutedBannerMid} {tierText.toUpperCase()} {ui.shoutedBannerSuffix} 🏆
+                  {formatBingoPressedNotice(
+                    localizeDefaultPlayerName(bingoTvState.lastClaim.playerName, lang),
+                    tier,
+                    lang
+                  )}
                 </div>
                 <div className="text-xs sm:text-sm font-black text-amber-100">
                   {tier === 'fullbrett'
@@ -1130,9 +1164,9 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
             );
           })()}
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left 5 cols: Large Responsive 3D Tumbler for TV & Projector */}
-            <div className="md:col-span-5 md:sticky md:top-3 self-start md:max-h-[calc(100vh-2rem)] md:overflow-y-auto no-scrollbar space-y-4">
+            <div className="lg:col-span-5 lg:sticky lg:top-3 self-start lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto no-scrollbar space-y-4">
               <div className="p-3 sm:p-4 rounded-3xl bg-black/65 border-2 border-amber-400/40 shadow-2xl">
                 <BallCageCanvas
                   calledBalls={calledBalls}
@@ -1147,23 +1181,27 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                 />
               </div>
 
-              {/* Room-Wide Locked Milestone Status for TV Audience */}
-              <div className="p-3.5 rounded-2xl bg-black/55 border border-amber-500/30 flex flex-wrap items-center justify-center gap-2">
+              {/* Room-Wide Milestone Status & All Claimants for TV Audience */}
+              <div dir="auto" className="p-3.5 rounded-2xl bg-black/55 border border-amber-500/30 flex flex-wrap items-center justify-center gap-2">
                 {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
-                  const locked = (bingoTvState?.claimedMilestones || []).includes(tier);
-                  const winner = bingoTvState?.milestoneWinners?.[tier];
+                  const claimants =
+                    bingoTvState?.milestoneClaimants?.[tier] ||
+                    (bingoTvState?.milestoneWinners?.[tier] ? [bingoTvState.milestoneWinners[tier] as string] : []);
+                  const hasClaimants = claimants.length > 0;
                   const label = formatMilestoneLabel(tier, lang);
                   return (
                     <span
                       key={tier}
                       className={`px-3 py-1 rounded-xl text-xs font-black border ${
-                        locked
+                        hasClaimants
                           ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
                           : 'bg-white/5 border-white/15 text-amber-200/75'
                       }`}
                     >
-                      {locked ? '✓' : '○'} {label}
-                      {winner ? ` (${localizeDefaultPlayerName(winner, lang)})` : locked ? ` · ${ex.claimedTag}` : ''}
+                      {hasClaimants ? '✓' : '○'} {label}
+                      {hasClaimants
+                        ? ` (${claimants.map((n) => localizeDefaultPlayerName(n, lang)).join(', ')})`
+                        : ''}
                     </span>
                   );
                 })}
@@ -1216,7 +1254,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
             </div>
 
             {/* Right 7 cols: Master 1-75 Flashboard + Live Player Summary */}
-            <div className="md:col-span-7 space-y-5">
+            <div className="lg:col-span-7 space-y-5 overflow-x-auto">
               <div className="p-5 sm:p-6 rounded-3xl bg-amber-950/35 border-2 border-amber-500/30 shadow-2xl">
                 <div className="flex items-center justify-between mb-4 pb-2 border-b border-amber-500/20">
                   <h2 className="font-heading font-black text-lg sm:text-xl text-amber-200">

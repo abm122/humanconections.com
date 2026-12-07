@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { CalledBall, Player, BingoTheme } from '../types/bingo';
+import { BingoMilestone, CalledBall, Player, BingoTheme } from '../types/bingo';
 import { sounds } from '../audio/soundEngine';
 import { BallCageCanvas } from './BallCageCanvas';
 import { RilMusicPlayer } from './RilMusicPlayer';
@@ -12,13 +12,21 @@ import { LanguageSelector } from './LanguageSelector';
 import { authService } from '../services/authService';
 import { sessionTimer } from '../services/sessionTimer';
 import { ownerControl } from '../services/ownerControl';
-import { remoteBingo, RemoteParticipant, RemoteBingoClaim, BingoTvPlayerSummary } from '../services/remoteBingo';
+import { remoteBingo, RemoteParticipant, RemoteBingoClaim, BingoTvPlayerSummary, RowFilledAlert } from '../services/remoteBingo';
 import { QuizEdition } from '../data/quizQuestions';
 import { MUSIC_BINGO_SONGS, MusicBingoSong } from '../data/musicBingoSongs';
 import { musicBingoService, MusicBingoSnapshot } from '../services/musicBingoService';
 import { musicClipPlayer, MusicClipPlayerState } from '../services/musicClipPlayer';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
-import { formatMilestoneLabel, getBingoUiTexts, localizeBingoPattern, localizeDefaultPlayerName } from '../services/bingoUiI18n';
+import {
+  formatMilestoneLabel,
+  formatRowFilledNotice,
+  formatBingoPressedNotice,
+  resolveBingoMilestoneFromText,
+  getBingoUiTexts,
+  localizeBingoPattern,
+  localizeDefaultPlayerName,
+} from '../services/bingoUiI18n';
 import { getAudienceExtraTexts } from '../services/audienceExtraI18n';
 import {
   getCachedBingoPromptTranslation,
@@ -90,6 +98,10 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
   );
   const [roundNumber, setRoundNumber] = useState<number>(() => remoteBingo.getRoundNumber());
   const [activeClaim, setActiveClaim] = useState<RemoteBingoClaim | null>(null);
+  const [rowFilledNotice, setRowFilledNotice] = useState<RowFilledAlert | null>(null);
+  const [milestoneClaimants, setMilestoneClaimants] = useState<Partial<Record<BingoMilestone, string[]>>>(() =>
+    remoteBingo.getMilestoneClaimants()
+  );
   const [storskjermJoinNotice, setStorskjermJoinNotice] = useState<string | null>(null);
   const [copiedTvLink, setCopiedTvLink] = useState<boolean>(false);
 
@@ -181,9 +193,20 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
       setRemotePlayers([...remoteBingo.getConnectedRemotePlayers()]);
       setRoundNumber(remoteBingo.getRoundNumber());
       setTvPlayersSummary([...(remoteBingo.getTvState()?.playersSummary || [])]);
+      setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
+    });
+    const unsubRowFilled = remoteBingo.onRowFilled((alert) => {
+      sounds.playLineComplete();
+      setRowFilledNotice(alert);
+      window.setTimeout(() => {
+        setRowFilledNotice((prev) => (prev?.alertId === alert.alertId ? null : prev));
+      }, 7500);
     });
     const unsubClaim = remoteBingo.onClaim((claim) => {
       setActiveClaim(claim);
+      if (claim.milestoneClaimants) {
+        setMilestoneClaimants(claim.milestoneClaimants);
+      }
     });
     const unsubJoin = remoteBingo.onParticipantJoined((p, total) => {
       sounds.playPop(1.25);
@@ -196,6 +219,8 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
     });
     const unsubNewRound = remoteBingo.onNewRound(() => {
       setActiveClaim(null);
+      setRowFilledNotice(null);
+      setMilestoneClaimants({});
       setRoundNumber(remoteBingo.getRoundNumber());
     });
     const unsubMusic = musicBingoService.subscribe(() => {
@@ -207,12 +232,14 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
     const unsubMusicNewRound = musicBingoService.onNewRound(() => {
       musicClipPlayer.stop();
       setActiveClaim(null);
+      setRowFilledNotice(null);
     });
     const unsubClip = musicClipPlayer.subscribe(() => {
       setClipPlayer(musicClipPlayer.getState());
     });
     return () => {
       unsub();
+      unsubRowFilled();
       unsubClaim();
       unsubJoin();
       unsubNewRound();
@@ -681,15 +708,31 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
           </div>
         )}
 
+        {rowFilledNotice && (
+          <div dir="auto" className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500/35 via-cyan-500/30 to-teal-500/30 border-2 border-emerald-300 text-emerald-50 text-xs sm:text-base font-black flex items-center justify-between gap-2 shadow-xl">
+            <span>
+              {formatRowFilledNotice(
+                localizeDefaultPlayerName(rowFilledNotice.playerName, lang),
+                rowFilledNotice.milestone,
+                lang
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setRowFilledNotice(null)}
+              className="text-emerald-100 hover:text-white font-black cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {activeClaim && (() => {
-          const tier =
-            activeClaim.milestone ||
-            (activeClaim.isFullHouse || /fullbrett|fullt?\s*brett/i.test(activeClaim.pattern)
-              ? 'fullbrett'
-              : /3\s*\.?\s*rekke/i.test(activeClaim.pattern)
-              ? 'line3'
-              : 'line1');
-          const tierText = formatMilestoneLabel(tier, lang).toUpperCase();
+          const tier = resolveBingoMilestoneFromText(
+            activeClaim.pattern,
+            activeClaim.isFullHouse,
+            activeClaim.milestone
+          );
           const nextText =
             tier === 'fullbrett'
               ? `🔄 ${ui.newRoundStartsSoon}`
@@ -697,17 +740,17 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
               ? `➡️ ${ui.continuesToFullbrett}`
               : `➡️ ${ui.continuesToLine3}`;
           return (
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-amber-500 text-white shadow-2xl border-2 border-white flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="font-heading font-black text-base sm:text-xl">
-                  🏆 {localizeDefaultPlayerName(activeClaim.playerName, lang).toUpperCase()} {ui.shoutedBannerPrefix} {tierText} {ui.shoutedBannerMid} {ui.shoutedBannerSuffix}
+            <div dir="auto" className="p-4 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-amber-500 text-white shadow-2xl border-2 border-white flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-heading font-black text-base sm:text-xl break-words">
+                  {formatBingoPressedNotice(localizeDefaultPlayerName(activeClaim.playerName, lang), tier, lang)}
                 </div>
                 <div className="text-xs sm:text-sm font-black text-amber-50">
                   {nextText}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                {canActAsHost && onStartNewRound && activeClaim.isFullHouse && (
+              <div className="flex items-center gap-2 shrink-0">
+                {canActAsHost && onStartNewRound && (activeClaim.isFullHouse || tier === 'fullbrett') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -731,54 +774,84 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
           );
         })()}
 
-        <div className="px-4 py-2.5 rounded-2xl bg-black/55 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <span>👥</span>
-              <span>{ui.audienceParticipantsBar} ({players.length + remotePlayers.length}):</span>
-            </span>
-            {players.map((p) => (
-              <span
-                key={`loc-${p.id}`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-xs font-bold text-amber-100"
-              >
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.avatarColor }} />
-                <span>{localizeDefaultPlayerName(p.name, lang)}</span>
-                {p.linesCompleted > 0 && (
-                  <span className="text-[10px] text-amber-300 font-mono">({p.linesCompleted}L)</span>
-                )}
+        <div className="px-4 py-2.5 rounded-2xl bg-black/55 border border-amber-500/30 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                <span>👥</span>
+                <span>{ui.audienceParticipantsBar} ({players.length + remotePlayers.length}):</span>
               </span>
-            ))}
-            {remotePlayers.map((rp) => {
-              const summary = tvPlayersSummary.find((s) => s.id === rp.id);
-              return (
+              {players.map((p) => (
                 <span
-                  key={`rem-${rp.id}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-400/50 text-xs font-bold text-cyan-100"
+                  key={`loc-${p.id}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-xs font-bold text-amber-100"
                 >
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>{localizeDefaultPlayerName(rp.name, lang)}</span>
-                  <span className="text-[10px] text-cyan-300">📱</span>
-                  {summary && summary.linesCompleted > 0 && (
-                    <span className="text-[10px] text-amber-300 font-mono">({summary.linesCompleted}L)</span>
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.avatarColor }} />
+                  <span>{localizeDefaultPlayerName(p.name, lang)}</span>
+                  {p.linesCompleted > 0 && (
+                    <span className="text-[10px] text-amber-300 font-mono">({p.linesCompleted}L)</span>
                   )}
                 </span>
+              ))}
+              {remotePlayers.map((rp) => {
+                const summary = tvPlayersSummary.find((s) => s.id === rp.id);
+                return (
+                  <span
+                    key={`rem-${rp.id}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-400/50 text-xs font-bold text-cyan-100"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    <span>{localizeDefaultPlayerName(rp.name, lang)}</span>
+                    <span className="text-[10px] text-cyan-300">📱</span>
+                    {summary && summary.linesCompleted > 0 && (
+                      <span className="text-[10px] text-amber-300 font-mono">({summary.linesCompleted}L)</span>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+            {canActAsHost && onStartNewRound && (
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playPop(1.1);
+                  onStartNewRound();
+                }}
+                className="px-3 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 text-[11px] font-black cursor-pointer shrink-0"
+                title={ax.newRoundBtnTitle}
+              >
+                🔄 {ui.audienceNewRoundBtn} ({ui.round} {roundNumber})
+              </button>
+            )}
+          </div>
+
+          {/* Persistent 1., 3., & Fullbrett Row Overview Strip */}
+          <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-amber-500/20">
+            {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
+              const tierLabel = formatMilestoneLabel(tier, lang);
+              const claimants = milestoneClaimants[tier] || [];
+              return (
+                <div
+                  key={tier}
+                  className={`px-2.5 py-1.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-1.5 ${
+                    claimants.length > 0
+                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-100'
+                      : 'bg-black/40 border-white/10 text-amber-200/75'
+                  }`}
+                >
+                  <span className="font-heading font-black flex items-center gap-1">
+                    <span>{tier === 'fullbrett' ? '🏆' : '🎯'}</span>
+                    <span>{tierLabel}</span>
+                  </span>
+                  <span className="text-[11px] font-bold truncate max-w-[200px]">
+                    {claimants.length > 0
+                      ? `${claimants.map((n) => localizeDefaultPlayerName(n, lang)).join(', ')} (${claimants.length})`
+                      : '—'}
+                  </span>
+                </div>
               );
             })}
           </div>
-          {canActAsHost && onStartNewRound && (
-            <button
-              type="button"
-              onClick={() => {
-                sounds.playPop(1.1);
-                onStartNewRound();
-              }}
-              className="px-3 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 text-[11px] font-black cursor-pointer shrink-0"
-              title={ax.newRoundBtnTitle}
-            >
-              🔄 {ui.audienceNewRoundBtn} ({ui.round} {roundNumber})
-            </button>
-          )}
         </div>
       </div>
 
@@ -1338,14 +1411,19 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
             <div className="flex-1 min-w-0 w-full space-y-5">
               {/* Live Music Bingo Claim Alert */}
               {musicSnap.lastClaim && (() => {
-                const isFull = /fullt?\s*brett|fullbrett|full_?house|blackout/i.test(musicSnap.lastClaim.pattern);
-                const isLine3 = !isFull && /3\s*\.?\s*rekke|3\s*lines|line3/i.test(musicSnap.lastClaim.pattern);
+                const musicTier = resolveBingoMilestoneFromText(
+                  musicSnap.lastClaim.pattern,
+                  musicSnap.lastClaim.isFullHouse,
+                  musicSnap.lastClaim.milestone
+                );
+                const isFull = musicTier === 'fullbrett';
+                const isLine3 = musicTier === 'line3';
                 const nextMusicText = isFull
                   ? ax.musicClaimFullDone
                   : isLine3
                   ? `➡️ ${ui.continuesToFullbrett}`
                   : `➡️ ${ui.continuesToLine3}`;
-                const localizedPattern = localizeBingoPattern(musicSnap.lastClaim.pattern, lang);
+                const localizedPattern = localizeBingoPattern(musicSnap.lastClaim.pattern, lang, isFull, musicTier);
                 return (
                   <div className="p-5 rounded-3xl bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 text-slate-950 shadow-2xl border-4 border-white flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -1561,9 +1639,9 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 0: MULTIPLAYER RIL ON BIG SCREEN — Floating Left Trommel Sidebar + Scrolling Player Cards */}
       {viewOption === 'multiplayer_ril' && (
-        <div className="flex-1 max-w-[1880px] mx-auto w-full py-4 flex flex-col md:flex-row items-start gap-5 lg:gap-6">
+        <div className="flex-1 max-w-[1880px] mx-auto w-full py-4 flex flex-col lg:flex-row items-start gap-5 lg:gap-6">
           {/* Left Floating Trommel Rail: Generous width so TV & Projector show a large tumbler */}
-          <aside className="w-full md:w-[430px] lg:w-[500px] xl:w-[560px] 2xl:w-[620px] shrink-0 md:sticky md:top-3 self-start md:max-h-[calc(100vh-1.5rem)] md:overflow-y-auto no-scrollbar space-y-3 z-20">
+          <aside className="w-full lg:w-[440px] xl:w-[540px] 2xl:w-[600px] shrink-0 lg:sticky lg:top-3 self-start lg:max-h-[calc(100dvh-1.5rem)] lg:overflow-y-auto no-scrollbar space-y-3 z-20">
             {showBlender ? (
               <BallCageCanvas
                 onBallDrawn={(ball) => {
@@ -1913,9 +1991,9 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 1: SPLIT SHOW (Big Current Ball + Master Flashboard + Recent Stories) */}
       {viewOption === 'split_show' && (
-        <div className="flex-1 max-w-[1880px] mx-auto w-full py-5 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+        <div className="flex-1 max-w-[1880px] mx-auto w-full py-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column: Sticky 3D Drum Blender Cage & Host Draw Action */}
-          <div className="md:col-span-5 md:sticky md:top-3 self-start md:max-h-[calc(100vh-1.5rem)] md:overflow-y-auto no-scrollbar flex flex-col items-center gap-3 z-20">
+          <div className="lg:col-span-5 lg:sticky lg:top-3 self-start lg:max-h-[calc(100dvh-1.5rem)] lg:overflow-y-auto no-scrollbar flex flex-col items-center gap-3 z-20">
             {/* 3D Ball Cage Tumbler Drum */}
             <div className="w-full">
               <BallCageCanvas
@@ -1956,7 +2034,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
           </div>
 
           {/* Right Column: Master 75-Ball Flashboard */}
-          <div className="md:col-span-7 flex flex-col p-6 rounded-3xl bg-amber-950/30 border border-amber-500/25">
+          <div className="lg:col-span-7 flex flex-col p-4 sm:p-6 rounded-3xl bg-amber-950/30 border border-amber-500/25 overflow-x-auto">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-amber-500/15">
               <h2 className="font-heading font-bold text-base text-amber-200">
                 {ax.splitFlashboardTitle}
@@ -2037,7 +2115,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
       {/* VIEW OPTION 2: FULL FLASHBOARD ONLY (Huge numbers for high visibility) */}
       {viewOption === 'flashboard' && (
         <div className="flex-1 max-w-[1880px] mx-auto w-full py-5 flex flex-col justify-center">
-          <div className="p-6 sm:p-10 rounded-3xl bg-amber-950/40 border-2 border-amber-400/40 shadow-2xl">
+          <div className="p-4 sm:p-10 rounded-3xl bg-amber-950/40 border-2 border-amber-400/40 shadow-2xl overflow-x-auto">
             <div className="flex items-center justify-between mb-6 pb-4 border-b border-amber-500/20">
               <div>
                 <h2 className="font-display text-2xl sm:text-4xl font-black text-amber-200">

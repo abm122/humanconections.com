@@ -12,6 +12,7 @@ import {
   getBingoUiTexts,
   localizeBingoPattern,
   localizeDefaultPlayerName,
+  resolveBingoMilestoneFromText,
 } from '../services/bingoUiI18n';
 import { WinnerTask } from '../data/winnerTasks';
 
@@ -33,14 +34,14 @@ export const RemoteBingoClaimModal: React.FC<RemoteBingoClaimModalProps> = ({
   const { lang } = useTranslation();
   const ui = getBingoUiTexts(lang);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [countdownSec, setCountdownSec] = useState<number>(5);
+  const [countdownSec, setCountdownSec] = useState<number>(10);
 
   useEffect(() => {
     if (!claim) return;
     sounds.playBingoWin();
 
     if (claim.isFullHouse) {
-      const initialSec = Math.max(1, Math.ceil((claim.autoNewRoundDelayMs || 5500) / 1000));
+      const initialSec = Math.max(1, Math.ceil((claim.autoNewRoundDelayMs || 10000) / 1000));
       setCountdownSec(initialSec);
       const timer = window.setInterval(() => {
         setCountdownSec((prev) => (prev > 1 ? prev - 1 : 1));
@@ -124,15 +125,18 @@ export const RemoteBingoClaimModal: React.FC<RemoteBingoClaimModalProps> = ({
 
   if (!claim) return null;
 
-  const resolvedTier: 'line1' | 'line3' | 'fullbrett' =
-    claim.milestone ||
-    (claim.isFullHouse || /fullbrett|fullt?\s*brett|full_?house|blackout/i.test(claim.pattern)
-      ? 'fullbrett'
-      : /3\s*\.?\s*rekke|3\s*line/i.test(claim.pattern)
-      ? 'line3'
-      : 'line1');
+  const resolvedTier = resolveBingoMilestoneFromText(
+    claim.pattern,
+    claim.isFullHouse,
+    claim.milestone
+  );
   const tierLabel = formatMilestoneLabel(resolvedTier, lang);
-  const localizedPattern = localizeBingoPattern(claim.pattern, lang);
+  const localizedPattern = localizeBingoPattern(
+    claim.pattern,
+    lang,
+    claim.isFullHouse,
+    resolvedTier
+  );
   const nextLevelLabel =
     resolvedTier === 'line1'
       ? ui.milestoneLine3
@@ -142,7 +146,7 @@ export const RemoteBingoClaimModal: React.FC<RemoteBingoClaimModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fadeIn">
-      <div className="relative w-full max-w-md bg-gradient-to-b from-[#2e1708] via-[#1c0d05] to-[#0a0603] border-4 border-amber-400 rounded-3xl p-6 sm:p-8 text-center shadow-2xl text-amber-50 overflow-hidden max-h-[92vh] overflow-y-auto">
+      <div className="relative w-full max-w-md bg-gradient-to-b from-[#2e1708] via-[#1c0d05] to-[#0a0603] border-4 border-amber-400 rounded-3xl p-6 sm:p-8 text-center shadow-2xl text-amber-50 overflow-hidden max-h-[92dvh] overflow-y-auto">
         
         {/* Confetti canvas overlay */}
         <canvas

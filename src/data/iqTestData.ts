@@ -53,7 +53,7 @@ export interface IqQuestion {
   weight: number;
   title: string;
   prompt: string;
-  hintNote?: string;
+  hintNote: string;
   type: 'matrix_visual' | 'spatial_cube' | 'spatial_rotation' | 'text_choice';
   // Visual Matrix 3x3 (8 cells + missing [2][2]) + 6 visual options A-F
   matrixCells?: IqGlyphCell[]; // length 8 (row-major: 0..7)
@@ -89,6 +89,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Trelags mønstersyklus',
     prompt:
       'Finn figuren (A–F) som passer i den niende ruten. Følg både ytre form, pilens rotasjon og antall prikker langs rader og kolonner.',
+    hintNote:
+      'Bryt ned én egenskap om gangen: (1) Se på hvilke tre ytre former som går igjen i hver rad og kolonne, (2) følg hvor mange grader pilen dreier med klokka fra rute til rute, og (3) se hvilket prikktall som alltid hører sammen med hver form.',
     type: 'matrix_visual',
     matrixCells: [
       { kind: 'composite', outerShape: 'circle', outerStyle: 'solid', arrowDeg: 0, dotsCount: 1 },
@@ -124,6 +126,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     weight: 1.5,
     title: 'Eksponentiell differanserekke',
     prompt: 'Hvilket tall skal stå i stedet for spørsmålstegnet?\n\n3,  5,  11,  29,  83,  ?',
+    hintNote:
+      'Regn ut forskjellen (differansen) mellom hvert nabopar: 5−3, 11−5, 29−11 og 83−29. Ser du det faste multiplikasjonsmønsteret mellom disse differansene?',
     type: 'text_choice',
     textOptions: ['167', '219', '245', '249'],
     correctIndex: 2,
@@ -143,6 +147,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Forskerne på gangen',
     prompt:
       'Fire forskere — Astrid, Brage, Celine og Daniel — har hvert sitt rom nummerert 1, 2, 3 og 4 fra venstre mot høyre, og jobber med hvert sitt fag (Biologi, Kjemi, Matematikk, Kvantefysikk).\n\n1. Celine sitter i rom 1.\n2. Daniel sitter ikke i rom 4, og han jobber med Biologi.\n3. Den som jobber med Kjemi sitter rett til høyre for Daniel.\n4. Brage sitter i rom 4, og jobber ikke med Kjemi.\n5. Den som jobber med Kvantefysikk sitter i et partallsrom.\n\nHvem sitter i rom 3, og hvilket fag jobber personen med?',
+    hintNote:
+      'Start med de låste rommene (rom 1 = Celine, rom 4 = Brage), slik at bare rom 2 og 3 står igjen til Daniel og Astrid. Test deretter hva hint 3 og 4 betyr hvis Daniel prøver å sitte i rom 3.',
     type: 'text_choice',
     textOptions: [
       'Daniel · Biologi',
@@ -167,6 +173,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Visuell XOR-kombinasjon',
     prompt:
       'I hver rad og kolonne kombineres de to første rutene til den tredje etter en streng overleggsregel. Hvilken rute (A–F) fullfører rutenettet?',
+    hintNote:
+      'Legg rute 1 og rute 2 i samme rad oppå hverandre: streker som finnes i BEGGE rutene forsvinner, mens streker som bare finnes i ÉN av dem blir stående.',
     type: 'matrix_visual',
     matrixCells: [
       { kind: 'xor_segments', segments: [0, 4, 6] },
@@ -203,6 +211,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: '3D-terning fra utbrett',
     prompt:
       'Figuren øverst viser utsiden av en brettet terning før den brettes sammen bort fra deg. Hvilken av de fire 3D-terningene (A–D) er geometrisk mulig å brette av dette nettet?',
+    hintNote:
+      'Finn først flateparene som havner rett overfor hverandre når terningen brettes (f.eks. korset og trekanten, eller den fylte ruten og romben). Motsatte sider kan aldri sees samtidig på en 3D-terning.',
     type: 'spatial_cube',
     cubeOptions: [
       { label: 'A', top: 'circle', front: 'filled', right: 'diamond' },
@@ -227,6 +237,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Kvadratisk tallmatrise',
     prompt:
       'Hver rad følger samme matematiske sammenheng fra venstre mot høyre. Hvilket tall skal inn for spørsmålstegnet?\n\n[  5  |  2  |  21  ]\n[  8  |  3  |  55  ]\n[ 10  |  4  |   ?  ]',
+    hintNote:
+      'Prøv å opphøye de to første tallene i hver rad i andre potens (a² og b²), og se hva som skjer når du trekker dem fra hverandre.',
     type: 'text_choice',
     textOptions: ['64', '76', '84', '92'],
     correctIndex: 2,
@@ -246,6 +258,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Tre uavhengige egenskaper',
     prompt:
       'Både ytre form, kantlinjetype (hel, stiplet, tonet) og indre symbol følger hvert sitt strenge system. Hvilken rute (A–F) passer nederst til høyre?',
+    hintNote:
+      'Hver av de tre egenskapene opptrer nøyaktig én gang hver per rad og kolonne. Sjekk hva som mangler i nederste rad for: (1) ytre form, (2) kantlinje og (3) indre symbol.',
     type: 'matrix_visual',
     matrixCells: [
       { kind: 'composite', outerShape: 'hexagon', outerStyle: 'solid', innerShape: 'dot' },
@@ -282,6 +296,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'De tre skapene og den ene sannheten',
     prompt:
       'En hovednøkkel er gjemt i ett av tre skap: Gull, Sølv eller Bronse. Tre vakter — Erik, Frida og Gaute — kommer med hvert sitt utsagn. Du vet med sikkerhet at NØYAKTIG ÉN av vaktene snakker sant, mens de to andre lyver:\n\n• Erik: «Nøkkelen er IKKE i Gull-skapet.»\n• Frida: «Nøkkelen er i Gull-skapet.»\n• Gaute: «Nøkkelen er IKKE i Bronse-skapet.»\n\nHvor ligger nøkkelen, og hvem snakker sant?',
+    hintNote:
+      'Sammenlign utsagnene til Erik og Frida — de motsier hverandre direkte, så nøyaktig én av dem MÅ snakke sant. Hva forteller det deg om Gautes utsagn når det totalt bare finnes én sannhetssiger?',
     type: 'text_choice',
     textOptions: [
       'I Gull-skapet · Frida snakker sant',
@@ -306,6 +322,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Posisjonsavhengig chiffernøkkel',
     prompt:
       'Bruk det internasjonale alfabetet (A=1, B=2, C=3, D=4, E=5, F=6, G=7, H=8, I=9, J=10, K=11, L=12, M=13, N=14, O=15, P=16, Q=17, R=18, S=19, T=20, U=21, V=22, W=23, X=24, Y=25, Z=26).\n\nEt chiffer koder:\n• BOK  ->  C R P\n• KATT  ->  L D Y A\n\nHvordan blir ordet START kodet med nøyaktig den samme regelen?',
+    hintNote:
+      'Slå opp «Vis A=1..Z=26» i notatblokken og tell hvor mange plasser frem hver enkelt bokstav flyttes for plass nr. 1, 2, 3 og 4 i BOK og KATT. Husk at det går rundt fra Z=26 til A=1.',
     type: 'text_choice',
     textOptions: ['T V E X B', 'T W F Y C', 'U W F Y D', 'T W G Y C'],
     correctIndex: 1,
@@ -325,6 +343,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Vinkeladdisjon og konsentriske ringer',
     prompt:
       'Hver celle har én klokkeviser (med 45° trinn) og 1–3 konsentriske ringer. Utled hvordan verdiene i kolonne 1 og 2 gir kolonne 3 (og nedover i hver kolonne). Hvilken figur (A–F) mangler?',
+    hintNote:
+      'Oversett hver viser til grader med klokka fra topp (opp=0°, opp-høyre=45°, høyre=90°, ned=180°, venstre=270°) og legg sammen vinkelen i rute 1 og rute 2. For ringene finnes det 1, 2 og 3 i hver rad uten gjentakelse.',
     type: 'matrix_visual',
     matrixCells: [
       { kind: 'clock_rings', handDeg: 45, ringsCount: 1 },
@@ -360,7 +380,9 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     weight: 1.75,
     title: 'Rekursiv følge med leddnummer',
     prompt:
-      'Finn det sjuende tallet i denne følgen (hint: sammenlign hvert tall med summen av de to foregående):\n\n1,  2,  6,  12,  23,  41,  ?',
+      'Finn det sjuende tallet i denne rekursive følgen:\n\n1,  2,  6,  12,  23,  41,  ?',
+    hintNote:
+      'Sammenlign hvert nytt tall fra og med ledd nr. 3 med summen av de to foregående tallene (1+2=3 mot 6, 2+6=8 mot 12, 6+12=18 mot 23...). Hvor mye legges til hver gang?',
     type: 'text_choice',
     textOptions: ['64', '68', '71', '75'],
     correctIndex: 2,
@@ -380,6 +402,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Logisk implikasjonskjede',
     prompt:
       'Anta at alle disse fire premissene er 100 % sanne:\n\n1. Alle medlemmer av Klubb Alfa har bestått logikkprøven.\n2. Ingen som liker jazz, har strøket på musikkteori.\n3. Alle som har bestått logikkprøven, har strøket på musikkteori.\n4. Mina liker jazz.\n\nHvilken påstand MÅ nødvendigvis være sann?',
+    hintNote:
+      'Start hos Mina (premiss 4) og følg konsekvensene baklengs gjennom premiss 2, deretter premiss 3 og til slutt premiss 1 med utelukkelsesmetoden.',
     type: 'text_choice',
     textOptions: [
       'Mina har bestått logikkprøven, men liker ikke musikkteori.',
@@ -404,6 +428,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Mental rotasjon uten speiling',
     prompt:
       'Se nøye på referansefiguren øverst med grønn prikk og gult kvadrat. Hvilken av figurene A–D viser nøyaktig DEN SAMME figuren kun rotert på skjermen (ikke speilvendt eller endret)?',
+    hintNote:
+      'Tenk at du går langs den lengste armen mot spissen: peker den korte tverr-armen til venstre eller høyre for deg, og på hvilken side ligger den grønne prikken kontra det gule kvadratet? Speiling snur denne retningen.',
     type: 'spatial_rotation',
     rotationOptions: [
       { label: 'A', rotationDeg: 90, mirrored: true, dotCorner: 'default' },
@@ -428,6 +454,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Dobbelt forskyvning med overlapp',
     prompt:
       'Hver rute er et 2×2-rutenett der en CYAN rute og en GULL rute beveger seg etter ulike regler. Når begge lander på samme felt blir feltet FIOLETT. Hvilken figur (A–F) hører hjemme nederst til høyre?',
+    hintNote:
+      'Følg CYAN og GULL helt uavhengig i nederste rad fra rute 1 til rute 2: den ene flytter seg ett hjørne med klokka per steg, mens den andre flytter seg ett hjørne mot klokka per steg.',
     type: 'matrix_visual',
     matrixCells: [
       { kind: 'quad_grid', quads: [1, 0, 0, 2] }, // r=0,c=0: p1=0(TL), p2=3(BL)
@@ -464,6 +492,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Symbolsystem med heltallskrav',
     prompt:
       'De tre symbolene ▲, ● og ■ står for hvert sitt POSITIVE HELTALL (1, 2, 3, ...):\n\n1)  ▲ × ▲ + ● = 29\n2)  ● × ■ − ▲ = 19\n\nHva er verdien av uttrykket  ■ × (▲ + ●) ?',
+    hintNote:
+      'Se på likning (1): Siden ▲ og ● er positive heltall, må ▲×▲ være mindre enn 29 — det finnes altså bare fem mulige verdier for ▲ (1, 2, 3, 4 eller 5). Test hver av dem i likning (2) for å se når ■ blir et heltall.',
     type: 'text_choice',
     textOptions: ['42', '48', '54', '63'],
     correctIndex: 2,
@@ -483,6 +513,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Mørk bro og én lommelykt',
     prompt:
       'Fire personer — på 1 min, 2 min, 5 min og 10 min gangtid — skal krysse en smal hengebro i stummende mørke. Maks to kan gå over samtidig, enhver kryssing krever at den eneste lommelykten bæres med, og paret må gå i tempoet til den tregeste.\n\nHva er den absolutt KORTESTE mulige totaltiden for at alle fire skal stå på den andre siden?',
+    hintNote:
+      'Hvis den raskeste (1 min) følger alle én etter én tar det 19 minutter. For å spare tid må de to tregeste (5 og 10 min) krysse broen SAMMEN — og da bør en av de raske allerede vente på andre siden for å bære lykten tilbake!',
     type: 'text_choice',
     textOptions: ['15 minutter', '17 minutter', '18 minutter', '19 minutter'],
     correctIndex: 1,
@@ -502,6 +534,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Sjelden feil og test-paradokset',
     prompt:
       'En fabrikk lager databrikker der nøyaktig 1 av 100 brikker (1 %) har en mikroskopisk feil. En automatisk skanner oppdager feilen med 90 % sannsynlighet hvis den finnes, men gir også 9 % falske alarmer på helt feilfrie brikker.\n\nSkanneren gir alarm på én tilfeldig valgt brikke. Hva er den nærmeste sannsynligheten for at brikken FAKTISK har feil?',
+    hintNote:
+      'Tenk deg 1000 brikker: 10 har faktisk feil (og gir 9 alarmer), mens 990 er feilfrie. Hvor mange falske alarmer kommer fra de 990 feilfrie brikkene — og hvor stor andel av ALLE alarmer er da ekte feil?',
     type: 'text_choice',
     textOptions: ['Omtrent 1 %', 'Omtrent 9 %', 'Omtrent 50 %', 'Omtrent 91 %'],
     correctIndex: 1,
@@ -521,6 +555,8 @@ export const IQ_QUESTIONS: IqQuestion[] = [
     title: 'Finale-matrise: Multiplikasjon, form & vinkel',
     prompt:
       'Tre regler samtidig på ekspertnivå: (1) Ytre form, (2) sammenheng mellom antall prikker i kolonne 1, 2 og 3, og (3) pilens rotasjon i både rader og kolonner. Hvilken rute (A–F) avslutter matrisen?',
+    hintNote:
+      'Sjekk de tre reglene hver for seg: (1) Hvilken ytre form mangler i rad 3? (2) Se på prikketallet i kolonne 1, 2 og 3 i rad 1 (1, 4 -> 4) og rad 2 (2, 3 -> 6) — hvilken regneoperasjon gir kolonne 3? (3) Hvor mange grader roterer pilen mot høyre per rute?',
     type: 'matrix_visual',
     matrixCells: [
       { kind: 'composite', outerShape: 'triangle', outerStyle: 'solid', dotsCount: 1, arrowDeg: 0 },

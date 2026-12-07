@@ -147,6 +147,7 @@ class GroupGamesService {
   public createLiveRoom(
     gameType: GroupGameType,
     options: {
+      roomCode?: string;
       hostName?: string;
       category?: HintQuizCategory;
       roundDurationSec?: number;
@@ -155,6 +156,8 @@ class GroupGamesService {
       turnDurationSec?: number;
       maxTurns?: number;
       scenarioId?: string;
+      lengthMode?: 'full' | 'quick';
+      isTimed?: boolean;
     } = {}
   ) {
     this.isLocalMode = false;
@@ -196,6 +199,8 @@ class GroupGamesService {
       turnDurationSec?: number;
       maxTurns?: number;
       scenarioId?: string;
+      lengthMode?: 'full' | 'quick';
+      isTimed?: boolean;
     } = {}
   ) {
     this.isLocalMode = true;
@@ -253,6 +258,20 @@ class GroupGamesService {
         activePlayerName: hostName,
         activeFactCardId: null,
         entries: [],
+      };
+    } else if (gameType === 'iq_test') {
+      const lengthMode: 'full' | 'quick' = options.lengthMode === 'quick' ? 'quick' : 'full';
+      const isTimed = options.isTimed !== false;
+      const totalQuestions = lengthMode === 'quick' ? 10 : 18;
+      const durationSec = lengthMode === 'quick' ? 15 * 60 : 25 * 60;
+      base.iqTest = {
+        lengthMode,
+        isTimed,
+        phase: 'lobby',
+        startedAt: 0,
+        totalQuestions,
+        durationSec,
+        submissions: {},
       };
     } else {
       const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === options.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
@@ -813,6 +832,111 @@ class GroupGamesService {
       return;
     }
     socialSocket.send('groupgame:er_reset', { roomCode: this.roomState.roomCode, failedOnly });
+  }
+
+  // ==================== AVANSERT IQ-TEST ====================
+  public configureIqTest(options: { lengthMode?: 'full' | 'quick'; isTimed?: boolean }) {
+    if (!this.roomState?.iqTest) return;
+    if (this.isLocalMode) {
+      const nextMode = options.lengthMode ?? this.roomState.iqTest.lengthMode;
+      const nextTimed = typeof options.isTimed === 'boolean' ? options.isTimed : this.roomState.iqTest.isTimed;
+      this.roomState = {
+        ...this.roomState,
+        iqTest: {
+          ...this.roomState.iqTest,
+          lengthMode: nextMode,
+          isTimed: nextTimed,
+          totalQuestions: nextMode === 'quick' ? 10 : 18,
+          durationSec: nextMode === 'quick' ? 15 * 60 : 25 * 60,
+        },
+      };
+      this.notifyState();
+      return;
+    }
+    socialSocket.send('groupgame:iq_configure', {
+      roomCode: this.roomState.roomCode,
+      ...options,
+    });
+  }
+
+  public startIqTest() {
+    if (!this.roomState?.iqTest) return;
+    if (this.isLocalMode) {
+      this.roomState = {
+        ...this.roomState,
+        iqTest: {
+          ...this.roomState.iqTest,
+          phase: 'playing',
+          startedAt: Date.now(),
+          submissions: {},
+        },
+      };
+      this.notifyState();
+      return;
+    }
+    socialSocket.send('groupgame:iq_start', { roomCode: this.roomState.roomCode });
+  }
+
+  public submitIqTestProgress(payload: {
+    name?: string;
+    answeredCount: number;
+    rawCorrect: number;
+    estimatedIq: number;
+    percent: number;
+    elapsedSeconds: number;
+    finished: boolean;
+  }) {
+    if (!this.roomState?.iqTest) return;
+    const profile = socialSocket.getProfile();
+    if (this.isLocalMode) {
+      const totalQuestions = this.roomState.iqTest.totalQuestions;
+      this.roomState = {
+        ...this.roomState,
+        iqTest: {
+          ...this.roomState.iqTest,
+          submissions: {
+            ...this.roomState.iqTest.submissions,
+            [profile.id]: {
+              participantId: profile.id,
+              name: payload.name || profile.name,
+              color: profile.color,
+              answeredCount: payload.answeredCount,
+              totalQuestions,
+              rawCorrect: payload.rawCorrect,
+              estimatedIq: payload.estimatedIq,
+              percent: payload.percent,
+              elapsedSeconds: payload.elapsedSeconds,
+              finished: payload.finished,
+              updatedAt: Date.now(),
+            },
+          },
+        },
+      };
+      this.notifyState();
+      return;
+    }
+    socialSocket.send('groupgame:iq_progress', {
+      roomCode: this.roomState.roomCode,
+      ...payload,
+    });
+  }
+
+  public resetIqTest() {
+    if (!this.roomState?.iqTest) return;
+    if (this.isLocalMode) {
+      this.roomState = {
+        ...this.roomState,
+        iqTest: {
+          ...this.roomState.iqTest,
+          phase: 'lobby',
+          startedAt: 0,
+          submissions: {},
+        },
+      };
+      this.notifyState();
+      return;
+    }
+    socialSocket.send('groupgame:iq_reset', { roomCode: this.roomState.roomCode });
   }
 }
 

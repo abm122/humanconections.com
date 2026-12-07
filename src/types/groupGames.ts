@@ -6,7 +6,7 @@
 import type { HintQuizCategory } from '../data/teamHintQuizData.ts';
 import type { StoryFactCard } from '../data/storyTwisterData.ts';
 
-export type GroupGameType = 'hint_quiz' | 'story_twister' | 'escape_room';
+export type GroupGameType = 'hint_quiz' | 'story_twister' | 'escape_room' | 'iq_test';
 
 export type GroupTeamColor = 'red' | 'blue' | 'emerald' | 'amber';
 
@@ -116,6 +116,30 @@ export interface EscapeRoomData {
   lastAttemptFeedback: EscapeRoomAttemptFeedback | null;
 }
 
+export interface IqTestParticipantSubmission {
+  participantId: string;
+  name: string;
+  color: string;
+  answeredCount: number;
+  totalQuestions: number;
+  rawCorrect: number;
+  estimatedIq: number;
+  percent: number;
+  elapsedSeconds: number;
+  finished: boolean;
+  updatedAt: number;
+}
+
+export interface IqTestRoomData {
+  lengthMode: 'full' | 'quick';
+  isTimed: boolean;
+  phase: 'lobby' | 'playing' | 'finished';
+  startedAt: number;
+  totalQuestions: number;
+  durationSec: number;
+  submissions: Record<string, IqTestParticipantSubmission>;
+}
+
 export interface GroupGameRoomState {
   roomCode: string;
   gameType: GroupGameType;
@@ -127,4 +151,5 @@ export interface GroupGameRoomState {
   hintQuiz?: HintQuizRoomData;
   storyTwister?: StoryTwisterRoomData;
   escapeRoom?: EscapeRoomData;
+  iqTest?: IqTestRoomData;
 }

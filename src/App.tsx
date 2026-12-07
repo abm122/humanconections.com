@@ -42,6 +42,9 @@ import { useTranslation, SupportedLanguage } from './services/i18n';
 import {
   getBingoUiTexts,
   formatMilestoneLabel,
+  formatRowFilledNotice,
+  formatBingoPressedNotice,
+  resolveBingoMilestoneFromText,
   localizeBingoPattern,
   localizeDefaultPlayerName,
   localizeServerBingoMessage,
@@ -69,6 +72,7 @@ import {
   RemoteParticipant,
   BingoTvPlayerSummary,
   HostActivityNotification,
+  RowFilledAlert,
 } from './services/remoteBingo';
 import { quizService } from './services/quizService';
 import { firebasePersistence } from './services/firebasePersistence';
@@ -219,14 +223,13 @@ interface EligibleBingoClaim {
 function getEligibleBingoClaimForPlayer(
   player: Player | undefined,
   calledBalls: CalledBall[],
-  roomClaimedMilestones: BingoMilestone[] = [],
+  _roomClaimedMilestones: BingoMilestone[] = [],
   lang: SupportedLanguage = 'nb'
 ): EligibleBingoClaim | null {
   if (!player || !player.cards || player.cards.length === 0) return null;
   const ui = getBingoUiTexts(lang);
-  const claimed = Array.from(
-    new Set<BingoMilestone>([...(player.claimedMilestones || []), ...roomClaimedMilestones])
-  );
+  // Per-player claim tracking: every participant can claim 1. rekke, 3. rekker, and Full brett independently
+  const claimed = Array.from(new Set<BingoMilestone>(player.claimedMilestones || []));
 
   let bestFullCardIdx = -1;
   let bestFullNumbers: number[] = [];
@@ -404,6 +407,9 @@ export default function App() {
   const [milestoneWinners, setMilestoneWinners] = useState<Partial<Record<BingoMilestone, string>>>(() =>
     remoteBingo.getMilestoneWinners()
   );
+  const [milestoneClaimants, setMilestoneClaimants] = useState<Partial<Record<BingoMilestone, string[]>>>(() =>
+    remoteBingo.getMilestoneClaimants()
+  );
   const [remoteParticipantsList, setRemoteParticipantsList] = useState<RemoteParticipant[]>(() =>
     remoteBingo.getConnectedRemotePlayers()
   );
@@ -511,9 +517,9 @@ export default function App() {
     setIsMemoryModalOpen(true);
   }, []);
 
-  const handleOpenIqTestGuarded = useCallback(() => {
+  const handleRequireHostAccess = useCallback(() => {
     const user = authService.getCurrentUser();
-    const isOwner = user.role === 'owner' || ownerControl.isUnlocked();
+    const isOwner = !ownerControl.isAutoUnlockSuppressed() && (user.role === 'owner' || ownerControl.isUnlocked());
     if (!user.isAuthenticated && !isOwner) {
       sounds.playClick();
       setIsAuthOpen(true);
@@ -522,35 +528,24 @@ export default function App() {
     if (!isOwner && !sessionTimer.hasPaidAccess()) {
       sounds.playClick();
       setIsVippsModalOpen(true);
-      return;
     }
-    setIsIqTestOpen(true);
   }, []);
 
   const handleOpenGroupGameGuarded = useCallback(
-    (gameType: 'hint_quiz' | 'story_twister' | 'escape_room', joinCode?: string) => {
-      const user = authService.getCurrentUser();
-      const isOwner = user.role === 'owner' || ownerControl.isUnlocked();
-      const isJoining = Boolean(joinCode && joinCode.trim());
-      if (!isJoining && !isOwner) {
-        if (!user.isAuthenticated) {
-          sounds.playClick();
-          setIsAuthOpen(true);
-          return;
-        }
-        if (!sessionTimer.hasPaidAccess()) {
-          sounds.playClick();
-          setIsVippsModalOpen(true);
-          return;
-        }
-      }
+    (gameType: 'hint_quiz' | 'story_twister' | 'escape_room' | 'iq_test', joinCode?: string) => {
+      sounds.playClick();
       setGroupGameJoinCode(joinCode ? joinCode.trim().toUpperCase() : '');
       if (gameType === 'hint_quiz') setIsHintQuizOpen(true);
       else if (gameType === 'story_twister') setIsStoryTwisterOpen(true);
-      else setIsEscapeRoomOpen(true);
+      else if (gameType === 'escape_room') setIsEscapeRoomOpen(true);
+      else setIsIqTestOpen(true);
     },
     []
   );
+
+  const handleOpenIqTestGuarded = useCallback((joinCode?: string) => {
+    handleOpenGroupGameGuarded('iq_test', joinCode);
+  }, [handleOpenGroupGameGuarded]);
   const [isSecretOwnerLoginOpen, setIsSecretOwnerLoginOpen] = useState(false);
   const [timeWarningNotice, setTimeWarningNotice] = useState<string | null>(null);
   const [sessionPlayerNames, setSessionPlayerNames] = useState<string[]>(() => [
@@ -619,8 +614,10 @@ export default function App() {
   const [activeClaimWinnerTask, setActiveClaimWinnerTask] = useState<WinnerTask | null>(null);
   const [liveBingoShoutAlert, setLiveBingoShoutAlert] = useState<{
     id: string;
+    kind?: 'row' | 'bingo';
     playerName: string;
     patternLabel: string;
+    customText?: string;
     tier: BingoMilestone;
     isMusic?: boolean;
     isFullHouse: boolean;
@@ -649,6 +646,10 @@ export default function App() {
   const isRemoteParticipant = isRemoteBingoParticipant && !isOwnerActive;
   const canHostDrawBalls =
     !isRemoteParticipant && (isOwnerActive || (authUser.isAuthenticated && sessionTimer.hasPaidAccess()));
+  const canHostGroupGames =
+    isOwnerActive || (authUser.isAuthenticated && sessionTimer.hasPaidAccess());
+  const suggestedHostCodeForGroupGames =
+    canHostGroupGames && remoteBingo.canActAsHost() ? remoteBingo.getHostCode() : '';
 
   const [paymentRequiredBanner, setPaymentRequiredBanner] = useState<string | null>(null);
 
@@ -787,6 +788,7 @@ export default function App() {
     setActiveClaimWinnerTask(null);
     setRoomClaimedMilestones([]);
     setMilestoneWinners({});
+    setMilestoneClaimants({});
     setBingoProgressionBanner(null);
     setWinnerModalTask(null);
     setCardActionNotice(null);
@@ -823,7 +825,7 @@ export default function App() {
         calledBallsRef.current
       );
       if (!localNewRoundFallbackTimerRef.current) {
-        const fallbackDelay = remoteBingo.getIsRemotePlayer() ? 6500 : 5500;
+        const fallbackDelay = 10500;
         localNewRoundFallbackTimerRef.current = window.setTimeout(() => {
           localNewRoundFallbackTimerRef.current = null;
           if (!remoteBingo.getIsRemotePlayer() && (remoteBingo.getHostCode() || remoteBingo.getCurrentRoomCode())) {
@@ -920,6 +922,7 @@ export default function App() {
       setBingoRoundNumber(remoteBingo.getRoundNumber());
       setRoomClaimedMilestones(remoteBingo.getClaimedMilestones());
       setMilestoneWinners(remoteBingo.getMilestoneWinners());
+      setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
       setHostNotificationsList(remoteBingo.getHostNotifications());
     });
 
@@ -1051,19 +1054,28 @@ export default function App() {
       isFullHouse: boolean,
       timestamp: number,
       id?: string,
-      isMusic?: boolean
+      isMusic?: boolean,
+      kind: 'row' | 'bingo' = 'bingo'
     ) => {
       const curLang = langRef.current;
       const patternLabel = formatMilestoneLabel(tier, curLang);
-      if (isFullHouse) {
+      const customText =
+        kind === 'row'
+          ? formatRowFilledNotice(playerName, tier, curLang)
+          : formatBingoPressedNotice(playerName, tier, curLang);
+      if (kind === 'row') {
+        sounds.playLineComplete();
+      } else if (isFullHouse) {
         sounds.playBingoWin();
       } else {
         sounds.playLineComplete();
       }
       setLiveBingoShoutAlert({
-        id: id || `${playerName}-${tier}-${timestamp}`,
+        id: id || `${kind}-${playerName}-${tier}-${timestamp}`,
+        kind,
         playerName,
         patternLabel,
+        customText,
         tier,
         isMusic,
         isFullHouse,
@@ -1078,15 +1090,19 @@ export default function App() {
       }, 7500);
     };
 
+    const unsubRowFilled = remoteBingo.onRowFilled((alert: RowFilledAlert) => {
+      const localizedName = localizeDefaultPlayerName(alert.playerName, langRef.current);
+      setHostNotificationsList(remoteBingo.getHostNotifications());
+      triggerLiveShoutToast(localizedName, alert.milestone, alert.isFullHouse, alert.timestamp, alert.alertId, false, 'row');
+    });
+
     const unsubRemoteClaim = remoteBingo.onClaim((claim) => {
       setRemoteBingoClaim(claim);
-      const tier: BingoMilestone = claim.milestone
-        ? claim.milestone
-        : claim.isFullHouse || /fullbrett|fullt?\s*brett/i.test(claim.pattern)
-        ? 'fullbrett'
-        : /3\s*\.?\s*rekke/i.test(claim.pattern)
-        ? 'line3'
-        : 'line1';
+      const tier: BingoMilestone = resolveBingoMilestoneFromText(
+        claim.pattern,
+        claim.isFullHouse,
+        claim.milestone
+      );
       const isFullHouse = Boolean(claim.isFullHouse) || tier === 'fullbrett';
       if (Array.isArray(claim.claimedMilestones)) {
         setRoomClaimedMilestones(claim.claimedMilestones);
@@ -1102,8 +1118,18 @@ export default function App() {
       if (claim.milestoneWinners) {
         setMilestoneWinners(claim.milestoneWinners);
       }
+      if (claim.milestoneClaimants) {
+        setMilestoneClaimants(claim.milestoneClaimants);
+      } else {
+        setMilestoneClaimants((prev) => {
+          const existing = prev[tier] || [];
+          if (existing.some((n) => n.trim().toLowerCase() === claim.playerName.trim().toLowerCase())) {
+            return prev;
+          }
+          return { ...prev, [tier]: [...existing, claim.playerName] };
+        });
+      }
       const curUi = getBingoUiTexts(langRef.current);
-      const tierText = formatMilestoneLabel(tier, langRef.current);
       const nextText = isFullHouse
         ? `🔄 ${curUi.newRoundStartsSoon}`
         : tier === 'line3'
@@ -1111,13 +1137,13 @@ export default function App() {
         : `➡️ ${curUi.continuesToLine3}`;
       const localizedClaimName = localizeDefaultPlayerName(claim.playerName, langRef.current);
       setBingoProgressionBanner(
-        `🏆 ${localizedClaimName} ${curUi.shoutedBannerPrefix} ${tierText} ${curUi.shoutedBannerSuffix} ${nextText}`.trim()
+        `${formatBingoPressedNotice(localizedClaimName, tier, langRef.current)} ${nextText}`.trim()
       );
       setHostNotificationsList(remoteBingo.getHostNotifications());
-      triggerLiveShoutToast(localizedClaimName, tier, isFullHouse, claim.timestamp, claim.claimId, false);
+      triggerLiveShoutToast(localizedClaimName, tier, isFullHouse, claim.timestamp, claim.claimId, false, 'bingo');
 
       if (isFullHouse && !localNewRoundFallbackTimerRef.current) {
-        const delayMs = remoteBingo.getIsRemotePlayer() ? 6500 : 5500;
+        const delayMs = 10500;
         localNewRoundFallbackTimerRef.current = window.setTimeout(() => {
           localNewRoundFallbackTimerRef.current = null;
           if (!remoteBingo.getIsRemotePlayer() && (remoteBingo.getHostCode() || remoteBingo.getCurrentRoomCode())) {
@@ -1138,16 +1164,14 @@ export default function App() {
     });
 
     const unsubMusicClaim = musicBingoService.onClaim((claim) => {
-      const tier: BingoMilestone = claim.milestone
-        ? claim.milestone
-        : claim.isFullHouse || /fullt?\s*brett|fullbrett/i.test(claim.pattern)
-        ? 'fullbrett'
-        : /3\s*\.?\s*rekke/i.test(claim.pattern)
-        ? 'line3'
-        : 'line1';
+      const tier: BingoMilestone = resolveBingoMilestoneFromText(
+        claim.pattern,
+        claim.isFullHouse,
+        claim.milestone
+      );
       const isFullHouse = Boolean(claim.isFullHouse) || tier === 'fullbrett';
       const localizedMusicWinner = localizeDefaultPlayerName(claim.playerName, langRef.current);
-      triggerLiveShoutToast(localizedMusicWinner, tier, isFullHouse, claim.timestamp, claim.claimId, true);
+      triggerLiveShoutToast(localizedMusicWinner, tier, isFullHouse, claim.timestamp, claim.claimId, true, 'bingo');
       setHostNotificationsList(remoteBingo.getHostNotifications());
       setRemoteBingoClaim({
         claimId: claim.claimId,
@@ -1291,6 +1315,7 @@ export default function App() {
 
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', handleResize);
+      window.addEventListener('orientationchange', handleResize);
       document.addEventListener('mousedown', handleClickOutsideTools);
       window.addEventListener('keydown', handleGlobalSecretKey);
       const urlParams = new URLSearchParams(window.location.search);
@@ -1347,11 +1372,17 @@ export default function App() {
           setPendingJoinCode(cleanInviteCode);
           if (gameTarget === 'bingo' || gameTarget === 'remote') {
             setIsRemoteBingoOpen(true);
-          } else if (gameTarget === 'hint_quiz' || gameTarget === 'story_twister' || gameTarget === 'escape_room') {
+          } else if (
+            gameTarget === 'hint_quiz' ||
+            gameTarget === 'story_twister' ||
+            gameTarget === 'escape_room' ||
+            gameTarget === 'iq_test'
+          ) {
             setGroupGameJoinCode(cleanInviteCode);
             if (gameTarget === 'hint_quiz') setIsHintQuizOpen(true);
             else if (gameTarget === 'story_twister') setIsStoryTwisterOpen(true);
-            else setIsEscapeRoomOpen(true);
+            else if (gameTarget === 'escape_room') setIsEscapeRoomOpen(true);
+            else setIsIqTestOpen(true);
           } else if (gameTarget === 'quiz') {
             setQuizInitialEdition(validEdition);
             setQuizInitialTab('join');
@@ -1364,7 +1395,8 @@ export default function App() {
                   setGroupGameJoinCode(cleanInviteCode);
                   if (ggInfo.gameType === 'hint_quiz') setIsHintQuizOpen(true);
                   else if (ggInfo.gameType === 'story_twister') setIsStoryTwisterOpen(true);
-                  else setIsEscapeRoomOpen(true);
+                  else if (ggInfo.gameType === 'escape_room') setIsEscapeRoomOpen(true);
+                  else setIsIqTestOpen(true);
                   return;
                 }
                 const r = await fetch(`/api/rooms/validate?type=any&code=${encodeURIComponent(cleanInviteCode)}`, {
@@ -1539,6 +1571,7 @@ export default function App() {
       unsubOwner();
       unsubAuth();
       unsubSession();
+      unsubRowFilled();
       unsubRemoteClaim();
       unsubMusicClaim();
       unsubMusicNewRound();
@@ -1555,6 +1588,7 @@ export default function App() {
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('resize', handleResize);
+        window.removeEventListener('orientationchange', handleResize);
         document.removeEventListener('mousedown', handleClickOutsideTools);
         window.removeEventListener('keydown', handleGlobalSecretKey);
       }
@@ -1888,6 +1922,7 @@ export default function App() {
     setIsAutoCalling(false);
     setRoomClaimedMilestones([]);
     setMilestoneWinners({});
+    setMilestoneClaimants({});
     setBingoProgressionBanner(null);
 
     setScreen('PLAYING');
@@ -1949,6 +1984,7 @@ export default function App() {
     setIsRemoteBingoParticipant(true);
     setRoomClaimedMilestones(remoteBingo.getClaimedMilestones());
     setMilestoneWinners(remoteBingo.getMilestoneWinners());
+    setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
     setPlayers([remotePlayer]);
     setActivePlayerIndex(0);
     setScreen('PLAYING');
@@ -2026,43 +2062,56 @@ export default function App() {
     }
 
     // Evaluate verified lines per card (no automatic BINGO claim — player must press Rop BINGO! physically)
+    const prevLinesCompleted = player.linesCompleted || 0;
+    const prevHasFull = player.cards.some((c) => evaluateBoardWins(c, calledBalls).isFullHouse && prevLinesCompleted >= 12);
     let bestCardLines = 0;
+    let bestIsFullHouse = false;
     player.cards.forEach((c) => {
       const res = evaluateBoardWins(c, calledBalls);
       if (res.completedLines > bestCardLines) {
         bestCardLines = res.completedLines;
+      }
+      if (res.isFullHouse) {
+        bestIsFullHouse = true;
       }
     });
 
     player.linesCompleted = bestCardLines;
 
     const unlockedClaim = getEligibleBingoClaimForPlayer(player, calledBalls, roomClaimedMilestones, lang);
-    if (unlockedClaim && willBeMarked) {
+    const crossedThreshold =
+      willBeMarked &&
+      ((!prevHasFull && bestIsFullHouse) ||
+        (prevLinesCompleted < 3 && bestCardLines >= 3) ||
+        (prevLinesCompleted < 1 && bestCardLines >= 1));
+
+    if (crossedThreshold) {
+      const rowTier: BingoMilestone = bestIsFullHouse ? 'fullbrett' : bestCardLines >= 3 ? 'line3' : 'line1';
+      remoteBingo.emitLocalRowFilledAlert(player.name, bestCardLines, bestIsFullHouse);
+      sounds.playLineComplete();
+      particleRef.current?.burst(window.innerWidth / 2, window.innerHeight * 0.4, 20);
+      showCardActionNotice(
+        `${formatRowFilledNotice(localizeDefaultPlayerName(player.name, lang), rowTier, lang)}${unlockedClaim ? ` — ${unlockedClaim.label}` : ''}`,
+        'ready'
+      );
+    } else if (unlockedClaim && willBeMarked) {
       sounds.playLineComplete();
       particleRef.current?.burst(window.innerWidth / 2, window.innerHeight * 0.4, 20);
       showCardActionNotice(
         `✨ ${localizeBingoPattern(unlockedClaim.pattern, lang)} — ${unlockedClaim.label}`,
         'ready'
       );
-    } else if (!unlockedClaim && willBeMarked && bestCardLines >= 1) {
-      if (bestCardLines >= 3 && roomClaimedMilestones.includes('line3') && !roomClaimedMilestones.includes('fullbrett')) {
-        showCardActionNotice(
-          `🔒 ${ui.milestoneLine3} ${ui.claimedBy} — ${ui.continuesToFullbrett}`,
-          'warn'
-        );
-      } else if (bestCardLines >= 1 && bestCardLines < 3 && roomClaimedMilestones.includes('line1')) {
-        showCardActionNotice(
-          `🔒 ${ui.milestoneLine1} ${ui.claimedBy} — ${ui.continuesToLine3}`,
-          'warn'
-        );
-      }
     }
 
-    if (remoteBingo.getIsRemotePlayer()) {
+    if (
+      remoteBingo.getIsRemotePlayer() ||
+      remoteBingo.getIsHost() ||
+      Boolean(remoteBingo.getCurrentRoomCode() || remoteBingo.getHostCode())
+    ) {
       remoteBingo.sendRemotePlayerProgress({
         playerName: player.name,
         linesCompleted: bestCardLines,
-        hasBingo: player.hasBingo,
+        hasBingo: player.hasBingo || bestIsFullHouse,
         avatarColor: player.avatarColor,
       });
     }
@@ -2070,7 +2119,7 @@ export default function App() {
     setPlayers(currentPlayers);
   };
 
-  // Physical BINGO ROP button handler — strictly gated to verified & unlocked 1. rekke, 3. rekker, or Full brett
+  // Physical BINGO ROP button handler — every participant can claim their own 1. rekke, 3. rekker, or Full brett
   const handlePhysicalBingoCall = (targetPlayerIndex?: number) => {
     const pIdx = targetPlayerIndex !== undefined ? targetPlayerIndex : activePlayerIndex;
     const player = players[pIdx] || players[0];
@@ -2078,26 +2127,13 @@ export default function App() {
 
     if (!player || !eligible) {
       sounds.playClick();
-      if (roomClaimedMilestones.includes('line3') && !roomClaimedMilestones.includes('fullbrett')) {
-        showCardActionNotice(
-          `🔒 ${ui.milestoneLine3} ${ui.claimedBy} — ${ui.continuesToFullbrett}`,
-          'warn'
-        );
-      } else if (roomClaimedMilestones.includes('line1') && !roomClaimedMilestones.includes('line3')) {
-        showCardActionNotice(
-          `🔒 ${ui.milestoneLine1} ${ui.claimedBy} — ${ui.continuesToLine3}`,
-          'warn'
-        );
-      } else {
-        showCardActionNotice(
-          `🔒 ${ui.noEligibleLineYet}`,
-          'warn'
-        );
-      }
+      showCardActionNotice(
+        `🔒 ${ui.noEligibleLineYet}`,
+        'warn'
+      );
       return;
     }
 
-    // Lock this milestone across the entire session/room so no other participant can claim the same tier
     const nextRoomMilestones = new Set<BingoMilestone>(roomClaimedMilestones);
     nextRoomMilestones.add(eligible.milestone);
     if (eligible.milestone === 'line3' || eligible.milestone === 'fullbrett') {
@@ -2107,7 +2143,28 @@ export default function App() {
       nextRoomMilestones.add('line3');
     }
     setRoomClaimedMilestones(Array.from(nextRoomMilestones));
-    setMilestoneWinners((prev) => ({ ...prev, [eligible.milestone]: player.name }));
+    setMilestoneWinners((prev) => ({
+      ...prev,
+      [eligible.milestone]: prev[eligible.milestone] || player.name,
+    }));
+    setMilestoneClaimants((prev) => {
+      const next = { ...prev };
+      const addClaimant = (tierKey: BingoMilestone) => {
+        const list = next[tierKey] ? [...(next[tierKey] as string[])] : [];
+        if (!list.some((n) => n.trim().toLowerCase() === player.name.trim().toLowerCase())) {
+          list.push(player.name);
+        }
+        next[tierKey] = list;
+      };
+      addClaimant(eligible.milestone);
+      if (eligible.milestone === 'line3' || eligible.milestone === 'fullbrett') {
+        addClaimant('line1');
+      }
+      if (eligible.milestone === 'fullbrett') {
+        addClaimant('line3');
+      }
+      return next;
+    });
 
     const updatedPlayers = players.map((p, idx) => {
       if (idx !== (targetPlayerIndex !== undefined ? targetPlayerIndex : players.indexOf(player))) {
@@ -2130,7 +2187,11 @@ export default function App() {
     setPlayers(updatedPlayers);
     setCardActionNotice(null);
 
-    if (remoteBingo.getIsRemotePlayer()) {
+    if (
+      remoteBingo.getIsRemotePlayer() ||
+      remoteBingo.getIsHost() ||
+      Boolean(remoteBingo.getCurrentRoomCode() || remoteBingo.getHostCode())
+    ) {
       remoteBingo.sendRemotePlayerProgress({
         playerName: player.name,
         linesCompleted: player.linesCompleted,
@@ -2139,6 +2200,28 @@ export default function App() {
       });
     }
 
+    const localizedPlayerName = localizeDefaultPlayerName(player.name, lang);
+    const showLocalShoutToast = () => {
+      const patternLabel = formatMilestoneLabel(eligible.milestone, lang);
+      setLiveBingoShoutAlert({
+        id: `local-${player.name}-${eligible.milestone}-${Date.now()}`,
+        kind: 'bingo',
+        playerName: localizedPlayerName,
+        patternLabel,
+        customText: formatBingoPressedNotice(localizedPlayerName, eligible.milestone, lang),
+        tier: eligible.milestone,
+        isFullHouse: eligible.isFullHouse,
+        timestamp: Date.now(),
+      });
+      if (liveShoutTimerRef.current) {
+        window.clearTimeout(liveShoutTimerRef.current);
+      }
+      liveShoutTimerRef.current = window.setTimeout(() => {
+        setLiveBingoShoutAlert(null);
+        liveShoutTimerRef.current = null;
+      }, 7500);
+    };
+
     if (eligible.isFullHouse) {
       sounds.playBingoWin();
       sounds.speakWin(true);
@@ -2146,12 +2229,15 @@ export default function App() {
       ownerControl.recordBingoWon();
       particleRef.current?.celebrateBingo();
       socialSocket.broadcastAchievement(`${player.name} — ${ui.milestoneFullbrett} BINGO!`);
+      showLocalShoutToast();
       const handledOnlineOrBigScreen = triggerFullbrettClaimAndRound(
         player.name,
         eligible.cardIndex,
         eligible.confirmedNumbers
       );
       if (!handledOnlineOrBigScreen) {
+        remoteBingo.recordBingoActivityLocal(player.name, eligible.milestone, eligible.pattern);
+        setHostNotificationsList(remoteBingo.getHostNotifications());
         setTimeout(() => {
           setScreen('VICTORY');
         }, 700);
@@ -2168,10 +2254,10 @@ export default function App() {
         eligible.milestone === 'line3'
           ? `➡️ ${ui.continuesToFullbrett}`
           : `➡️ ${ui.continuesToLine3}`;
-      const tierText = formatMilestoneLabel(eligible.milestone, lang);
       setBingoProgressionBanner(
-        `🏆 ${player.name} ${ui.shoutedBannerPrefix} ${tierText} ${ui.shoutedBannerSuffix} ${nextTargetText}`.trim()
+        `${formatBingoPressedNotice(localizedPlayerName, eligible.milestone, lang)} ${nextTargetText}`.trim()
       );
+      showLocalShoutToast();
 
       const inRoom = Boolean(
         remoteBingo.getCurrentRoomCode() ||
@@ -2269,9 +2355,12 @@ export default function App() {
     }
     setRoomClaimedMilestones([]);
     setMilestoneWinners({});
+    setMilestoneClaimants({});
     setBingoProgressionBanner(null);
     setPlayers([]);
     setActivePlayerIndex(0);
+    userPickedPlayScreenRef.current = false;
+    setScreenDevice(detectPlayDeviceFromWidth());
     setScreen('TITLE');
   };
 
@@ -2294,28 +2383,46 @@ export default function App() {
   }
 
   return (
-    <div className="relative min-h-screen w-full flex flex-col justify-between overflow-x-clip bg-[#120b06] text-amber-50">
+    <div className="relative min-h-[100dvh] w-full flex flex-col justify-between overflow-x-clip bg-[#120b06] text-amber-50">
       {/* 60fps Particle & Confetti Canvas */}
       <ParticleCanvas ref={particleRef} />
 
-      {/* High-Priority Live BINGO Shout Banner (visible even over open Host/Participant modals) */}
+      {/* High-Priority Live Row-Filled & BINGO Shout Banner (visible even over open Host/Participant modals) */}
       {liveBingoShoutAlert && (
         <div
           role="alert"
-          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[80] w-[94%] max-w-xl px-4 py-3 rounded-2xl shadow-2xl border-2 border-white flex items-center justify-between gap-3 animate-bounce ${
-            liveBingoShoutAlert.isFullHouse
-              ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-rose-400 text-slate-950'
-              : 'bg-gradient-to-r from-emerald-400 via-teal-400 to-amber-300 text-slate-950'
+          dir="auto"
+          className={`fixed top-3 sm:top-4 left-1/2 -translate-x-1/2 z-[80] w-[94%] max-w-2xl px-3.5 sm:px-4 py-3 rounded-2xl shadow-2xl border-2 border-white flex items-center justify-between gap-3 ${
+            liveBingoShoutAlert.kind === 'row'
+              ? 'bg-gradient-to-r from-emerald-400 via-cyan-300 to-teal-400 text-slate-950'
+              : liveBingoShoutAlert.isFullHouse
+              ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-rose-400 text-slate-950 animate-bounce'
+              : 'bg-gradient-to-r from-amber-400 via-emerald-300 to-amber-300 text-slate-950'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="text-2xl shrink-0">{liveBingoShoutAlert.isMusic ? '🎵' : liveBingoShoutAlert.isFullHouse ? '🏆' : '📣'}</span>
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <span className="text-2xl shrink-0">
+              {liveBingoShoutAlert.kind === 'row'
+                ? '🔔'
+                : liveBingoShoutAlert.isMusic
+                ? '🎵'
+                : liveBingoShoutAlert.isFullHouse
+                ? '🏆'
+                : '📣'}
+            </span>
             <div className="min-w-0">
-              <div className="font-heading font-black text-xs sm:text-sm truncate">
-                {localizeDefaultPlayerName(liveBingoShoutAlert.playerName, lang)} {ui.shoutedBannerPrefix} {liveBingoShoutAlert.patternLabel} {ui.shoutedBannerSuffix}
+              <div className="font-heading font-black text-xs sm:text-sm leading-snug break-words">
+                {liveBingoShoutAlert.customText ||
+                  formatBingoPressedNotice(
+                    localizeDefaultPlayerName(liveBingoShoutAlert.playerName, lang),
+                    liveBingoShoutAlert.tier,
+                    lang
+                  )}
               </div>
-              <div className="text-[11px] font-extrabold opacity-90 truncate">
-                {liveBingoShoutAlert.isFullHouse
+              <div className="text-[11px] font-extrabold opacity-90 leading-snug break-words">
+                {liveBingoShoutAlert.kind === 'row'
+                  ? ui.physicalConfirmHint
+                  : liveBingoShoutAlert.isFullHouse
                   ? ui.newRoundStartsSoon
                   : liveBingoShoutAlert.tier === 'line3'
                   ? ui.continuesToFullbrett
@@ -2457,7 +2564,7 @@ export default function App() {
           onOpenHintQuiz={() => handleOpenGroupGameGuarded('hint_quiz')}
           onOpenStoryTwister={() => handleOpenGroupGameGuarded('story_twister')}
           onOpenEscapeRoom={() => handleOpenGroupGameGuarded('escape_room')}
-          onOpenIqTest={handleOpenIqTestGuarded}
+          onOpenIqTest={() => handleOpenIqTestGuarded()}
           onOpenPrivacy={() => setIsPrivacyOpen(true)}
           onQuickJoinWithCode={(code, target) => {
             const clean = code.trim().toUpperCase();
@@ -2518,12 +2625,12 @@ export default function App() {
           ? evaluateBoardWins(activeCardForEval, calledBalls)
           : null;
         const claimedMilestones = Array.from(
-          new Set<BingoMilestone>([...(activePlayer?.claimedMilestones || []), ...roomClaimedMilestones])
+          new Set<BingoMilestone>(activePlayer?.claimedMilestones || [])
         );
         const completedLinesCount = activeCardWinEval?.completedLines || 0;
 
         return (
-        <div className="relative min-h-screen w-full flex flex-col justify-start px-2.5 py-2.5 sm:px-5 sm:py-3.5 overflow-x-clip pb-32 sm:pb-16">
+        <div className="relative min-h-[100dvh] w-full flex flex-col justify-start px-2.5 py-2.5 sm:px-5 sm:py-3.5 overflow-x-clip pb-32 sm:pb-16">
           {/* Ambient Table Background with generated asset */}
           <div
             className="fixed inset-0 bg-cover bg-center opacity-25 mix-blend-luminosity pointer-events-none filter blur-xs"
@@ -2565,6 +2672,8 @@ export default function App() {
               <button
                 onClick={() => {
                   sounds.playClick();
+                  userPickedPlayScreenRef.current = false;
+                  setScreenDevice(detectPlayDeviceFromWidth());
                   setScreen('TITLE');
                 }}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/60 hover:bg-black/80 border border-amber-500/40 text-amber-200 text-xs font-bold transition-all cursor-pointer shadow whitespace-nowrap"
@@ -3158,7 +3267,7 @@ export default function App() {
             {/* Shared Milestones + Strictly Gated Physical BINGO ROP Card (No extra Trekk bar above!) */}
             {(() => {
               const milestonePanel = activePlayer ? (
-                <div className="w-full p-2.5 sm:p-3 rounded-2xl bg-[#140d07]/95 border border-amber-400/35 shadow-xl space-y-2">
+                <div dir="auto" className="w-full p-2.5 sm:p-3 rounded-2xl bg-[#140d07]/95 border border-amber-400/35 shadow-xl space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="text-[11px] font-heading font-black uppercase tracking-wider text-amber-300">
                       🎯 {ui.remoteMilestonesStatus}
@@ -3186,36 +3295,38 @@ export default function App() {
                           ready: Boolean(activeCardWinEval?.isFullHouse) && !claimedMilestones.includes('fullbrett'),
                           progress: activeCardWinEval?.isFullHouse ? '25/25' : `${completedLinesCount}/12`,
                         },
-                      ].map((m) => (
-                        <div
-                          key={m.id}
-                          className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
-                            m.done
-                              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                              : m.ready
-                              ? 'bg-amber-400/25 border-amber-300 text-amber-100 animate-pulse'
-                              : 'bg-white/5 border-white/10 text-amber-200/75'
-                          }`}
-                        >
-                          <span>{m.done ? '✓' : m.ready ? '🔔' : '•'}</span>
-                          <span>{m.label}</span>
-                          {m.done && milestoneWinners[m.id] ? (
-                            <span className="text-[10px] font-black text-emerald-100/90 truncate max-w-[75px]">
-                              ({localizeDefaultPlayerName(milestoneWinners[m.id] || '', lang)})
-                            </span>
-                          ) : !m.done ? (
-                            <span className="font-mono text-[10px] opacity-80 tabular-nums">({m.progress})</span>
-                          ) : null}
-                        </div>
-                      ))}
+                      ].map((m) => {
+                        const claimantsForTier = milestoneClaimants[m.id] || [];
+                        return (
+                          <div
+                            key={m.id}
+                            className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
+                              m.done
+                                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                                : m.ready
+                                ? 'bg-amber-400/25 border-amber-300 text-amber-100 animate-pulse'
+                                : 'bg-white/5 border-white/10 text-amber-200/75'
+                            }`}
+                          >
+                            <span>{m.done ? '✓' : m.ready ? '🔔' : '•'}</span>
+                            <span className="whitespace-nowrap">{m.label}</span>
+                            <span className="font-mono text-[10px] opacity-85 tabular-nums">({m.progress})</span>
+                            {claimantsForTier.length > 0 && (
+                              <span className="px-1 rounded bg-emerald-400/25 text-emerald-100 text-[9px] font-black">
+                                👥{claimantsForTier.length}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20">
-                    <span className="text-[10px] text-amber-200/70 leading-tight">
-                      {roomClaimedMilestones.includes('line3') && !roomClaimedMilestones.includes('fullbrett')
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20">
+                    <span className="text-[10px] text-amber-200/80 leading-tight min-w-0 flex-1">
+                      {claimedMilestones.includes('line3') && !claimedMilestones.includes('fullbrett')
                         ? ui.continuesToFullbrett
-                        : roomClaimedMilestones.includes('line1') && !roomClaimedMilestones.includes('line3')
+                        : claimedMilestones.includes('line1') && !claimedMilestones.includes('line3')
                         ? ui.continuesToLine3
                         : ui.physicalConfirmHint}
                     </span>
@@ -3234,9 +3345,9 @@ export default function App() {
                       <span>
                         {eligibleBingoClaim
                           ? eligibleBingoClaim.label
-                          : roomClaimedMilestones.includes('line3')
+                          : completedLinesCount >= 3 && !claimedMilestones.includes('fullbrett')
                           ? `${ui.pressBingoBtn} (${ui.milestoneFullbrett})`
-                          : roomClaimedMilestones.includes('line1')
+                          : completedLinesCount >= 1 && !claimedMilestones.includes('line3')
                           ? `${ui.pressBingoBtn} (${ui.milestoneLine3})`
                           : ui.pressBingoBtn}
                       </span>
@@ -3380,6 +3491,40 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Persistent Language-Safe Organizer Row Overview: 1. rekke | 3. rekker | Full brett */}
+                  <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
+                      const tierLabel = formatMilestoneLabel(tier, lang);
+                      const claimants = milestoneClaimants[tier] || (milestoneWinners[tier] ? [milestoneWinners[tier] as string] : []);
+                      const hasClaimants = claimants.length > 0;
+                      return (
+                        <div
+                          key={tier}
+                          className={`p-2.5 rounded-xl border flex flex-col gap-1 min-w-0 ${
+                            hasClaimants
+                              ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100'
+                              : 'bg-black/45 border-amber-500/25 text-amber-200/80'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="text-xs font-heading font-black flex items-center gap-1 min-w-0">
+                              <span>{tier === 'fullbrett' ? '🏆' : '🎯'}</span>
+                              <span className="break-words">{tierLabel}</span>
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-md bg-black/50 border border-white/15 font-mono text-[10px] font-black shrink-0">
+                              {claimants.length} {ui.pressBingoBtn.split(' ')[0]}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-amber-100/85 break-words leading-snug">
+                            {claimants.length > 0
+                              ? claimants.map((n) => localizeDefaultPlayerName(n, lang)).join(', ')
+                              : '—'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {/* Ranked Standings of ALL Players in Room */}
                     <div className="p-3 rounded-xl bg-black/45 border border-white/10 space-y-2">
@@ -3506,14 +3651,17 @@ export default function App() {
                         {hostNotificationsList.slice(0, 8).map((hn) => (
                           <div
                             key={hn.id}
+                            dir="auto"
                             className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
                               hn.type === 'bingo'
                                 ? 'bg-amber-500/20 border-amber-400/50 text-amber-100 font-bold'
+                                : hn.type === 'row'
+                                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100 font-bold'
                                 : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100'
                             }`}
                           >
-                            <span className="truncate">
-                              {hn.type === 'bingo' ? '🏆' : '👋'} {hn.detail}
+                            <span className="break-words min-w-0">
+                              {hn.type === 'bingo' ? '🏆' : hn.type === 'row' ? '🔔' : '👋'} {localizeServerBingoMessage(hn.detail, lang)}
                             </span>
                             <span className="text-[10px] text-amber-200/70 shrink-0">
                               {hn.gameLabel} · {new Date(hn.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -3531,12 +3679,16 @@ export default function App() {
                   {/* Pass & Play switcher */}
                   {players.length > 1 && (
                     <div className="flex items-center gap-2 mb-3 bg-black/40 p-1.5 rounded-xl border border-amber-500/20 flex-wrap justify-center">
-                      {players.map((p, idx) => (
+                      {players.map((p, idx) => {
+                        const playerReadyBingo = getEligibleBingoClaimForPlayer(p, calledBalls, roomClaimedMilestones, lang);
+                        return (
                         <div
                           key={p.id}
                           className={`group flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-heading font-bold transition-all ${
                             activePlayerIndex === idx
                               ? 'bg-amber-400 text-slate-950 shadow-md'
+                              : playerReadyBingo
+                              ? 'bg-emerald-500/25 border border-emerald-400 text-emerald-100 animate-pulse'
                               : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
                           }`}
                         >
@@ -3547,7 +3699,7 @@ export default function App() {
                             }}
                             className="cursor-pointer"
                           >
-                            {localizeDefaultPlayerName(p.name, lang)} {p.hasBingo && '🏆'}
+                            {localizeDefaultPlayerName(p.name, lang)} {p.hasBingo ? '🏆' : playerReadyBingo ? '🔔' : ''}
                           </button>
                           <button
                             onClick={(e) => {
@@ -3563,7 +3715,8 @@ export default function App() {
                             ✏️
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -3768,10 +3921,6 @@ export default function App() {
                         <span className="truncate">
                           {eligibleBingoClaim
                             ? eligibleBingoClaim.label
-                            : roomClaimedMilestones.includes('line3')
-                            ? `🔒 ${ui.milestoneFullbrett}`
-                            : roomClaimedMilestones.includes('line1')
-                            ? `🔒 ${ui.milestoneLine3}`
                             : `🔒 ${ui.pressBingoBtn}`}
                         </span>
                       </button>
@@ -3837,12 +3986,12 @@ export default function App() {
 
               // DESKTOP / PC / TV SPLIT VIEW
               return (
-                <div className="w-full flex flex-col md:flex-row items-start gap-4 lg:gap-6">
+                <div className="w-full flex flex-col lg:flex-row items-start gap-4 lg:gap-6">
                   <aside
-                    className={`w-full shrink-0 md:sticky md:top-3 self-start md:max-h-[calc(100vh-1.5rem)] md:overflow-y-auto no-scrollbar space-y-2.5 z-20 ${
+                    className={`w-full shrink-0 lg:sticky lg:top-3 self-start lg:max-h-[calc(100dvh-1.5rem)] lg:overflow-y-auto no-scrollbar space-y-2.5 z-20 ${
                       screenDevice === 'big_screen'
-                        ? 'md:w-[430px] lg:w-[500px] xl:w-[580px]'
-                        : 'md:w-[390px] lg:w-[440px] xl:w-[480px]'
+                        ? 'lg:w-[460px] xl:w-[540px] 2xl:w-[600px]'
+                        : 'lg:w-[390px] xl:w-[450px]'
                     }`}
                   >
                     <BallCageCanvas
@@ -3986,6 +4135,8 @@ export default function App() {
               <button
                 onClick={() => {
                   sounds.playClick();
+                  userPickedPlayScreenRef.current = false;
+                  setScreenDevice(detectPlayDeviceFromWidth());
                   setScreen('TITLE');
                 }}
                 className="w-full py-2 text-xs text-amber-400/70 hover:text-amber-200 cursor-pointer transition-colors"
@@ -4087,7 +4238,11 @@ export default function App() {
       {/* Audience TV & Projector Presentation Screen */}
       <AudienceDisplayModal
         isOpen={isAudienceOpen}
-        onClose={() => setIsAudienceOpen(false)}
+        onClose={() => {
+          setIsAudienceOpen(false);
+          userPickedPlayScreenRef.current = false;
+          setScreenDevice(detectPlayDeviceFromWidth());
+        }}
         calledBalls={calledBalls}
         uncalledBalls={uncalledBalls}
         onDrawNextBall={handleDrawNextBallForAudience}
@@ -4431,6 +4586,9 @@ export default function App() {
         isOpen={isHintQuizOpen}
         initialRoomCode={groupGameJoinCode}
         initialPlayerName={authUser.name}
+        canHost={canHostGroupGames}
+        suggestedHostCode={suggestedHostCodeForGroupGames}
+        onRequireHostAccess={handleRequireHostAccess}
         onClose={() => {
           setIsHintQuizOpen(false);
           setGroupGameJoinCode('');
@@ -4442,6 +4600,9 @@ export default function App() {
         isOpen={isStoryTwisterOpen}
         initialRoomCode={groupGameJoinCode}
         initialPlayerName={authUser.name}
+        canHost={canHostGroupGames}
+        suggestedHostCode={suggestedHostCodeForGroupGames}
+        onRequireHostAccess={handleRequireHostAccess}
         onClose={() => {
           setIsStoryTwisterOpen(false);
           setGroupGameJoinCode('');
@@ -4453,6 +4614,9 @@ export default function App() {
         isOpen={isEscapeRoomOpen}
         initialRoomCode={groupGameJoinCode}
         initialPlayerName={authUser.name}
+        canHost={canHostGroupGames}
+        suggestedHostCode={suggestedHostCodeForGroupGames}
+        onRequireHostAccess={handleRequireHostAccess}
         onClose={() => {
           setIsEscapeRoomOpen(false);
           setGroupGameJoinCode('');
@@ -4462,7 +4626,15 @@ export default function App() {
       {/* 11. Avansert IQ-Test */}
       <IqTestModal
         isOpen={isIqTestOpen}
-        onClose={() => setIsIqTestOpen(false)}
+        initialRoomCode={groupGameJoinCode}
+        initialPlayerName={authUser.name}
+        canHost={canHostGroupGames}
+        suggestedHostCode={suggestedHostCodeForGroupGames}
+        onRequireHostAccess={handleRequireHostAccess}
+        onClose={() => {
+          setIsIqTestOpen(false);
+          setGroupGameJoinCode('');
+        }}
       />
 
       {/* Avstandsbingo Modal (delta med spillkode eller vis vertskode) */}
