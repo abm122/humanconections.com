@@ -23,18 +23,31 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
   onOpenFeedback,
 }) => {
   const [settings, setSettings] = useState(() => monetization.getSettings());
+  const [isInTrialCooldown, setIsInTrialCooldown] = useState(() => sessionTimer.isInTrialCooldown());
+  const [trialCooldownRemaining, setTrialCooldownRemaining] = useState(() =>
+    sessionTimer.getFormattedTrialCooldown()
+  );
 
   React.useEffect(() => {
     const unsub = monetization.subscribe(() => {
       setSettings(monetization.getSettings());
     });
-    return () => unsub();
+    const unsubSession = sessionTimer.subscribe(() => {
+      setIsInTrialCooldown(sessionTimer.isInTrialCooldown());
+      setTrialCooldownRemaining(sessionTimer.getFormattedTrialCooldown());
+    });
+    return () => {
+      unsub();
+      unsubSession();
+    };
   }, []);
 
   React.useEffect(() => {
     if (isOpen) {
       void monetization.syncFromServer();
       setSettings(monetization.getSettings());
+      setIsInTrialCooldown(sessionTimer.isInTrialCooldown());
+      setTrialCooldownRemaining(sessionTimer.getFormattedTrialCooldown());
     }
   }, [isOpen]);
 
@@ -74,18 +87,37 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
           <span className="px-3 py-0.5 rounded-full text-xs font-bold mt-1 bg-rose-500/30 text-rose-200">
             {isInvitedPassFinished
               ? 'Gratis prøvepass fullført · Krever betaling for videre bruk'
+              : isTrialFinished
+              ? '30 min pause før neste gratis prøvetid på denne enheten'
               : 'Automatisk utlogging utført'}
           </span>
           <p className="text-xs text-amber-100/90 mt-2 max-w-md leading-relaxed">
             {isInvitedPassFinished
               ? 'Den tildelte tiden for dette prøvepasset er nå utløpt. For å fortsette å arrangere Bingo, Quiz eller Memory må du kjøpe en spilletidspakke nedenfor (Visa, Mastercard, Apple Pay eller Google Pay).'
               : isTrialFinished
-              ? 'Håper du likte å prøve alle spillene! De 10 minuttene med gratis prøvespill er fullført. Logg inn og kjøp spilletid med Visa, Mastercard, Apple Pay eller Google Pay for å fortsette med ubegrensede runder og koblingskode.'
+              ? 'De 10 minuttene med gratis prøvespill er fullført. Du må vente 30 minutter på denne enheten for å få 10 minutter gratis prøvetid igjen — eller kjøpe spilletid med én gang med Visa, Mastercard, Apple Pay eller Google Pay.'
               : 'Den betalte spilletiden for arrangementet er over, og du er logget ut automatisk. For å spille videre i Bingo eller Quiz må du logge inn på nytt og betale en ny spilletidspakke med Visa, Mastercard, Apple Pay eller Google Pay.'}
           </p>
         </div>
 
         <div className="space-y-4">
+          {!isInvitedPassFinished && isTrialFinished && isInTrialCooldown && (
+            <div className="p-3.5 rounded-2xl bg-amber-950/60 border border-amber-400/50 flex items-center justify-between gap-3">
+              <div className="text-left">
+                <div className="font-heading font-bold text-xs sm:text-sm text-amber-200 flex items-center gap-1.5">
+                  <span>⏳</span>
+                  <span>Ny 10 min prøvetid tilgjengelig om</span>
+                </div>
+                <div className="text-2xs text-amber-100/75 mt-0.5">
+                  30 minutters ventetid gjelder per enhet etter endt 10 min prøvetid.
+                </div>
+              </div>
+              <span className="px-3 py-1.5 rounded-xl bg-black/60 border border-amber-400/40 font-mono font-black text-sm text-amber-300 shrink-0">
+                {trialCooldownRemaining}
+              </span>
+            </div>
+          )}
+
           {isInvitedPassFinished && onOpenFeedback && invitedPassCode && (
             <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-950/70 to-emerald-950/50 border-2 border-emerald-400/60 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div>

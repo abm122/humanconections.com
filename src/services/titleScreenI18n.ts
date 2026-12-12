@@ -63,6 +63,7 @@ export interface TitleScreenTexts {
   drumDescTrial: string;
   drumDescGuest: string;
   try5MinFree: string;
+  trialCooldownWait: string;
   choose4Games: string;
   drumHint: string;
   drumMeta: string;
@@ -242,6 +243,7 @@ const NB_TEXTS: TitleScreenTexts = {
   drumDescTrial: '10 minutters gratis prøvespill er åpent for alle spillene — test alle spill og koblingskode nå!',
   drumDescGuest: 'Forhåndsvisning av 60fps trekningstrommel — prøv alle spill 10 min gratis eller logg inn som arrangør!',
   try5MinFree: 'Prøv 10 min gratis (alle spill)',
+  trialCooldownWait: 'Ny 10 min prøvetid om',
   choose4Games: 'Velg mellom alle spill',
   drumHint: 'Test trommelen, dra i sveiven eller rist kulene for å oppleve fysikken og lyden.',
   drumMeta: '75 kuler (B-I-N-G-O) · 60 fps animasjon',
@@ -457,6 +459,7 @@ const EN_TEXTS: TitleScreenTexts = {
   drumDescTrial: '10-minute free trial is open for all games — try every game & room code now!',
   drumDescGuest: 'Preview of 60fps ball tumbler — try all games 10 min free or sign in as organizer!',
   try5MinFree: 'Try 10 min free (all games)',
+  trialCooldownWait: 'Next 10-min trial in',
   choose4Games: 'Choose among all games',
   drumHint: 'Test the drum, turn the crank or scramble the balls to experience the physics and sound.',
   drumMeta: '75 balls (B-I-N-G-O) · 60 fps animation',
@@ -672,6 +675,7 @@ const TI_TEXTS: TitleScreenTexts = {
   drumDescTrial: 'ናይ 10 ደቒቕ ነጻ ፈተነ ንኹሎም ጸወታታት ክፉት እዩ — ሕጂ ኩሎም ጸወታታትን ኮድን ፈትን!',
   drumDescGuest: 'ናይ 60fps ኵዕሶ ከበሮ ቅድመ-ምርኢት — ንኹሎም ጸወታታት 10 ደቒቕ ብነጻ ፈትን ወይ እቶን ክፈልን!',
   try5MinFree: '10 ደቒቕ ብነጻ ፈትን (ኩሎም ጸወታታት)',
+  trialCooldownWait: 'ቀጻሊ 10 ደቒቕ ፈተነ ድሕሪ',
   choose4Games: 'ካብ ኩሎም ጸወታታት ምረጽ',
   drumHint: 'ነቲ ከበሮ ፈትኖ፣ መዘውር ስሓብ ወይ ኵዕሶታት ነቅንቕ።',
   drumMeta: '75 ኵዕሶታት (B-I-N-G-O) · 60 fps ምንቅስቓስ',
@@ -887,6 +891,7 @@ const SV_TEXTS: TitleScreenTexts = {
   drumDescTrial: '10 minuters gratis provspel är öppet för alla spel — testa alla spel och rumskod nu!',
   drumDescGuest: 'Förhandsvisning av 60fps dragningstrumma — prova alla spel 10 min gratis eller logga in som arrangör!',
   try5MinFree: 'Prova 10 min gratis (alla spel)',
+  trialCooldownWait: 'Ny 10 min provtid om',
   choose4Games: 'Välj bland alla spel',
   drumHint: 'Testa trumman, dra i veven eller blanda kulorna för att uppleva fysiken och ljudet.',
   drumMeta: '75 bollar (B-I-N-G-O) · 60 fps animation',
@@ -1102,6 +1107,7 @@ const DE_TEXTS: TitleScreenTexts = {
   drumDescTrial: '10 Minuten kostenloser Test für alle Spiele — probiere jetzt alle Spiele und den Raumcode aus!',
   drumDescGuest: 'Vorschau der 60fps Ziehungstrommel — teste alle Spiele 10 Min kostenlos oder melde dich an!',
   try5MinFree: '10 Min kostenlos testen (alle Spiele)',
+  trialCooldownWait: 'Nächster 10-Min-Test in',
   choose4Games: 'Alle Spiele wählen',
   drumHint: 'Teste die Trommel, drehe die Kurbel oder mische die Kugeln für Physik & Sound.',
   drumMeta: '75 Kugeln (B-I-N-G-O) · 60 fps Animation',
@@ -1317,6 +1323,7 @@ const ES_TEXTS: TitleScreenTexts = {
   drumDescTrial: 'Prueba gratuita de 10 minutos abierta para todos los juegos — ¡pruébalos ahora!',
   drumDescGuest: 'Vista previa del bombo 60fps — ¡prueba todos los juegos 10 min gratis o inicia sesión!',
   try5MinFree: 'Prueba 10 min gratis (todos)',
+  trialCooldownWait: 'Nueva prueba de 10 min en',
   choose4Games: 'Elegir entre todos los juegos',
   drumHint: 'Prueba el bombo, gira la manivela o mezcla las bolas.',
   drumMeta: '75 bolas (B-I-N-G-O) · Animación 60 fps',
@@ -1532,6 +1539,7 @@ const FR_TEXTS: TitleScreenTexts = {
   drumDescTrial: 'Essai gratuit de 10 minutes ouvert sur tous les jeux — testez maintenant !',
   drumDescGuest: 'Aperçu du boulier 60fps — essayez tous les jeux 10 min gratuitement !',
   try5MinFree: 'Essai gratuit 10 min (tous jeux)',
+  trialCooldownWait: 'Prochain essai 10 min dans',
   choose4Games: 'Choisir parmi tous les jeux',
   drumHint: 'Testez le boulier, tournez la manivelle ou mélangez les boules.',
   drumMeta: '75 boules (B-I-N-G-O) · Animation 60 fps',
@@ -1747,6 +1755,7 @@ const AR_TEXTS: TitleScreenTexts = {
   drumDescTrial: 'التجربة المجانية لمدة 10 دقائق مفتوحة لجميع الألعاب — جرّب الآن!',
   drumDescGuest: 'معاينة وعاء السحب — جرّب جميع الألعاب مجانًا لمدة 10 دقائق أو سجّل دخولك!',
   try5MinFree: 'جرّب 10 دقائق مجانًا (جميع الألعاب)',
+  trialCooldownWait: 'التجربة المجانية القادمة بعد',
   choose4Games: 'اختر من بين جميع الألعاب',
   drumHint: 'جرّب الوعاء أو اسحب الكرات لتجربة الحركة والصوت.',
   drumMeta: '75 كرة (B-I-N-G-O) · حركة سلسة 60fps',

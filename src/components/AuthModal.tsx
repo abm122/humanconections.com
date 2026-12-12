@@ -46,19 +46,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [hasPaid, setHasPaid] = useState<boolean>(() => sessionTimer.hasPaidAccess());
   const [sessionRemaining, setSessionRemaining] = useState<string>(() => sessionTimer.getFormattedRemaining());
+  const [canStartTrial, setCanStartTrial] = useState<boolean>(() => sessionTimer.canStartFreeTrial());
+  const [isInTrialCooldown, setIsInTrialCooldown] = useState<boolean>(() => sessionTimer.isInTrialCooldown());
+  const [trialCooldownRemaining, setTrialCooldownRemaining] = useState<string>(() =>
+    sessionTimer.getFormattedTrialCooldown()
+  );
   const [maskPrivateProfile, setMaskPrivateProfile] = useState<boolean>(false);
   const [freePassCode, setFreePassCode] = useState<string>('');
   const [freePassLoading, setFreePassLoading] = useState<boolean>(false);
   const [freePassError, setFreePassError] = useState<string | null>(null);
 
   useEffect(() => {
+    const syncSessionState = () => {
+      setHasPaid(sessionTimer.hasPaidAccess());
+      setSessionRemaining(sessionTimer.getFormattedRemaining());
+      setCanStartTrial(sessionTimer.canStartFreeTrial());
+      setIsInTrialCooldown(sessionTimer.isInTrialCooldown());
+      setTrialCooldownRemaining(sessionTimer.getFormattedTrialCooldown());
+    };
     const unsub = authService.subscribe(() => {
       setCurrentUser(authService.getCurrentUser());
     });
-    const unsubSession = sessionTimer.subscribe(() => {
-      setHasPaid(sessionTimer.hasPaidAccess());
-      setSessionRemaining(sessionTimer.getFormattedRemaining());
-    });
+    const unsubSession = sessionTimer.subscribe(syncSessionState);
     return () => {
       unsub();
       unsubSession();
@@ -69,6 +78,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (isOpen) {
       setHasPaid(sessionTimer.hasPaidAccess());
       setSessionRemaining(sessionTimer.getFormattedRemaining());
+      setCanStartTrial(sessionTimer.canStartFreeTrial());
+      setIsInTrialCooldown(sessionTimer.isInTrialCooldown());
+      setTrialCooldownRemaining(sessionTimer.getFormattedTrialCooldown());
       const u = authService.getCurrentUser();
       if (u.isAuthenticated && u.name && u.name !== 'Gjest') {
         if (u.role === 'host') setHostName(u.name);
@@ -422,10 +434,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             )
           )}
 
-          {/* Gratis 10 min prøvetid (når ikke aktiv/eier/utløpt invitert pass) */}
+          {/* Gratis 10 min prøvetid eller 30 min ventetid mellom prøverunder */}
           {(!currentUser.isAuthenticated || currentUser.role !== 'owner') &&
             !hasPaid &&
-            sessionTimer.canStartFreeTrial() && (
+            (canStartTrial ? (
               <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/75 via-teal-950/60 to-black/70 border border-emerald-400/50 flex items-center justify-between gap-3">
                 <div>
                   <div className="font-heading font-black text-xs sm:text-sm text-emerald-200 flex items-center gap-1.5">
@@ -433,7 +445,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <span>Prøv 10 minutter helt gratis først</span>
                   </div>
                   <div className="text-2xs text-emerald-100/80 mt-0.5">
-                    Test alle spillene gratis i 10 min før du eventuelt kjøper spilletid.
+                    Test alle spillene gratis i 10 min (30 min pause på denne enheten etter endt prøvetid).
                   </div>
                 </div>
                 <button
@@ -444,7 +456,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Prøv 10 min gratis ➔
                 </button>
               </div>
-            )}
+            ) : isInTrialCooldown ? (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-950/60 via-slate-950/80 to-black/75 border border-amber-500/40 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-heading font-black text-xs sm:text-sm text-amber-200 flex items-center gap-1.5">
+                    <span className="text-base">⏳</span>
+                    <span>30 min pause etter endt prøvetid</span>
+                  </div>
+                  <div className="text-2xs text-amber-100/80 mt-0.5">
+                    Du må vente 30 minutter på denne enheten før ny 10 min gratis prøvetid, eller betale med Kort / Apple Pay nå.
+                  </div>
+                </div>
+                <span className="px-3 py-2 rounded-xl bg-black/60 border border-amber-400/40 text-amber-200 font-mono font-black text-xs shrink-0 whitespace-nowrap">
+                  ⏳ {trialCooldownRemaining}
+                </span>
+              </div>
+            ) : null)}
 
           {/* Invitert arrangør: Løs inn gratis prøvepass fra eier */}
           {(!currentUser.isAuthenticated || currentUser.role !== 'owner') && (

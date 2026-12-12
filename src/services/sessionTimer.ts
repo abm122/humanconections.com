@@ -28,6 +28,10 @@ const CURRENT_VERSION = '2026.3.3_DYNAMIC_EXACT_DURATION';
 const VERSION_LOCK_KEY = 'joypulse_version_lock';
 const SESSION_STORAGE_KEY = 'joypulse_event_session';
 const TRIAL_USED_KEY = 'joypulse_trial_used';
+const TRIAL_ACTIVE_UNTIL_KEY = 'joypulse_trial_active_until';
+const TRIAL_COOLDOWN_UNTIL_KEY = 'joypulse_trial_cooldown_until';
+const TRIAL_COOLDOWN_MINUTES = 30;
+const TRIAL_COOLDOWN_MS = TRIAL_COOLDOWN_MINUTES * 60 * 1000;
 const FEEDBACK_SUBMITTED_PASSES_KEY = 'joypulse_feedback_submitted_passes';
 const DEFAULT_MAX_MINUTES = 60; // Standard 1 time hvis uspesifisert
 
@@ -49,6 +53,63 @@ class SessionTimerService {
 
   public isOwnerUnlimited(): boolean {
     return ownerControl.isUnlocked();
+  }
+
+  private readStorageNumber(key: string): number {
+    try {
+      if (typeof window === 'undefined') return 0;
+      const raw = localStorage.getItem(key);
+      if (!raw) return 0;
+      const num = Number(raw);
+      return Number.isFinite(num) && num > 0 ? num : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private writeStorageNumber(key: string, value: number | null) {
+    try {
+      if (typeof window === 'undefined') return;
+      if (value === null || !Number.isFinite(value) || value <= 0) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, String(Math.floor(value)));
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  private recordTrialCooldown(expiredAtMs: number) {
+    this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
+    const cooldownUntil = expiredAtMs + TRIAL_COOLDOWN_MS;
+    if (cooldownUntil > Date.now()) {
+      this.writeStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY, cooldownUntil);
+    } else {
+      this.writeStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY, null);
+    }
+  }
+
+  private syncTrialLifecycle() {
+    const now = Date.now();
+    const activeUntil = this.readStorageNumber(TRIAL_ACTIVE_UNTIL_KEY);
+    if (activeUntil > 0 && now >= activeUntil) {
+      const isActivelyPausedTrial =
+        Boolean(this.session?.hasPaidAccess) &&
+        Boolean(this.session?.isTrial) &&
+        Boolean(this.session?.isPaused);
+      if (!isActivelyPausedTrial) {
+        this.recordTrialCooldown(activeUntil);
+      }
+    }
+
+    const cooldownUntil = this.readStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY);
+    if (cooldownUntil > 0 && now >= cooldownUntil) {
+      this.writeStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY, null);
+      if (this.lastExpiredWasTrial) {
+        this.lastExpiredWasTrial = false;
+      }
+    }
   }
 
   private loadSession(): SessionInfo {
@@ -102,7 +163,45 @@ class SessionTimerService {
             parsed.version === CURRENT_VERSION &&
             (parsed.isExpired === true || (parsed.hasPaidAccess && (hasServerDeadlineExpired || elapsed >= totalAllowedMs)))
           ) {
-            this.lastExpiredWasTrial = Boolean(parsed.isTrial);
+            const wasTrial = Boolean(parsed.isTrial);
+            if (wasTrial) {
+              const computedExpiredAt =
+                typeof parsed.startTime === 'number' && parsed.startTime > 0
+                  ? Math.min(Date.now(), parsed.startTime + totalAllowedMs + (parsed.totalPausedMs || 0))
+                  : Date.now();
+
+              if (parsed.isExpired !== true) {
+                this.recordTrialCooldown(computedExpiredAt);
+                this.lastExpiredWasTrial = true;
+              } else {
+                const existingCooldownUntil = this.readStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY);
+                const cooldownFinished =
+                  existingCooldownUntil > 0
+                    ? Date.now() >= existingCooldownUntil
+                    : Date.now() >= computedExpiredAt + TRIAL_COOLDOWN_MS;
+                if (cooldownFinished) {
+                  this.writeStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY, null);
+                  this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
+                  this.lastExpiredWasTrial = false;
+                  const cleanSession: SessionInfo = {
+                    startTime: Date.now(),
+                    maxDurationMinutes: DEFAULT_MAX_MINUTES,
+                    isExpired: false,
+                    isExtended: false,
+                    extendedByMinutes: 0,
+                    hasPaidAccess: false,
+                    isPaused: false,
+                    totalPausedMs: 0,
+                    version: CURRENT_VERSION,
+                  };
+                  this.saveSession(cleanSession);
+                  return cleanSession;
+                }
+                this.lastExpiredWasTrial = true;
+              }
+            } else {
+              this.lastExpiredWasTrial = false;
+            }
             this.lastExpiredInvitedPassCode = parsed.invitedPassCode || null;
             const expiredSession: SessionInfo = {
               ...parsed,
@@ -111,7 +210,7 @@ class SessionTimerService {
               extendedByMinutes: parsed.extendedByMinutes || 0,
               hasPaidAccess: false,
               isExpired: true,
-              isTrial: Boolean(parsed.isTrial),
+              isTrial: wasTrial,
               invitedPassCode: parsed.invitedPassCode,
               invitedPassEventTitle: parsed.invitedPassEventTitle,
               isPaused: false,
@@ -168,13 +267,18 @@ class SessionTimerService {
       }
       const remaining = this.getRemainingMs();
       if (this.session.hasPaidAccess && remaining <= 0) {
-        this.lastExpiredWasTrial = Boolean(this.session.isTrial);
+        const wasTrial = Boolean(this.session.isTrial);
+        this.lastExpiredWasTrial = wasTrial;
         this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
+        if (wasTrial) {
+          this.recordTrialCooldown(Date.now());
+        }
         this.session.isExpired = true;
         this.session.hasPaidAccess = false;
         this.saveSession(this.session);
         this.notify();
       } else {
+        this.syncTrialLifecycle();
         this.notify();
       }
     }, 1000);
@@ -212,8 +316,12 @@ class SessionTimerService {
     if (this.session.isExpired && !this.session.hasPaidAccess) {
       return;
     }
-    this.lastExpiredWasTrial = Boolean(this.session.isTrial);
+    const wasTrial = Boolean(this.session.isTrial);
+    this.lastExpiredWasTrial = wasTrial;
     this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
+    if (wasTrial) {
+      this.recordTrialCooldown(Date.now());
+    }
     this.session.isExpired = true;
     this.session.hasPaidAccess = false;
     this.saveSession(this.session);
@@ -336,6 +444,12 @@ class SessionTimerService {
     if (this.session.pausedAt) {
       const pauseDuration = Date.now() - this.session.pausedAt;
       this.session.totalPausedMs = (this.session.totalPausedMs || 0) + pauseDuration;
+      if (this.session.isTrial) {
+        const prevActiveUntil = this.readStorageNumber(TRIAL_ACTIVE_UNTIL_KEY);
+        if (prevActiveUntil > 0) {
+          this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, prevActiveUntil + pauseDuration);
+        }
+      }
     }
     this.session.isPaused = false;
     this.session.pausedAt = undefined;
@@ -353,6 +467,7 @@ class SessionTimerService {
    */
   public grantOwnerAccess() {
     this.lastExpiredWasTrial = false;
+    this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: Date.now(),
       maxDurationMinutes: 0,
@@ -373,9 +488,11 @@ class SessionTimerService {
 
   /**
    * Nullstill sesjonen til ubetalt tilstand (f.eks. ved innlogging som vert/spiller eller utlogging)
+   * Bevarer enhetskarantenen (30 min ventetid etter endt 10 min prøvetid).
    */
   public resetToUnpaid() {
-    this.lastExpiredWasTrial = false;
+    this.syncTrialLifecycle();
+    this.lastExpiredWasTrial = this.isInTrialCooldown();
     this.lastExpiredInvitedPassCode = null;
     this.session = {
       startTime: Date.now(),
@@ -416,6 +533,7 @@ class SessionTimerService {
     const label = packageLabel || (minutes < 60 ? `${minutes} min` : `${minutes / 60}t`);
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = null;
+    this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: Date.now(),
       maxDurationMinutes: minutes,
@@ -434,26 +552,63 @@ class SessionTimerService {
     this.notify();
   }
 
+  public getTrialCooldownMinutes(): number {
+    return TRIAL_COOLDOWN_MINUTES;
+  }
+
+  public getTrialCooldownRemainingMs(): number {
+    this.syncTrialLifecycle();
+    const cooldownUntil = this.readStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY);
+    if (cooldownUntil <= 0) return 0;
+    return Math.max(0, cooldownUntil - Date.now());
+  }
+
+  public isInTrialCooldown(): boolean {
+    if (ownerControl.isUnlocked()) return false;
+    return this.getTrialCooldownRemainingMs() > 0;
+  }
+
+  public getFormattedTrialCooldown(): string {
+    const ms = this.getTrialCooldownRemainingMs();
+    if (ms <= 0) return '00:00';
+    const totalSeconds = Math.ceil(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+  }
+
   public hasUsedTrial(): boolean {
-    return (Boolean(this.session.isTrial) && !this.isExpired()) || this.lastExpiredWasTrial;
+    return (Boolean(this.session.isTrial) && !this.isExpired()) || this.lastExpiredWasTrial || this.isInTrialCooldown();
   }
 
   public canStartFreeTrial(): boolean {
     if (ownerControl.isUnlocked()) return false;
     if (this.wasLastExpiredInvitedPass()) return false;
     if (this.hasPaidAccess()) return false;
-    if (this.session.isExpired && this.lastExpiredWasTrial) return false;
+    if (this.isInTrialCooldown()) return false;
     return true;
   }
 
   public activateTrialSession(minutes: number = 10): boolean {
-    if (ownerControl.isUnlocked() || this.hasPaidAccess() || this.wasLastExpiredInvitedPass()) {
+    if (!this.canStartFreeTrial()) {
       return false;
     }
+    const now = Date.now();
+    const durationMs = minutes * 60 * 1000;
+    const existingActiveUntil = this.readStorageNumber(TRIAL_ACTIVE_UNTIL_KEY);
+    const startTime =
+      existingActiveUntil > now
+        ? existingActiveUntil - durationMs
+        : now;
+
+    if (existingActiveUntil <= now) {
+      this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, now + durationMs);
+    }
+    this.writeStorageNumber(TRIAL_COOLDOWN_UNTIL_KEY, null);
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = null;
     this.session = {
-      startTime: Date.now(),
+      startTime,
       maxDurationMinutes: minutes,
       isExpired: false,
       isExtended: false,
@@ -461,7 +616,7 @@ class SessionTimerService {
       hasPaidAccess: true,
       isTrial: true,
       packageLabel: `${minutes} min prøvespill`,
-      lastRenewalTime: Date.now(),
+      lastRenewalTime: now,
       isPaused: false,
       totalPausedMs: 0,
       version: CURRENT_VERSION,
@@ -490,6 +645,7 @@ class SessionTimerService {
         : now + minutes * 60 * 1000;
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = null;
+    this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: now,
       maxDurationMinutes: minutes,
@@ -565,6 +721,7 @@ class SessionTimerService {
   public revokeInvitedPassSession() {
     this.lastExpiredInvitedPassCode = null;
     this.lastExpiredWasTrial = false;
+    this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: Date.now(),
       maxDurationMinutes: DEFAULT_MAX_MINUTES,

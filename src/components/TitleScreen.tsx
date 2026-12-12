@@ -118,6 +118,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [sessionRemaining, setSessionRemaining] = useState<string>(() => sessionTimer.getFormattedRemaining());
   const [isSessionExpired, setIsSessionExpired] = useState<boolean>(() => sessionTimer.isExpired());
   const [canShowTrial, setCanShowTrial] = useState<boolean>(() => sessionTimer.canStartFreeTrial());
+  const [isTrialCooldown, setIsTrialCooldown] = useState<boolean>(() => sessionTimer.isInTrialCooldown());
+  const [trialCooldownRemaining, setTrialCooldownRemaining] = useState<string>(() =>
+    sessionTimer.getFormattedTrialCooldown()
+  );
   const [isTrialActive, setIsTrialActive] = useState<boolean>(
     () => sessionTimer.isTrialSession() && sessionTimer.hasPaidAccess()
   );
@@ -300,6 +304,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       setSessionRemaining(sessionTimer.getFormattedRemaining());
       setIsSessionExpired(sessionTimer.isExpired());
       setCanShowTrial(sessionTimer.canStartFreeTrial());
+      setIsTrialCooldown(sessionTimer.isInTrialCooldown());
+      setTrialCooldownRemaining(sessionTimer.getFormattedTrialCooldown());
       setIsTrialActive(sessionTimer.isTrialSession() && sessionTimer.hasPaidAccess());
       setActiveHostCode(remoteBingo.getHostCode());
       setIsServerActive(remoteBingo.isRoomActiveOnServer());
@@ -653,6 +659,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     }
     remoteBingo.activateHostSession(undefined, trialHostName);
     setCanShowTrial(sessionTimer.canStartFreeTrial());
+    setIsTrialCooldown(sessionTimer.isInTrialCooldown());
+    setTrialCooldownRemaining(sessionTimer.getFormattedTrialCooldown());
     setIsTrialActive(sessionTimer.isTrialSession() && sessionTimer.hasPaidAccess());
     if (onOpenGameSelector) {
       onOpenGameSelector();
@@ -1938,6 +1946,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       <span>🎮</span>
                       <span>{ts.try5MinFree}</span>
                     </button>
+                  ) : isTrialCooldown ? (
+                    <span className="px-3 py-1.5 rounded-lg bg-black/60 border border-amber-500/40 text-amber-200 font-bold text-xs flex items-center gap-1.5 shrink-0">
+                      <span>⏳</span>
+                      <span>
+                        {ts.trialCooldownWait}{' '}
+                        <span className="font-mono font-black text-amber-300">{trialCooldownRemaining}</span>
+                      </span>
+                    </span>
                   ) : null
                 ) : (
                   onOpenGameSelector && (
@@ -2017,7 +2033,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {canShowTrial && (
+              {canShowTrial ? (
                 <button
                   type="button"
                   onClick={handleStartTrialGame}
@@ -2026,7 +2042,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <span>🎮</span>
                   <span>{ts.try5MinFree}</span>
                 </button>
-              )}
+              ) : isTrialCooldown ? (
+                <div className="px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/40 text-amber-200 font-bold text-xs flex items-center gap-1.5">
+                  <span>⏳</span>
+                  <span>
+                    {ts.trialCooldownWait}{' '}
+                    <span className="font-mono font-black text-amber-300">{trialCooldownRemaining}</span>
+                  </span>
+                </div>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -2064,7 +2088,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {canShowTrial && (
+              {canShowTrial ? (
                 <button
                   type="button"
                   onClick={handleStartTrialGame}
@@ -2073,7 +2097,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <span>🎮</span>
                   <span>{ts.try5MinFree}</span>
                 </button>
-              )}
+              ) : isTrialCooldown ? (
+                <div className="px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/40 text-amber-200 font-bold text-xs shrink-0 flex items-center gap-1.5">
+                  <span>⏳</span>
+                  <span>
+                    {ts.trialCooldownWait}{' '}
+                    <span className="font-mono font-black text-amber-300">{trialCooldownRemaining}</span>
+                  </span>
+                </div>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
