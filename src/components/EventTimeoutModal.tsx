@@ -80,7 +80,7 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
             {isInvitedPassFinished
               ? 'Den tildelte tiden for dette prøvepasset er nå utløpt. For å fortsette å arrangere Bingo, Quiz eller Memory må du kjøpe en spilletidspakke nedenfor (Visa, Mastercard, Apple Pay eller Google Pay).'
               : isTrialFinished
-              ? 'Håper du likte å prøve alle spillene! De 10 minuttene med gratis prøvespill er brukt opp og nå skjult. Logg inn på nytt og kjøp spilletid med Visa, Mastercard, Apple Pay eller Google Pay for å fortsette med ubegrensede runder og koblingskode.'
+              ? 'Håper du likte å prøve alle spillene! De 10 minuttene med gratis prøvespill er fullført. Logg inn og kjøp spilletid med Visa, Mastercard, Apple Pay eller Google Pay for å fortsette med ubegrensede runder og koblingskode.'
               : 'Den betalte spilletiden for arrangementet er over, og du er logget ut automatisk. For å spille videre i Bingo eller Quiz må du logge inn på nytt og betale en ny spilletidspakke med Visa, Mastercard, Apple Pay eller Google Pay.'}
           </p>
         </div>

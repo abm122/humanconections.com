@@ -79,9 +79,11 @@ interface ChatMessage {
   senderName: string;
   senderColor: string;
   text: string;
-  type: 'text' | 'reaction' | 'achievement' | 'cheer';
+  type: 'text' | 'reaction' | 'achievement' | 'cheer' | 'voice';
   reactionEmoji?: string;
   achievementTitle?: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   timestamp: number;
 }
 
@@ -638,6 +640,7 @@ function serializeGroupGameRoomForClient(
     hostId: room.hostId,
     hostName: room.hostName,
     participants: room.participants,
+    mutedUserIds: getMutedUsersForRoom(`gg-${room.roomCode}`),
     chat: visibleChat.slice(-60),
     serverNow: Date.now(),
     ...(room.hintQuiz ? { hintQuiz: room.hintQuiz } : {}),
@@ -1757,6 +1760,118 @@ interface BanRecord {
 }
 const bannedUsers = new Map<string, BanRecord>();
 const mutedUsers = new Set<string>();
+const roomMutedUsers = new Map<string, Set<string>>();
+
+interface VoicePeerState {
+  userId: string;
+  name: string;
+  color: string;
+  isSelfMuted: boolean;
+  isSpeaking: boolean;
+  joinedAt: number;
+}
+const roomVoicePeers = new Map<string, Map<string, VoicePeerState>>();
+
+function getMutedUsersForRoom(roomId: string): string[] {
+  const roomSet = roomMutedUsers.get(roomId);
+  return roomSet ? Array.from(roomSet) : [];
+}
+
+function isUserMutedInRoom(roomId: string, userId: string): boolean {
+  if (!userId) return false;
+  if (roomMutedUsers.get(roomId)?.has(userId)) return true;
+  if (roomId === 'joy-lounge' && mutedUsers.has(userId)) return true;
+  return false;
+}
+
+function isClientInVoiceRoom(client: ClientInfo, voiceRoomId: string): boolean {
+  if (client.isTvViewer) return false;
+  if (voiceRoomId.startsWith('gg-')) {
+    const code = cleanRoomCode(voiceRoomId.slice(3));
+    return Boolean(code && client.activeGroupGameRoomCode === code);
+  }
+  return isClientInRoom(client, voiceRoomId);
+}
+
+function broadcastToVoiceRoom(voiceRoomId: string, message: object, excludeWs?: WebSocket) {
+  const payload = JSON.stringify(message);
+  for (const [clientWs, client] of clients.entries()) {
+    if (isClientInVoiceRoom(client, voiceRoomId) && clientWs !== excludeWs && clientWs.readyState === WebSocket.OPEN) {
+      clientWs.send(payload);
+    }
+  }
+}
+
+function serializeVoicePeers(voiceRoomId: string) {
+  const peerMap = roomVoicePeers.get(voiceRoomId);
+  if (!peerMap) return [];
+  return Array.from(peerMap.values()).map((peer) => ({
+    ...peer,
+    mutedByHost: isUserMutedInRoom(voiceRoomId, peer.userId),
+  }));
+}
+
+function broadcastVoiceState(voiceRoomId: string) {
+  broadcastToVoiceRoom(voiceRoomId, {
+    type: 'voice:room_state',
+    payload: {
+      roomId: voiceRoomId,
+      peers: serializeVoicePeers(voiceRoomId),
+      mutedUsers: getMutedUsersForRoom(voiceRoomId),
+    },
+  });
+}
+
+function removeClientFromAllVoiceRooms(clientId: string, onlyRoomId?: string) {
+  for (const [voiceRoomId, peerMap] of roomVoicePeers.entries()) {
+    if (onlyRoomId && voiceRoomId !== onlyRoomId) continue;
+    if (peerMap.has(clientId)) {
+      peerMap.delete(clientId);
+      if (peerMap.size === 0) {
+        roomVoicePeers.delete(voiceRoomId);
+      }
+      broadcastVoiceState(voiceRoomId);
+    }
+  }
+}
+
+function isRoomModerator(client: ClientInfo, roomId: string, payload?: any): boolean {
+  if (client.isVerifiedOwner) return true;
+  if (roomId.startsWith('joy-bingo-') && bingoHostRooms.has(roomId)) {
+    return isBingoRoomHost(roomId, client.id, payload);
+  }
+  if (roomId.startsWith('joy-quiz-') && quizRooms.has(roomId)) {
+    return isQuizRoomHost(quizRooms.get(roomId)!, client.id, payload);
+  }
+  if (roomId.startsWith('gg-')) {
+    const code = cleanRoomCode(roomId.slice(3));
+    const gRoom = code ? groupGameRooms.get(code) : undefined;
+    return Boolean(gRoom && gRoom.hostId === client.id);
+  }
+  if (roomId === 'joy-lounge') {
+    return true;
+  }
+  return false;
+}
+
+const VALID_AUDIO_DATA_URI_RE =
+  /^data:audio\/(webm|ogg|mp4|mpeg|wav|aac|x-m4a)(?:;[a-z0-9=+-]+)*;base64,[A-Za-z0-9+/=]+$/i;
+
+function validateVoiceAudioPayload(
+  audioDataUrl: unknown,
+  audioDurationSec: unknown
+): { audioDataUrl: string; audioDurationSec: number } | null {
+  if (typeof audioDataUrl !== 'string') return null;
+  const trimmed = audioDataUrl.trim();
+  if (!trimmed || trimmed.length > 650000) return null;
+  if (!VALID_AUDIO_DATA_URI_RE.test(trimmed)) return null;
+  const parsedDuration = Math.round(Number(audioDurationSec) || 1);
+  const clampedDuration = Math.min(60, Math.max(1, parsedDuration));
+  return {
+    audioDataUrl: trimmed,
+    audioDurationSec: clampedDuration,
+  };
+}
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
 
@@ -1915,6 +2030,8 @@ wss.on('connection', (ws) => {
               friends: Array.from(playerDirectory.values()),
               customCards: Array.from(customCards.values()),
               bannedUsers: Array.from(bannedUsers.keys()).filter((id) => isUserBanned(id)),
+              mutedUsers: getMutedUsersForRoom(currentClient.roomId),
+              voicePeers: serializeVoicePeers(currentClient.roomId),
             }
           }));
 
@@ -1970,6 +2087,10 @@ wss.on('connection', (ws) => {
             currentClient.activeQuizRoomId = nextRoom;
           }
 
+          if (oldRoom !== nextRoom) {
+            removeClientFromAllVoiceRooms(currentClient.id, oldRoom);
+          }
+
           // Notify old room
           broadcastToRoom(oldRoom, {
             type: 'user:left',
@@ -1987,6 +2108,8 @@ wss.on('connection', (ws) => {
               roomId: currentClient.roomId,
               participants: getRoomParticipants(currentClient.roomId),
               messages: history.slice(-40),
+              mutedUsers: getMutedUsersForRoom(currentClient.roomId),
+              voicePeers: serializeVoicePeers(currentClient.roomId),
             }
           }));
 
@@ -2027,24 +2150,39 @@ wss.on('connection', (ws) => {
         }
 
         case 'chat:send': {
-          if (mutedUsers.has(currentClient.id)) {
+          if (isUserMutedInRoom(currentClient.roomId, currentClient.id)) {
             ws.send(JSON.stringify({
               type: 'chat:warning',
-              payload: { message: 'You are currently muted in this room by the game host.' }
+              payload: { message: 'Du er dempet av arrangøren i dette rommet og kan ikke sende meldinger eller tale akkurat nå.' }
+            }));
+            return;
+          }
+
+          const voiceClip = payload?.audioDataUrl
+            ? validateVoiceAudioPayload(payload.audioDataUrl, payload.audioDurationSec)
+            : null;
+          if (payload?.audioDataUrl && !voiceClip) {
+            ws.send(JSON.stringify({
+              type: 'chat:warning',
+              payload: { message: 'Lydmeldingen var ugyldig eller for stor (maks 30 sek).' }
             }));
             return;
           }
 
           const { cleanText } = sanitizeMessage(payload.text || '');
+          if (!voiceClip && !cleanText.trim() && payload?.type !== 'reaction') {
+            break;
+          }
           const msg: ChatMessage = {
             id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
             senderId: currentClient.id,
             senderName: currentClient.name,
             senderColor: currentClient.color,
-            text: cleanText,
-            type: payload.type || 'text',
+            text: voiceClip ? (cleanText.trim() || '🎙️ Talemelding') : cleanText,
+            type: voiceClip ? 'voice' : (payload.type || 'text'),
             reactionEmoji: payload.reactionEmoji,
             achievementTitle: payload.achievementTitle,
+            ...(voiceClip ? { audioDataUrl: voiceClip.audioDataUrl, audioDurationSec: voiceClip.audioDurationSec } : {}),
             timestamp: Date.now(),
           };
 
@@ -2201,10 +2339,19 @@ wss.on('connection', (ws) => {
           break;
         }
 
-        case 'moderation:mute_user': {
-          const targetId = payload.targetUserId;
+        case 'moderation:mute_user':
+        case 'moderation:unmute_user': {
+          const targetRoomId = String(payload?.roomId || currentClient.hostedBingoRoomId || currentClient.roomId || 'joy-lounge');
+          if (!isRoomModerator(currentClient, targetRoomId, payload)) {
+            ws.send(JSON.stringify({
+              type: 'chat:warning',
+              payload: { message: 'Kun arrangøren kan dempe eller oppheve demping av deltakere.' }
+            }));
+            break;
+          }
+          const targetId = String(payload?.targetUserId || '').trim();
           if (!targetId) break;
-          if (isVerifiedOwnerTarget(String(targetId), currentClient.roomId)) {
+          if (isVerifiedOwnerTarget(targetId, targetRoomId)) {
             ws.send(JSON.stringify({
               type: 'moderation:ban_rejected',
               payload: {
@@ -2214,10 +2361,123 @@ wss.on('connection', (ws) => {
             }));
             break;
           }
-          if (mutedUsers.has(targetId)) {
-            mutedUsers.delete(targetId);
+
+          if (!roomMutedUsers.has(targetRoomId)) {
+            roomMutedUsers.set(targetRoomId, new Set<string>());
+          }
+          const roomMuteSet = roomMutedUsers.get(targetRoomId)!;
+          const forceMuted =
+            type === 'moderation:unmute_user'
+              ? false
+              : typeof payload?.muted === 'boolean'
+              ? payload.muted
+              : !roomMuteSet.has(targetId);
+
+          if (forceMuted) {
+            roomMuteSet.add(targetId);
+            if (targetRoomId === 'joy-lounge') mutedUsers.add(targetId);
           } else {
-            mutedUsers.add(targetId);
+            roomMuteSet.delete(targetId);
+            if (targetRoomId === 'joy-lounge') mutedUsers.delete(targetId);
+          }
+
+          const mutedList = getMutedUsersForRoom(targetRoomId);
+          const byName = sanitizeMessage(String(currentClient.name || 'Arrangør')).cleanText || 'Arrangør';
+          const targetName = sanitizeMessage(String(payload?.targetUserName || '')).cleanText;
+
+          broadcastToVoiceRoom(targetRoomId, {
+            type: 'moderation:muted_list',
+            payload: {
+              roomId: targetRoomId,
+              mutedUsers: mutedList,
+              targetUserId: targetId,
+              targetUserName: targetName,
+              muted: forceMuted,
+              byName,
+            },
+          });
+
+          for (const [targetWs, client] of clients.entries()) {
+            if (client.id === targetId && isClientInVoiceRoom(client, targetRoomId) && targetWs.readyState === WebSocket.OPEN) {
+              targetWs.send(JSON.stringify({
+                type: 'user:mute_status',
+                payload: {
+                  roomId: targetRoomId,
+                  muted: forceMuted,
+                  byName,
+                  message: forceMuted
+                    ? `🔇 ${byName} har dempet deg i rommet.`
+                    : `🔊 ${byName} har opphevet dempingen din — du kan snakke og skrive igjen!`,
+                },
+              }));
+            }
+          }
+
+          broadcastVoiceState(targetRoomId);
+
+          if (targetRoomId.startsWith('gg-')) {
+            const gRoom = groupGameRooms.get(cleanRoomCode(targetRoomId.slice(3)));
+            if (gRoom) broadcastGroupGameRoom(gRoom);
+          }
+          break;
+        }
+
+        case 'moderation:mute_all': {
+          const targetRoomId = String(payload?.roomId || currentClient.hostedBingoRoomId || currentClient.roomId || 'joy-lounge');
+          if (!isRoomModerator(currentClient, targetRoomId, payload)) break;
+          const shouldMute = Boolean(payload?.muted);
+          if (!roomMutedUsers.has(targetRoomId)) {
+            roomMutedUsers.set(targetRoomId, new Set<string>());
+          }
+          const roomMuteSet = roomMutedUsers.get(targetRoomId)!;
+          if (!shouldMute) {
+            roomMuteSet.clear();
+          } else {
+            for (const client of clients.values()) {
+              if (
+                isClientInVoiceRoom(client, targetRoomId) &&
+                client.id !== currentClient.id &&
+                !isVerifiedOwnerTarget(client.id, targetRoomId)
+              ) {
+                roomMuteSet.add(client.id);
+              }
+            }
+          }
+          const mutedList = getMutedUsersForRoom(targetRoomId);
+          const byName = sanitizeMessage(String(currentClient.name || 'Arrangør')).cleanText || 'Arrangør';
+          broadcastToVoiceRoom(targetRoomId, {
+            type: 'moderation:muted_list',
+            payload: {
+              roomId: targetRoomId,
+              mutedUsers: mutedList,
+              muted: shouldMute,
+              byName,
+            },
+          });
+          for (const [targetWs, client] of clients.entries()) {
+            if (
+              client.id !== currentClient.id &&
+              isClientInVoiceRoom(client, targetRoomId) &&
+              targetWs.readyState === WebSocket.OPEN &&
+              !isVerifiedOwnerTarget(client.id, targetRoomId)
+            ) {
+              targetWs.send(JSON.stringify({
+                type: 'user:mute_status',
+                payload: {
+                  roomId: targetRoomId,
+                  muted: shouldMute,
+                  byName,
+                  message: shouldMute
+                    ? `🔇 ${byName} har dempet alle deltakere.`
+                    : `🔊 ${byName} har opphevet dempingen for alle deltakere.`,
+                },
+              }));
+            }
+          }
+          broadcastVoiceState(targetRoomId);
+          if (targetRoomId.startsWith('gg-')) {
+            const gRoom = groupGameRooms.get(cleanRoomCode(targetRoomId.slice(3)));
+            if (gRoom) broadcastGroupGameRoom(gRoom);
           }
           break;
         }
@@ -2233,22 +2493,43 @@ wss.on('connection', (ws) => {
         }
 
         case 'host:message': {
-          // Participant sends a direct message to the host/arrangør
+          const effectiveRoomId = String(payload?.roomId || currentClient.roomId);
+          if (isUserMutedInRoom(effectiveRoomId, currentClient.id)) {
+            ws.send(JSON.stringify({
+              type: 'host:message_rejected',
+              payload: { message: '🔇 Du er dempet av arrangøren og kan ikke sende meldinger eller tale akkurat nå.' }
+            }));
+            break;
+          }
+
+          const voiceClip = payload?.audioDataUrl
+            ? validateVoiceAudioPayload(payload.audioDataUrl, payload.audioDurationSec)
+            : null;
+          if (payload?.audioDataUrl && !voiceClip) {
+            ws.send(JSON.stringify({
+              type: 'host:message_rejected',
+              payload: { message: 'Talemeldingen var ugyldig eller for lang (maks 30 sek).' }
+            }));
+            break;
+          }
+
+          // Participant sends a direct text or voice message to the host/arrangør
           const { cleanText } = sanitizeMessage(payload.text || '');
-          if (!cleanText.trim()) break;
+          if (!voiceClip && !cleanText.trim()) break;
 
           const hostMsg = {
             id: `hmsg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
             senderId: currentClient.id,
             senderName: currentClient.name,
             senderColor: currentClient.color,
-            text: cleanText,
+            text: voiceClip ? (cleanText.trim() || '🎙️ Talemelding') : cleanText,
+            ...(voiceClip ? { audioDataUrl: voiceClip.audioDataUrl, audioDurationSec: voiceClip.audioDurationSec } : {}),
             timestamp: Date.now(),
-            roomId: currentClient.roomId,
+            roomId: effectiveRoomId,
           };
 
           // Broadcast to everyone in the room so the host receives it
-          broadcastToRoom(currentClient.roomId, {
+          broadcastToRoom(effectiveRoomId, {
             type: 'host:message_received',
             payload: hostMsg
           });
@@ -2256,29 +2537,99 @@ wss.on('connection', (ws) => {
         }
 
         case 'host:reply': {
-          if (currentClient.roomId.startsWith('joy-bingo-') && bingoHostRooms.has(currentClient.roomId)) {
-            if (!isBingoRoomHost(currentClient.roomId, currentClient.id, payload)) break;
-          } else if (currentClient.roomId.startsWith('joy-quiz-') && quizRooms.has(currentClient.roomId)) {
-            const qRoom = quizRooms.get(currentClient.roomId)!;
+          const effectiveRoomId = String(payload?.roomId || currentClient.hostedBingoRoomId || currentClient.roomId);
+          if (effectiveRoomId.startsWith('joy-bingo-') && bingoHostRooms.has(effectiveRoomId)) {
+            if (!isBingoRoomHost(effectiveRoomId, currentClient.id, payload)) break;
+          } else if (effectiveRoomId.startsWith('joy-quiz-') && quizRooms.has(effectiveRoomId)) {
+            const qRoom = quizRooms.get(effectiveRoomId)!;
             if (!isQuizRoomHost(qRoom, currentClient.id, payload)) break;
           }
-          // Host replies to a participant or broadcasts an organizer announcement
+
+          const voiceClip = payload?.audioDataUrl
+            ? validateVoiceAudioPayload(payload.audioDataUrl, payload.audioDurationSec)
+            : null;
+          if (payload?.audioDataUrl && !voiceClip) break;
+
+          // Host replies to a participant or broadcasts an organizer announcement (text or voice)
           const { cleanText } = sanitizeMessage(payload.text || '');
-          if (!cleanText.trim()) break;
+          if (!voiceClip && !cleanText.trim()) break;
 
           const replyMsg = {
             id: `hrep-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
             hostName: payload.hostName || currentClient.name || 'Bingovert / Arrangør',
-            text: cleanText,
+            text: voiceClip ? (cleanText.trim() || '🎙️ Talemelding fra arrangør') : cleanText,
+            ...(voiceClip ? { audioDataUrl: voiceClip.audioDataUrl, audioDurationSec: voiceClip.audioDurationSec } : {}),
             targetUserId: payload.targetUserId,
             timestamp: Date.now(),
-            roomId: currentClient.roomId,
+            roomId: effectiveRoomId,
           };
 
-          broadcastToRoom(currentClient.roomId, {
+          broadcastToRoom(effectiveRoomId, {
             type: 'host:reply_received',
             payload: replyMsg
           });
+          break;
+        }
+
+        case 'voice:join': {
+          if (currentClient.isTvViewer) break;
+          const voiceRoomId = String(payload?.roomId || currentClient.roomId || 'joy-lounge');
+          if (!isClientInVoiceRoom(currentClient, voiceRoomId)) break;
+          if (!roomVoicePeers.has(voiceRoomId)) {
+            roomVoicePeers.set(voiceRoomId, new Map());
+          }
+          const peerMap = roomVoicePeers.get(voiceRoomId)!;
+          const mutedByHost = isUserMutedInRoom(voiceRoomId, currentClient.id);
+          peerMap.set(currentClient.id, {
+            userId: currentClient.id,
+            name: currentClient.name,
+            color: currentClient.color,
+            isSelfMuted: mutedByHost ? true : Boolean(payload?.isSelfMuted),
+            isSpeaking: false,
+            joinedAt: Date.now(),
+          });
+          broadcastVoiceState(voiceRoomId);
+          break;
+        }
+
+        case 'voice:leave': {
+          const voiceRoomId = String(payload?.roomId || '');
+          removeClientFromAllVoiceRooms(currentClient.id, voiceRoomId || undefined);
+          break;
+        }
+
+        case 'voice:state_update': {
+          const voiceRoomId = String(payload?.roomId || currentClient.roomId || '');
+          const peerMap = voiceRoomId ? roomVoicePeers.get(voiceRoomId) : undefined;
+          if (!peerMap) break;
+          const peer = peerMap.get(currentClient.id);
+          if (!peer) break;
+          const mutedByHost = isUserMutedInRoom(voiceRoomId, currentClient.id);
+          peer.isSelfMuted = mutedByHost ? true : Boolean(payload?.isSelfMuted);
+          peer.isSpeaking = mutedByHost || peer.isSelfMuted ? false : Boolean(payload?.isSpeaking);
+          broadcastVoiceState(voiceRoomId);
+          break;
+        }
+
+        case 'voice:signal': {
+          const voiceRoomId = String(payload?.roomId || '');
+          const targetUserId = String(payload?.targetUserId || '');
+          if (!voiceRoomId || !targetUserId || targetUserId === currentClient.id) break;
+          if (!isClientInVoiceRoom(currentClient, voiceRoomId)) break;
+          if (!payload?.signal || typeof payload.signal !== 'object') break;
+          for (const [targetWs, client] of clients.entries()) {
+            if (client.id === targetUserId && isClientInVoiceRoom(client, voiceRoomId) && targetWs.readyState === WebSocket.OPEN) {
+              targetWs.send(JSON.stringify({
+                type: 'voice:signal',
+                payload: {
+                  roomId: voiceRoomId,
+                  fromUserId: currentClient.id,
+                  fromName: currentClient.name,
+                  signal: payload.signal,
+                },
+              }));
+            }
+          }
           break;
         }
 
@@ -3617,6 +3968,9 @@ wss.on('connection', (ws) => {
         case 'groupgame:leave': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
+          if (code) {
+            removeClientFromAllVoiceRooms(currentClient.id, `gg-${code}`);
+          }
           if (currentClient.activeGroupGameRoomCode === code) {
             currentClient.activeGroupGameRoomCode = undefined;
           }
@@ -3667,9 +4021,27 @@ wss.on('connection', (ws) => {
           if (!room) break;
           const participant = room.participants.find((p) => p.id === currentClient.id);
           if (!participant) break;
+          const ggVoiceRoomId = `gg-${room.roomCode}`;
+          if (isUserMutedInRoom(ggVoiceRoomId, currentClient.id)) {
+            ws.send(JSON.stringify({
+              type: 'groupgame:error',
+              payload: { message: '🔇 Du er dempet av arrangøren og kan ikke sende meldinger eller tale akkurat nå.' }
+            }));
+            break;
+          }
+          const voiceClip = payload?.audioDataUrl
+            ? validateVoiceAudioPayload(payload.audioDataUrl, payload.audioDurationSec)
+            : null;
+          if (payload?.audioDataUrl && !voiceClip) {
+            ws.send(JSON.stringify({
+              type: 'groupgame:error',
+              payload: { message: 'Talemeldingen var ugyldig eller for lang (maks 30 sek).' }
+            }));
+            break;
+          }
           const { cleanText } = sanitizeMessage(String(payload?.text || ''));
           const trimmed = cleanText.trim().slice(0, 320);
-          if (!trimmed) break;
+          if (!voiceClip && !trimmed) break;
           const scope: 'all' | 'team' = payload?.scope === 'team' ? 'team' : 'all';
           room.chat.push({
             id: `ggc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3678,7 +4050,8 @@ wss.on('connection', (ws) => {
             senderColor: participant.color,
             teamId: participant.teamId,
             scope,
-            text: trimmed,
+            text: voiceClip ? (trimmed || '🎙️ Talemelding') : trimmed,
+            ...(voiceClip ? { audioDataUrl: voiceClip.audioDataUrl, audioDurationSec: voiceClip.audioDurationSec } : {}),
             timestamp: Date.now(),
           });
           if (room.chat.length > 100) {
@@ -4178,6 +4551,7 @@ wss.on('connection', (ws) => {
     const client = clients.get(ws);
     clients.delete(ws);
     if (client) {
+      removeClientFromAllVoiceRooms(client.id);
       if (playerDirectory.has(client.id)) {
         playerDirectory.get(client.id)!.isOnline = false;
         playerDirectory.get(client.id)!.lastActive = Date.now();

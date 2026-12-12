@@ -24,6 +24,10 @@ import {
   localizeServerBingoMessage,
   resolveBingoMilestoneFromText,
 } from '../services/bingoUiI18n';
+import { VoiceRoomBar } from './VoiceRoomBar';
+import { VoiceRecordButton } from './VoiceRecordButton';
+import { VoiceAudioBubble } from './VoiceAudioBubble';
+import { RecordedVoiceClip } from '../services/voiceService';
 
 interface RemoteExtraTexts {
   subtitle: string;
@@ -722,12 +726,145 @@ const REMOTE_EXTRA: Record<SupportedLanguage, RemoteExtraTexts> = {
   },
 };
 
+const VOICE_TEXTS: Record<
+  SupportedLanguage,
+  {
+    muteBtn: string;
+    unmuteBtn: string;
+    mutedBadge: string;
+    muteAllBtn: string;
+    unmuteAllBtn: string;
+    mutedByHostBanner: string;
+    liveVoiceTitle: string;
+    voiceRecordLabel: string;
+    voiceSendLabel: string;
+    voiceCancelLabel: string;
+    mutedNoticeToast: string;
+    unmutedNoticeToast: string;
+  }
+> = {
+  nb: {
+    muteBtn: '🔇 Demp',
+    unmuteBtn: '🔊 Opphev demping',
+    mutedBadge: '🔇 Dempet',
+    muteAllBtn: '🔇 Demp alle',
+    unmuteAllBtn: '🔊 Opphev alle',
+    mutedByHostBanner: '🔇 Arrangøren har dempet stemme og meldinger for deg akkurat nå.',
+    liveVoiceTitle: 'Stemmechat for rommet',
+    voiceRecordLabel: 'Talemelding',
+    voiceSendLabel: 'Send tale',
+    voiceCancelLabel: 'Avbryt',
+    mutedNoticeToast: '🔇 {name} ble dempet av arrangøren.',
+    unmutedNoticeToast: '🔊 Dempingen av {name} ble opphevet.',
+  },
+  en: {
+    muteBtn: '🔇 Mute',
+    unmuteBtn: '🔊 Unmute',
+    mutedBadge: '🔇 Muted',
+    muteAllBtn: '🔇 Mute all',
+    unmuteAllBtn: '🔊 Unmute all',
+    mutedByHostBanner: '🔇 The organizer has muted your voice and messages right now.',
+    liveVoiceTitle: 'Room Voice Chat',
+    voiceRecordLabel: 'Voice note',
+    voiceSendLabel: 'Send voice',
+    voiceCancelLabel: 'Cancel',
+    mutedNoticeToast: '🔇 {name} was muted by the organizer.',
+    unmutedNoticeToast: '🔊 {name} was unmuted.',
+  },
+  sv: {
+    muteBtn: '🔇 Tysta',
+    unmuteBtn: '🔊 Slå på ljud',
+    mutedBadge: '🔇 Tystad',
+    muteAllBtn: '🔇 Tysta alla',
+    unmuteAllBtn: '🔊 Slå på alla',
+    mutedByHostBanner: '🔇 Arrangören har tystat röst och meddelanden för dig just nu.',
+    liveVoiceTitle: 'Röstchatt i rummet',
+    voiceRecordLabel: 'Röstmeddelande',
+    voiceSendLabel: 'Skicka röst',
+    voiceCancelLabel: 'Avbryt',
+    mutedNoticeToast: '🔇 {name} tystades av arrangören.',
+    unmutedNoticeToast: '🔊 {name} kan nu prata igen.',
+  },
+  de: {
+    muteBtn: '🔇 Stumm',
+    unmuteBtn: '🔊 Entstummen',
+    mutedBadge: '🔇 Stumm',
+    muteAllBtn: '🔇 Alle stumm',
+    unmuteAllBtn: '🔊 Alle frei',
+    mutedByHostBanner: '🔇 Der Gastgeber hat deine Stimme und Nachrichten vorübergehend stummgeschaltet.',
+    liveVoiceTitle: 'Raum-Sprachchat',
+    voiceRecordLabel: 'Sprachnachricht',
+    voiceSendLabel: 'Senden',
+    voiceCancelLabel: 'Abbrechen',
+    mutedNoticeToast: '🔇 {name} wurde stummgeschaltet.',
+    unmutedNoticeToast: '🔊 {name} wurde entstummt.',
+  },
+  es: {
+    muteBtn: '🔇 Silenciar',
+    unmuteBtn: '🔊 Activar',
+    mutedBadge: '🔇 Silenciado',
+    muteAllBtn: '🔇 Silenciar todos',
+    unmuteAllBtn: '🔊 Activar todos',
+    mutedByHostBanner: '🔇 El anfitrión ha silenciado tu voz y mensajes en este momento.',
+    liveVoiceTitle: 'Chat de voz de la sala',
+    voiceRecordLabel: 'Nota de voz',
+    voiceSendLabel: 'Enviar voz',
+    voiceCancelLabel: 'Cancelar',
+    mutedNoticeToast: '🔇 {name} fue silenciado.',
+    unmutedNoticeToast: '🔊 {name} ya puede hablar.',
+  },
+  fr: {
+    muteBtn: '🔇 Muet',
+    unmuteBtn: '🔊 Rétablir',
+    mutedBadge: '🔇 Muet',
+    muteAllBtn: '🔇 Tout couper',
+    unmuteAllBtn: '🔊 Tout rétablir',
+    mutedByHostBanner: '🔇 L’hôte a coupé votre micro et vos messages pour le moment.',
+    liveVoiceTitle: 'Salon vocal',
+    voiceRecordLabel: 'Message vocal',
+    voiceSendLabel: 'Envoyer',
+    voiceCancelLabel: 'Annuler',
+    mutedNoticeToast: '🔇 {name} a été mis en sourdine.',
+    unmutedNoticeToast: '🔊 {name} peut de nouveau parler.',
+  },
+  ti: {
+    muteBtn: '🔇 ድምጺ ዕጸው',
+    unmuteBtn: '🔊 ድምጺ ክፈት',
+    mutedBadge: '🔇 ተዓጽዩ',
+    muteAllBtn: '🔇 ንኹሎም ዕጸው',
+    unmuteAllBtn: '🔊 ንኹሎም ክፈት',
+    mutedByHostBanner: '🔇 ኣዳላዊ ድምጽኻን መልእኽትኻን ንግዚኡ ዓጽይዎ ኣሎ።',
+    liveVoiceTitle: 'ናይ ክፍሊ ድምጺ ዝርርብ',
+    voiceRecordLabel: 'ናይ ድምጺ መልእኽቲ',
+    voiceSendLabel: 'ስደድ',
+    voiceCancelLabel: 'ኣትርፍ',
+    mutedNoticeToast: '🔇 {name} ተዓጽዩ።',
+    unmutedNoticeToast: '🔊 {name} ተኸፊቱ።',
+  },
+  ar: {
+    muteBtn: '🔇 كتم',
+    unmuteBtn: '🔊 إلغاء الكتم',
+    mutedBadge: '🔇 مكتوم',
+    muteAllBtn: '🔇 كتم الجميع',
+    unmuteAllBtn: '🔊 فتح للجميع',
+    mutedByHostBanner: '🔇 قام المنظم بكتم الصوت والرسائل لديك حالياً.',
+    liveVoiceTitle: 'الدردشة الصوتية للغرفة',
+    voiceRecordLabel: 'رسالة صوتية',
+    voiceSendLabel: 'إرسال صوت',
+    voiceCancelLabel: 'إلغاء',
+    mutedNoticeToast: '🔇 تم كتم {name}.',
+    unmutedNoticeToast: '🔊 تم إلغاء كتم {name}.',
+  },
+};
+
 export interface HostMessageItem {
   id: string;
   senderId?: string;
   senderName: string;
   senderColor?: string;
   text: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   timestamp: number;
   isHostReply?: boolean;
 }
@@ -822,10 +959,19 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
   const [msgInput, setMsgInput] = useState('');
   const [replyTarget, setReplyTarget] = useState<string | null>(null);
   const [participantBoardMode, setParticipantBoardMode] = useState<'numbers' | 'music_bingo'>('numbers');
+  const [mutedUserIds, setMutedUserIds] = useState<string[]>(() => {
+    const rId = remoteBingo.getActiveBingoVoiceRoomId();
+    return rId ? socialSocket.getMutedUsers(rId) : [];
+  });
 
   const isRemote = remoteBingo.getIsRemotePlayer() && !ownerControl.isUnlocked();
   const canHost = !isRemote && hasPaid;
   const currentRoom = remoteBingo.getCurrentRoomCode();
+  const activeVoiceRoomId = remoteBingo.getActiveBingoVoiceRoomId();
+  const vt = VOICE_TEXTS[lang] || VOICE_TEXTS.nb;
+  const isSelfMutedByHost = Boolean(
+    activeVoiceRoomId && !canHost && mutedUserIds.includes(socialSocket.getProfile().id)
+  );
   const hostDisplayName =
     (authUser.isAuthenticated && authUser.name && authUser.name !== 'Gjest' ? authUser.name : '') ||
     remoteBingo.getHostName() ||
@@ -1000,9 +1146,9 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       setHasPaid(!remoteBingo.getIsRemotePlayer() && ((u.isAuthenticated && sessionTimer.hasPaidAccess()) || ownerControl.isUnlocked()));
     });
 
-    // Listen for participant messages to host and replies
+    // Listen for participant messages to host and replies (text + voice)
     const unsubHostMsg = socialSocket.on('host:message_received', (payload: any) => {
-      if (payload && payload.text) {
+      if (payload && (payload.text || payload.audioDataUrl)) {
         const curUi = getBingoUiTexts(langRef.current);
         setMessages((prev) => [
           ...prev,
@@ -1011,7 +1157,9 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
             senderId: payload.senderId,
             senderName: payload.senderName || curUi.player,
             senderColor: payload.senderColor || '#06b6d4',
-            text: payload.text,
+            text: payload.text || '🎙️ Talemelding',
+            audioDataUrl: payload.audioDataUrl,
+            audioDurationSec: payload.audioDurationSec,
             timestamp: payload.timestamp || Date.now(),
             isHostReply: false,
           },
@@ -1020,7 +1168,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
     });
 
     const unsubHostReply = socialSocket.on('host:reply_received', (payload: any) => {
-      if (payload && payload.text) {
+      if (payload && (payload.text || payload.audioDataUrl)) {
         const curUi = getBingoUiTexts(langRef.current);
         setMessages((prev) => [
           ...prev,
@@ -1028,11 +1176,29 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
             id: payload.id || `rep-${Date.now()}`,
             senderName: payload.hostName || hostDisplayName || curUi.host,
             senderColor: '#f59e0b',
-            text: payload.text,
+            text: payload.text || '🎙️ Talemelding fra arrangør',
+            audioDataUrl: payload.audioDataUrl,
+            audioDurationSec: payload.audioDurationSec,
             timestamp: payload.timestamp || Date.now(),
             isHostReply: true,
           },
         ]);
+      }
+    });
+
+    const unsubMuteChange = socialSocket.on('mute:change', (payload: any) => {
+      const targetRId = remoteBingo.getActiveBingoVoiceRoomId();
+      if (payload?.roomId && targetRId && payload.roomId === targetRId && Array.isArray(payload.mutedUsers)) {
+        setMutedUserIds(payload.mutedUsers.map(String));
+      } else if (targetRId) {
+        setMutedUserIds(socialSocket.getMutedUsers(targetRId));
+      }
+    });
+
+    const unsubHostMsgRejected = socialSocket.on('host:message_rejected', (payload: any) => {
+      if (payload?.message) {
+        setErrorMessage(String(payload.message));
+        setTimeout(() => setErrorMessage(null), 4000);
       }
     });
 
@@ -1050,6 +1216,8 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       unsubOwner();
       unsubHostMsg();
       unsubHostReply();
+      unsubMuteChange();
+      unsubHostMsgRejected();
     };
   }, []);
 
@@ -1174,15 +1342,52 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
     setTimeout(() => setSuccessNotice(null), 3000);
   };
 
+  const handleToggleMuteParticipant = (p: RemoteParticipant) => {
+    sounds.playClick();
+    const currentlyMuted = mutedUserIds.includes(p.id);
+    const nextMuted = !currentlyMuted;
+    if (p.isOwner || !remoteBingo.muteParticipant(p.id, p.name, nextMuted)) {
+      setErrorMessage('👑 Eier/Admin kan ikke dempes fra spillet.');
+      setTimeout(() => setErrorMessage(null), 3500);
+      return;
+    }
+    setMutedUserIds((prev) =>
+      nextMuted ? Array.from(new Set([...prev, p.id])) : prev.filter((id) => id !== p.id)
+    );
+    const tpl = nextMuted ? vt.mutedNoticeToast : vt.unmutedNoticeToast;
+    setSuccessNotice(tpl.replace('{name}', p.name));
+    setTimeout(() => setSuccessNotice(null), 3000);
+  };
+
+  const handleToggleMuteAll = (muteAll: boolean) => {
+    sounds.playClick();
+    remoteBingo.muteAllParticipants(muteAll);
+    if (!muteAll) {
+      setMutedUserIds([]);
+    }
+  };
+
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
     if (!msgInput.trim()) return;
+    if (isSelfMutedByHost) {
+      setErrorMessage(vt.mutedByHostBanner);
+      setTimeout(() => setErrorMessage(null), 3500);
+      return;
+    }
 
     sounds.playClick();
-    const isHost = activeTab === 'host' || !isRemote;
+    const isHost = activeTab === 'host' || canHost || !isRemote;
     if (isHost) {
       const senderLabel = `${hostDisplayName} (${ex.hostLabelSuffix})`;
-      socialSocket.replyHostMessage(replyTarget || 'all', msgInput.trim(), senderLabel);
+      socialSocket.replyHostMessage(
+        replyTarget || 'all',
+        msgInput.trim(),
+        senderLabel,
+        remoteBingo.getHostKeyForService(),
+        undefined,
+        activeVoiceRoomId || undefined
+      );
       setMessages((prev) => [
         ...prev,
         {
@@ -1196,7 +1401,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       ]);
       setReplyTarget(null);
     } else {
-      socialSocket.sendHostMessage(msgInput.trim());
+      socialSocket.sendHostMessage(msgInput.trim(), undefined, activeVoiceRoomId || undefined);
       setMessages((prev) => [
         ...prev,
         {
@@ -1210,6 +1415,56 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       ]);
     }
     setMsgInput('');
+  };
+
+  const handleSendVoiceClip = (clip: RecordedVoiceClip) => {
+    if (isSelfMutedByHost) {
+      setErrorMessage(vt.mutedByHostBanner);
+      setTimeout(() => setErrorMessage(null), 3500);
+      return;
+    }
+    const isHost = activeTab === 'host' || canHost || !isRemote;
+    const caption = isHost ? `🎙️ ${vt.voiceRecordLabel}` : `🎙️ ${vt.voiceRecordLabel}`;
+    if (isHost) {
+      const senderLabel = `${hostDisplayName} (${ex.hostLabelSuffix})`;
+      socialSocket.replyHostMessage(
+        replyTarget || 'all',
+        caption,
+        senderLabel,
+        remoteBingo.getHostKeyForService(),
+        clip,
+        activeVoiceRoomId || undefined
+      );
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `rep-v-${Date.now()}`,
+          senderName: senderLabel,
+          senderColor: '#f59e0b',
+          text: caption,
+          audioDataUrl: clip.audioDataUrl,
+          audioDurationSec: clip.audioDurationSec,
+          timestamp: Date.now(),
+          isHostReply: true,
+        },
+      ]);
+      setReplyTarget(null);
+    } else {
+      socialSocket.sendHostMessage(caption, clip, activeVoiceRoomId || undefined);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-v-${Date.now()}`,
+          senderName: inputName || remoteBingo.getPlayerName() || ex.youLabel,
+          senderColor: '#06b6d4',
+          text: caption,
+          audioDataUrl: clip.audioDataUrl,
+          audioDurationSec: clip.audioDurationSec,
+          timestamp: Date.now(),
+          isHostReply: false,
+        },
+      ]);
+    }
   };
 
   const handleLeaveRemote = () => {
@@ -1492,6 +1747,15 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {activeVoiceRoomId && (
+                    <VoiceRoomBar
+                      roomId={activeVoiceRoomId}
+                      isHost={false}
+                      theme="amber"
+                      title={vt.liveVoiceTitle}
+                    />
+                  )}
 
                   {participantBoardMode === 'music_bingo' && (
                     <DigitalMusicBingoBoard
@@ -1924,15 +2188,46 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                     )}
                   </div>
 
+                  {/* Live Voice Room Controls for Host */}
+                  {activeVoiceRoomId && (
+                    <VoiceRoomBar
+                      roomId={activeVoiceRoomId}
+                      isHost={canHost}
+                      hostKey={remoteBingo.getHostKeyForService()}
+                      theme="amber"
+                      title={vt.liveVoiceTitle}
+                    />
+                  )}
+
                   {/* Connected participants list */}
                   <div className="p-4 rounded-2xl bg-black/40 border border-amber-500/30 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-bold text-amber-300 uppercase tracking-wider">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-300 uppercase tracking-wider">
                       <span>
                         {ui.remoteParticipantsTitle} ({participants.length + musicParticipants.filter((mp) => !participants.some((rp) => rp.id === mp.id)).length}) · {ui.round} {roundNumber}
                       </span>
-                      <span className="text-[10px] text-emerald-400 flex items-center gap-1">
-                        {ex.realtimeLabel}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {participants.some((p) => !p.isOwner) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const anyUnmuted = participants.some((p) => !p.isOwner && !mutedUserIds.includes(p.id));
+                              handleToggleMuteAll(anyUnmuted);
+                            }}
+                            className={`px-2 py-1 rounded-lg border text-[10px] font-black normal-case cursor-pointer transition-all ${
+                              participants.some((p) => !p.isOwner && !mutedUserIds.includes(p.id))
+                                ? 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/50 text-amber-200'
+                                : 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/50 text-emerald-200'
+                            }`}
+                          >
+                            {participants.some((p) => !p.isOwner && !mutedUserIds.includes(p.id))
+                              ? vt.muteAllBtn
+                              : vt.unmuteAllBtn}
+                          </button>
+                        )}
+                        <span className="text-[10px] text-emerald-400 flex items-center gap-1">
+                          {ex.realtimeLabel}
+                        </span>
+                      </div>
                     </div>
 
                     {participants.length === 0 && musicParticipants.length === 0 ? (
@@ -1940,41 +2235,67 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                         {ui.remoteNoParticipants}
                       </div>
                     ) : (
-                      <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                        {participants.map((p) => (
-                          <div
-                            key={p.id}
-                            className="flex items-center justify-between p-2 rounded-xl bg-white/5 border border-white/10 text-xs"
-                          >
-                            <div className="flex items-center gap-2">
-                              <div
-                                className="w-3 h-3 rounded-full"
-                                style={{ backgroundColor: p.color || '#f59e0b' }}
-                              />
-                              <span className="font-bold text-amber-100">{p.name}</span>
-                              {p.isOwner && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-200">
-                                  👑 Eier (Beskyttet)
-                                </span>
-                              )}
-                              {p.game && (
-                                <span className="text-[10px] text-cyan-300/80 font-semibold">· {p.game}</span>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {participants.map((p) => {
+                          const isMuted = mutedUserIds.includes(p.id);
+                          return (
+                            <div
+                              key={p.id}
+                              className={`flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border text-xs ${
+                                isMuted
+                                  ? 'bg-rose-950/30 border-rose-500/30'
+                                  : 'bg-white/5 border-white/10'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div
+                                  className="w-3 h-3 rounded-full shrink-0"
+                                  style={{ backgroundColor: p.color || '#f59e0b' }}
+                                />
+                                <span className="font-bold text-amber-100 truncate">{p.name}</span>
+                                {isMuted && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/40 text-[10px] font-bold text-rose-200">
+                                    {vt.mutedBadge}
+                                  </span>
+                                )}
+                                {p.isOwner && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-200">
+                                    👑 Eier (Beskyttet)
+                                  </span>
+                                )}
+                                {p.game && (
+                                  <span className="text-[10px] text-cyan-300/80 font-semibold">· {p.game}</span>
+                                )}
+                              </div>
+
+                              {!p.isOwner && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleMuteParticipant(p)}
+                                    className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                                      isMuted
+                                        ? 'bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-200 border-emerald-400/40'
+                                        : 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border-amber-400/40'
+                                    }`}
+                                  >
+                                    {isMuted ? vt.unmuteBtn : vt.muteBtn}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      sounds.playClick();
+                                      setConfirmAction({ type: 'kick', participant: p });
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 border border-rose-500/30 text-[11px] font-bold cursor-pointer transition-all"
+                                  >
+                                    {ex.kickBtn}
+                                  </button>
+                                </div>
                               )}
                             </div>
-
-                            {!p.isOwner && (
-                              <button
-                                onClick={() => {
-                                  sounds.playClick();
-                                  setConfirmAction({ type: 'kick', participant: p });
-                                }}
-                                className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 border border-rose-500/30 text-[11px] font-bold cursor-pointer transition-all"
-                              >
-                                {ex.kickBtn}
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                         {musicParticipants
                           .filter((mp) => !participants.some((rp) => rp.id === mp.id))
                           .map((mp) => (
@@ -2037,7 +2358,7 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
             </div>
           )}
 
-          {/* TAB 3: PARTICIPANT <-> HOST MESSAGING */}
+          {/* TAB 3: PARTICIPANT <-> HOST MESSAGING + VOICE */}
           {activeTab === 'messages' && (
             <div className="space-y-4">
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200 leading-relaxed flex items-center gap-2">
@@ -2047,8 +2368,24 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                 </div>
               </div>
 
+              {activeVoiceRoomId && (
+                <VoiceRoomBar
+                  roomId={activeVoiceRoomId}
+                  isHost={canHost}
+                  hostKey={remoteBingo.getHostKeyForService()}
+                  theme="amber"
+                  title={vt.liveVoiceTitle}
+                />
+              )}
+
+              {isSelfMutedByHost && (
+                <div className="p-3 rounded-xl bg-rose-500/20 border border-rose-400/50 text-xs font-bold text-rose-100">
+                  {vt.mutedByHostBanner}
+                </div>
+              )}
+
               {/* Message list */}
-              <div className="p-3 rounded-2xl bg-black/40 border border-amber-500/30 h-64 overflow-y-auto space-y-2">
+              <div className="p-3 rounded-2xl bg-black/40 border border-amber-500/30 h-56 overflow-y-auto space-y-2">
                 {messages.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center text-xs text-amber-300/50 p-4">
                     <span>{ex.msgEmptyTitle}</span>
@@ -2073,25 +2410,45 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                           {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </span>
                       </div>
-                      <p className="text-amber-100 text-xs break-words">{m.text}</p>
+                      {m.text && <p className="text-amber-100 text-xs break-words">{m.text}</p>}
+                      {m.audioDataUrl && (
+                        <VoiceAudioBubble
+                          audioDataUrl={m.audioDataUrl}
+                          durationSec={m.audioDurationSec}
+                          variant={m.isHostReply ? 'amber' : 'cyan'}
+                        />
+                      )}
                     </div>
                   ))
                 )}
               </div>
 
-              {/* Message Input form */}
-              <form onSubmit={handleSendMessage} className="flex gap-2">
+              {/* Message Input form + Voice Clip Recorder */}
+              <form onSubmit={handleSendMessage} className="flex flex-wrap items-center gap-2">
+                <VoiceRecordButton
+                  disabled={isSelfMutedByHost}
+                  disabledReason={vt.mutedByHostBanner}
+                  onRecorded={handleSendVoiceClip}
+                  onError={(errMsg) => {
+                    setErrorMessage(errMsg);
+                    setTimeout(() => setErrorMessage(null), 4000);
+                  }}
+                  labelRecord={vt.voiceRecordLabel}
+                  labelSend={vt.voiceSendLabel}
+                  labelCancel={vt.voiceCancelLabel}
+                />
                 <input
                   type="text"
                   maxLength={160}
+                  disabled={isSelfMutedByHost}
                   placeholder={!isRemote ? ex.msgHostPlaceholder : ex.msgPlayerPlaceholder}
                   value={msgInput}
                   onChange={(e) => setMsgInput(e.target.value)}
-                  className="flex-1 px-3 py-2.5 rounded-xl bg-black/60 border border-amber-400/40 text-amber-100 placeholder-amber-400/30 text-xs outline-none focus:border-amber-400"
+                  className="flex-1 min-w-[140px] px-3 py-2.5 rounded-xl bg-black/60 border border-amber-400/40 text-amber-100 placeholder-amber-400/30 text-xs outline-none focus:border-amber-400 disabled:opacity-40"
                 />
                 <button
                   type="submit"
-                  disabled={!msgInput.trim()}
+                  disabled={!msgInput.trim() || isSelfMutedByHost}
                   className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-black font-black text-xs hover:brightness-110 active:scale-95 disabled:opacity-40 cursor-pointer flex items-center gap-1.5 shadow"
                 >
                   <span>{ex.sendBtn}</span>

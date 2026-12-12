@@ -31,6 +31,9 @@ import { STORY_TWISTER_THEMES } from '../data/storyTwisterData';
 import { groupGamesService } from '../services/groupGamesService';
 import { socialSocket } from '../services/socialSocket';
 import type { GroupGameRoomState } from '../types/groupGames';
+import { VoiceRoomBar } from './VoiceRoomBar';
+import { VoiceRecordButton } from './VoiceRecordButton';
+import { VoiceAudioBubble } from './VoiceAudioBubble';
 
 interface StoryTwisterModalProps {
   isOpen: boolean;
@@ -1102,38 +1105,68 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                   <div className="space-y-1.5">
                     {roomState.participants.map((p) => {
                       const active = st.phase === 'writing' && st.activePlayerId === p.id;
+                      const isMuted = Boolean(roomState.mutedUserIds?.includes(p.id));
                       return (
                         <div
                           key={p.id}
-                          className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between ${
+                          className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
                             active
                               ? 'bg-amber-500/15 border-amber-400/50 text-amber-100 font-bold'
                               : 'bg-slate-900/70 border-slate-800 text-slate-300'
                           }`}
                         >
-                          <span>{p.name}</span>
-                          {active && <span className="text-[11px] text-amber-300">Skriver nå</span>}
+                          <span className="truncate">
+                            {p.name} {isMuted ? '🔇' : ''}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {active && <span className="text-[11px] text-amber-300">Skriver nå</span>}
+                            {isHost && !isLocal && p.id !== myProfile.id && (
+                              <button
+                                type="button"
+                                onClick={() => groupGamesService.muteParticipant(p.id, p.name, !isMuted)}
+                                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold cursor-pointer"
+                              >
+                                {isMuted ? 'Unmute' : 'Mute'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 </div>
 
-                <div className="flex-1 min-h-[280px] max-h-[420px] p-4 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col">
-                  <div className="flex items-center gap-2 pb-2.5 border-b border-slate-800 text-xs font-bold text-slate-200">
+                <div className="flex-1 min-h-[300px] max-h-[480px] p-4 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col gap-2">
+                  <div className="flex items-center gap-2 pb-2 border-b border-slate-800 text-xs font-bold text-slate-200">
                     <MessageSquare className="w-4 h-4 text-amber-400" />
-                    <span>Idé-chat for gruppa</span>
+                    <span>Idé-chat & Stemme</span>
                   </div>
-                  <div className="flex-1 overflow-y-auto py-3 space-y-2 text-xs">
+                  {!isLocal && roomState.roomCode && (
+                    <VoiceRoomBar
+                      roomId={`gg-${roomState.roomCode}`}
+                      isHost={isHost}
+                      compact
+                      theme="amber"
+                      title="Gruppetale"
+                    />
+                  )}
+                  <div className="flex-1 overflow-y-auto py-2 space-y-2 text-xs">
                     {roomState.chat.length === 0 ? (
                       <p className="text-slate-500 text-center py-8">
-                        Sleng ut sprø ideer eller fakta-tips til den som skriver!
+                        Sleng ut sprø ideer eller fakta-tips med tekst eller talemelding!
                       </p>
                     ) : (
                       roomState.chat.map((msg) => (
                         <div key={msg.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                           <div className="font-bold text-amber-300 mb-0.5">{msg.senderName}</div>
                           <p className="text-slate-100 break-words">{msg.text}</p>
+                          {msg.audioDataUrl && (
+                            <VoiceAudioBubble
+                              audioDataUrl={msg.audioDataUrl}
+                              durationSec={msg.audioDurationSec}
+                              variant="amber"
+                            />
+                          )}
                         </div>
                       ))
                     )}
@@ -1146,18 +1179,26 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                       groupGamesService.sendChat(chatText, 'all');
                       setChatText('');
                     }}
-                    className="flex gap-2 pt-2 border-t border-slate-800"
+                    className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800"
                   >
+                    <VoiceRecordButton
+                      compact
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
+                      onRecorded={(clip) => groupGamesService.sendChat('', 'all', clip)}
+                      onError={(err) => setErrorMsg(err)}
+                    />
                     <input
                       type="text"
                       value={chatText}
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
                       onChange={(e) => setChatText(e.target.value)}
                       placeholder="Del en idé med gruppa..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400"
+                      className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-400 disabled:opacity-40"
                     />
                     <button
                       type="submit"
-                      className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
+                      className="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-40"
                       aria-label="Send idé"
                     >
                       <Send className="w-4 h-4" />

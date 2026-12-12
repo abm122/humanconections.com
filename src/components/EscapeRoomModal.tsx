@@ -30,6 +30,10 @@ import { ESCAPE_ROOM_SCENARIOS } from '../data/escapeRoomData';
 import { groupGamesService } from '../services/groupGamesService';
 import { socialSocket } from '../services/socialSocket';
 import type { GroupGameRoomState } from '../types/groupGames';
+import { VoiceRoomBar } from './VoiceRoomBar';
+import { VoiceRecordButton } from './VoiceRecordButton';
+import { VoiceAudioBubble } from './VoiceAudioBubble';
+import { voiceService } from '../services/voiceService';
 
 interface EscapeRoomModalProps {
   isOpen: boolean;
@@ -186,6 +190,9 @@ export const EscapeRoomModal: React.FC<EscapeRoomModalProps> = ({
   const unlockedHintLevel = er ? er.hintsUnlocked?.[er.currentStageIndex] || 0 : 0;
 
   const handleClose = () => {
+    if (roomState?.roomCode && voiceService.getSnapshot().activeRoomId === `gg-${roomState.roomCode}`) {
+      voiceService.leaveRoom();
+    }
     groupGamesService.leaveRoom();
     onClose();
   };
@@ -949,34 +956,67 @@ export const EscapeRoomModal: React.FC<EscapeRoomModalProps> = ({
                     {roomState.participants.map((p) => (
                       <div
                         key={p.id}
-                        className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs flex items-center justify-between"
+                        className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs flex items-center justify-between gap-2"
                       >
-                        <span className="font-bold text-slate-100">
-                          {p.name} {p.id === myProfile.id ? '(deg)' : ''}
+                        <span className="font-bold text-slate-100 truncate">
+                          {p.name} {p.id === myProfile.id ? '(deg)' : ''} {roomState.mutedUserIds?.includes(p.id) ? '🔇' : ''}
                         </span>
-                        <span className="text-emerald-300 font-semibold">
-                          Stasjon {['A', 'B', 'C', 'D'][p.roleIndex]}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-emerald-300 font-semibold">
+                            Stasjon {['A', 'B', 'C', 'D'][p.roleIndex]}
+                          </span>
+                          {isHost && !isLocal && p.id !== myProfile.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                groupGamesService.muteParticipant(
+                                  p.id,
+                                  p.name,
+                                  !roomState.mutedUserIds?.includes(p.id)
+                                )
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold cursor-pointer"
+                            >
+                              {roomState.mutedUserIds?.includes(p.id) ? 'Unmute' : 'Mute'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
                 </div>
 
-                <div className="flex-1 min-h-[280px] max-h-[430px] p-4 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col">
-                  <div className="flex items-center gap-2 pb-2.5 border-b border-slate-800 text-xs font-bold text-slate-200">
+                <div className="flex-1 min-h-[300px] max-h-[480px] p-4 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col gap-2">
+                  <div className="flex items-center gap-2 pb-2 border-b border-slate-800 text-xs font-bold text-slate-200">
                     <MessageSquare className="w-4 h-4 text-emerald-400" />
-                    <span>Lag-radio / Chat</span>
+                    <span>Lag-radio / Tale & Chat</span>
                   </div>
-                  <div className="flex-1 overflow-y-auto py-3 space-y-2 text-xs">
+                  {!isLocal && roomState.roomCode && (
+                    <VoiceRoomBar
+                      roomId={`gg-${roomState.roomCode}`}
+                      isHost={isHost}
+                      compact
+                      theme="emerald"
+                      title="Team-radio (Live tale)"
+                    />
+                  )}
+                  <div className="flex-1 overflow-y-auto py-2 space-y-2 text-xs">
                     {roomState.chat.length === 0 ? (
                       <p className="text-slate-500 text-center py-8">
-                        Del ledetråder og koordiner bryterne her!
+                        Del ledetråder og koordiner bryterne med tekst eller stemme!
                       </p>
                     ) : (
                       roomState.chat.map((msg) => (
                         <div key={msg.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                           <div className="font-bold text-emerald-300 mb-0.5">{msg.senderName}</div>
                           <p className="text-slate-100 break-words">{msg.text}</p>
+                          {msg.audioDataUrl && (
+                            <VoiceAudioBubble
+                              audioDataUrl={msg.audioDataUrl}
+                              durationSec={msg.audioDurationSec}
+                              variant="dark"
+                            />
+                          )}
                         </div>
                       ))
                     )}
@@ -989,18 +1029,26 @@ export const EscapeRoomModal: React.FC<EscapeRoomModalProps> = ({
                       groupGamesService.sendChat(chatText, 'all');
                       setChatText('');
                     }}
-                    className="flex gap-2 pt-2 border-t border-slate-800"
+                    className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800"
                   >
+                    <VoiceRecordButton
+                      compact
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
+                      onRecorded={(clip) => groupGamesService.sendChat('', 'all', clip)}
+                      onError={(err) => setErrorMsg(err)}
+                    />
                     <input
                       type="text"
                       value={chatText}
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
                       onChange={(e) => setChatText(e.target.value)}
                       placeholder="Rapporter til teamet..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-emerald-400"
+                      className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-emerald-400 disabled:opacity-40"
                     />
                     <button
                       type="submit"
-                      className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
+                      className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-40"
                       aria-label="Send melding"
                     >
                       <Send className="w-4 h-4" />

@@ -32,6 +32,10 @@ import { groupGamesService } from '../services/groupGamesService';
 import { socialSocket } from '../services/socialSocket';
 import { DEFAULT_GROUP_TEAMS, type GroupGameRoomState } from '../types/groupGames';
 import { HintVisualCard } from './HintVisualCard';
+import { VoiceRoomBar } from './VoiceRoomBar';
+import { VoiceRecordButton } from './VoiceRecordButton';
+import { VoiceAudioBubble } from './VoiceAudioBubble';
+import { voiceService } from '../services/voiceService';
 
 interface TeamHintQuizModalProps {
   isOpen: boolean;
@@ -180,6 +184,9 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   const sameTeamCount = (roomState?.participants || []).filter((p) => p.teamId === myTeamId).length;
 
   const handleClose = () => {
+    if (roomState?.roomCode && voiceService.getSnapshot().activeRoomId === `gg-${roomState.roomCode}`) {
+      voiceService.leaveRoom();
+    }
     groupGamesService.leaveRoom();
     onClose();
   };
@@ -1058,9 +1065,9 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                   </div>
                 </div>
 
-                {/* Team & Group Chat */}
-                <div className="flex-1 min-h-[280px] max-h-[420px] p-4 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col">
-                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                {/* Team & Group Chat + Voice */}
+                <div className="flex-1 min-h-[300px] max-h-[480px] p-4 rounded-2xl bg-slate-950/90 border border-slate-800 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
                       <MessageSquare className="w-4 h-4 text-cyan-400" />
                       <span>Diskuter hint i appen</span>
@@ -1087,10 +1094,20 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto py-3 space-y-2 text-xs">
+                  {!isLocal && roomState.roomCode && (
+                    <VoiceRoomBar
+                      roomId={`gg-${roomState.roomCode}`}
+                      isHost={isHost}
+                      compact
+                      theme="cyan"
+                      title="Lag-stemmechat"
+                    />
+                  )}
+
+                  <div className="flex-1 overflow-y-auto py-2 space-y-2 text-xs">
                     {roomState.chat.length === 0 ? (
                       <p className="text-slate-500 text-center py-8">
-                        Skriv hva du ser på ditt kort — husk at de andre ikke kan se ditt hint!
+                        Skriv eller send talemelding om hva du ser på ditt kort — husk at de andre ikke kan se ditt hint!
                       </p>
                     ) : (
                       roomState.chat.map((msg) => (
@@ -1102,23 +1119,40 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                             </span>
                           </div>
                           <p className="text-slate-100 leading-relaxed break-words">{msg.text}</p>
+                          {msg.audioDataUrl && (
+                            <VoiceAudioBubble
+                              audioDataUrl={msg.audioDataUrl}
+                              durationSec={msg.audioDurationSec}
+                              variant="cyan"
+                            />
+                          )}
                         </div>
                       ))
                     )}
                     <div ref={chatEndRef} />
                   </div>
 
-                  <form onSubmit={handleSendChat} className="flex gap-2 pt-2 border-t border-slate-800">
+                  <form onSubmit={handleSendChat} className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+                    <VoiceRecordButton
+                      compact
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
+                      onRecorded={(clip) => {
+                        groupGamesService.sendChat('', chatScope, clip);
+                      }}
+                      onError={(err) => setErrorMsg(err)}
+                    />
                     <input
                       type="text"
                       value={chatText}
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
                       onChange={(e) => setChatText(e.target.value)}
                       placeholder={chatScope === 'team' ? 'Skriv til laget ditt...' : 'Skriv til alle...'}
-                      className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-cyan-400"
+                      className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-cyan-400 disabled:opacity-40"
                     />
                     <button
                       type="submit"
-                      className="p-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
+                      disabled={Boolean(roomState.mutedUserIds?.includes(myProfile.id))}
+                      className="p-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer disabled:opacity-40"
                       aria-label="Send melding"
                     >
                       <Send className="w-4 h-4" />

@@ -162,6 +162,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handleStartFreeTrial = () => {
+    sounds.playLineComplete();
+    const activated = sessionTimer.activateTrialSession(10);
+    if (!activated) return;
+    const cur = authService.getCurrentUser();
+    let activeUser = cur;
+    if (!cur.isAuthenticated) {
+      const preferredName = (hostName || playerName || 'Prøvespiller').trim() || 'Prøvespiller';
+      activeUser = authService.loginAsPlayer(preferredName, '🎮', '#f59e0b');
+    }
+    remoteBingo.activateHostSession(undefined, activeUser.name);
+    if (onLoginSuccess) onLoginSuccess(activeUser);
+    showToast('10 minutter gratis prøvespill aktivert på alle spill!');
+    setTimeout(() => onClose(), 350);
+  };
+
   return (
     <div
       onClick={() => {
@@ -405,6 +421,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )
           )}
+
+          {/* Gratis 10 min prøvetid (når ikke aktiv/eier/utløpt invitert pass) */}
+          {(!currentUser.isAuthenticated || currentUser.role !== 'owner') &&
+            !hasPaid &&
+            sessionTimer.canStartFreeTrial() && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/75 via-teal-950/60 to-black/70 border border-emerald-400/50 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-heading font-black text-xs sm:text-sm text-emerald-200 flex items-center gap-1.5">
+                    <span className="text-base">🎮</span>
+                    <span>Prøv 10 minutter helt gratis først</span>
+                  </div>
+                  <div className="text-2xs text-emerald-100/80 mt-0.5">
+                    Test alle spillene gratis i 10 min før du eventuelt kjøper spilletid.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartFreeTrial}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 text-slate-950 font-black text-xs shrink-0 cursor-pointer shadow-md transition-all active:scale-95 whitespace-nowrap"
+                >
+                  Prøv 10 min gratis ➔
+                </button>
+              </div>
+            )}
 
           {/* Invitert arrangør: Løs inn gratis prøvepass fra eier */}
           {(!currentUser.isAuthenticated || currentUser.role !== 'owner') && (

@@ -41,6 +41,8 @@ export interface GroupGameChatMessage {
   teamId?: string;
   scope: 'all' | 'team';
   text: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   timestamp: number;
 }
 
@@ -146,6 +148,7 @@ export interface GroupGameRoomState {
   hostId: string;
   hostName: string;
   participants: GroupGameParticipant[];
+  mutedUserIds?: string[];
   chat: GroupGameChatMessage[];
   serverNow: number;
   hintQuiz?: HintQuizRoomData;

@@ -1834,6 +1834,44 @@ class RemoteBingoService {
     return true;
   }
 
+  public getActiveBingoVoiceRoomId(): string | null {
+    const code = this.hostCode || this.currentRoomCode;
+    return code ? `joy-bingo-${code}` : null;
+  }
+
+  public muteParticipant(targetUserId: string, targetUserName: string, muted: boolean): boolean {
+    if (!this.canActAsHost()) return false;
+    const isProtectedOwner =
+      targetUserId === 'usr-owner-active' ||
+      this.remoteParticipants.some((p) => p.id === targetUserId && p.isOwner === true) ||
+      (targetUserId === socialSocket.getProfile().id && authService.isOwnerAuthenticated());
+    if (isProtectedOwner && muted) {
+      return false;
+    }
+    const roomId = this.getActiveBingoVoiceRoomId() || undefined;
+    const hostKey = this.getOrCreateHostKey();
+    socialSocket.muteUser(targetUserId, {
+      muted,
+      roomId,
+      hostKey,
+      targetUserName,
+    });
+    return true;
+  }
+
+  public muteAllParticipants(muted: boolean): boolean {
+    if (!this.canActAsHost()) return false;
+    const roomId = this.getActiveBingoVoiceRoomId() || undefined;
+    const hostKey = this.getOrCreateHostKey();
+    socialSocket.muteAllInRoom(muted, { roomId, hostKey });
+    return true;
+  }
+
+  public isParticipantMuted(targetUserId: string): boolean {
+    const roomId = this.getActiveBingoVoiceRoomId();
+    return roomId ? socialSocket.isUserMuted(targetUserId, roomId) : false;
+  }
+
   public getIsHost(): boolean {
     return this.isHost && this.canActAsHost();
   }

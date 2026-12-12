@@ -7,6 +7,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { socialSocket, ChatMessage, RoomParticipant } from '../services/socialSocket';
 import { sounds } from '../audio/soundEngine';
 import { moderation } from '../services/moderation';
+import { VoiceRoomBar } from './VoiceRoomBar';
+import { VoiceRecordButton } from './VoiceRecordButton';
+import { VoiceAudioBubble } from './VoiceAudioBubble';
 
 interface SocialChatDrawerProps {
   isOpen: boolean;
@@ -33,10 +36,12 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
   const [isModMode, setIsModMode] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [moderationWarning, setModerationWarning] = useState<string | null>(null);
+  const [mutedUserIds, setMutedUserIds] = useState<string[]>(() => socialSocket.getMutedUsers('joy-lounge'));
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const myProfile = socialSocket.getProfile();
+  const isSelfMuted = mutedUserIds.includes(myProfile.id);
 
   useEffect(() => {
     // Helper to safely deduplicate messages by unique ID
@@ -99,6 +104,19 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
       socialSocket.on('user:left', (payload: unknown) => {
         const data = payload as { userId: string; participants: RoomParticipant[] };
         setParticipants(data.participants || []);
+      }),
+
+      socialSocket.on('mute:change', (payload: unknown) => {
+        const data = payload as { roomId?: string; mutedUsers?: string[]; message?: string };
+        if (Array.isArray(data?.mutedUsers)) {
+          setMutedUserIds(data.mutedUsers.map(String));
+        } else {
+          setMutedUserIds(socialSocket.getMutedUsers(currentRoom));
+        }
+        if (data?.message) {
+          setModerationWarning(data.message);
+          setTimeout(() => setModerationWarning(null), 4000);
+        }
       }),
     ];
 
@@ -193,11 +211,22 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
     setTimeout(() => setModerationWarning(null), 4000);
   };
 
-  // Moderator / Host Action: Mute in Chat
+  // Moderator / Host Action: Mute or Unmute in Chat & Voice
   const handleMuteParticipant = (targetId: string, targetName: string, isTargetOwner?: boolean) => {
     if (targetId === myProfile.id || isTargetOwner || targetId === 'usr-owner-active') return;
-    socialSocket.muteUser(targetId);
-    setModerationWarning(`🔇 Toggled chat mute for ${targetName}.`);
+    const currentlyMuted = mutedUserIds.includes(targetId);
+    const nextMuted = !currentlyMuted;
+    socialSocket.muteUser(targetId, {
+      muted: nextMuted,
+      roomId: currentRoom,
+      targetUserName: targetName,
+    });
+    setMutedUserIds((prev) =>
+      nextMuted ? Array.from(new Set([...prev, targetId])) : prev.filter((id) => id !== targetId)
+    );
+    setModerationWarning(
+      nextMuted ? `🔇 Dempet ${targetName} i rommet.` : `🔊 Opphevet demping for ${targetName}.`
+    );
     setTimeout(() => setModerationWarning(null), 3000);
   };
 
@@ -309,34 +338,62 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
             <span className="text-[10px] uppercase tracking-wider text-amber-400/60 font-semibold shrink-0">
               In Room:
             </span>
-            {participants.map((p) => (
-              <span
-                key={p.id}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-500/20 shrink-0 text-amber-200"
-              >
-                <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.color }} />
-                <span>{p.name}</span>
-                {p.isOwner && (
-                  <span className="text-[10px] text-amber-300 font-bold" title="Eier/Admin (Beskyttet)">
-                    👑
-                  </span>
-                )}
-                {p.id === myProfile.id ? (
-                  <span className="text-amber-400 text-[10px]">(you)</span>
-                ) : (
-                  isModMode &&
-                  !p.isOwner && (
-                    <button
-                      onClick={() => handleBanParticipant(p.id, p.name, p.isOwner)}
-                      className="ml-1 text-[10px] text-rose-400 hover:text-rose-200 font-bold px-1 bg-rose-950/50 rounded border border-rose-500/30 cursor-pointer"
-                      title="Ban disturbant from game session"
-                    >
-                      Ban 🚫
-                    </button>
-                  )
-                )}
-              </span>
-            ))}
+            {participants.map((p) => {
+              const isTargetMuted = mutedUserIds.includes(p.id);
+              return (
+                <span
+                  key={p.id}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-500/20 shrink-0 text-amber-200"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.color }} />
+                  <span>{p.name}</span>
+                  {isTargetMuted && <span title="Dempet">🔇</span>}
+                  {p.isOwner && (
+                    <span className="text-[10px] text-amber-300 font-bold" title="Eier/Admin (Beskyttet)">
+                      👑
+                    </span>
+                  )}
+                  {p.id === myProfile.id ? (
+                    <span className="text-amber-400 text-[10px]">(you)</span>
+                  ) : (
+                    isModMode &&
+                    !p.isOwner && (
+                      <span className="inline-flex items-center gap-1 ml-1">
+                        <button
+                          onClick={() => handleMuteParticipant(p.id, p.name, p.isOwner)}
+                          className={`text-[10px] font-bold px-1 rounded border cursor-pointer ${
+                            isTargetMuted
+                              ? 'text-emerald-300 bg-emerald-950/60 border-emerald-500/40'
+                              : 'text-amber-300 bg-black/50 border-amber-500/30'
+                          }`}
+                          title={isTargetMuted ? 'Opphev demping' : 'Demp deltaker'}
+                        >
+                          {isTargetMuted ? 'Unmute' : 'Mute'}
+                        </button>
+                        <button
+                          onClick={() => handleBanParticipant(p.id, p.name, p.isOwner)}
+                          className="text-[10px] text-rose-400 hover:text-rose-200 font-bold px-1 bg-rose-950/50 rounded border border-rose-500/30 cursor-pointer"
+                          title="Ban disturbant from game session"
+                        >
+                          Ban 🚫
+                        </button>
+                      </span>
+                    )
+                  )}
+                </span>
+              );
+            })}
+          </div>
+
+          {/* Live Voice Channel Bar */}
+          <div className="px-3 pt-2">
+            <VoiceRoomBar
+              roomId={currentRoom}
+              isHost={isModMode}
+              theme="amber"
+              compact
+              title="Stemmechat"
+            />
           </div>
 
           {/* Messages Feed */}
@@ -426,6 +483,13 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
                       }`}
                     >
                       {m.text}
+                      {m.audioDataUrl && (
+                        <VoiceAudioBubble
+                          audioDataUrl={m.audioDataUrl}
+                          durationSec={m.audioDurationSec}
+                          variant={isMe ? 'dark' : 'amber'}
+                        />
+                      )}
                     </div>
                   </div>
                 );
@@ -470,18 +534,31 @@ export const SocialChatDrawer: React.FC<SocialChatDrawerProps> = ({
             </div>
           </div>
 
-          {/* Chat Input form */}
-          <form onSubmit={handleSendMessage} className="p-3 border-t border-amber-500/20 bg-amber-950/50 flex gap-2">
+          {/* Chat Input form + Voice Clip Recorder */}
+          <form onSubmit={handleSendMessage} className="p-3 border-t border-amber-500/20 bg-amber-950/50 flex flex-wrap items-center gap-2">
+            <VoiceRecordButton
+              compact
+              disabled={isSelfMuted}
+              disabledReason="Du er dempet i dette rommet"
+              onRecorded={(clip) => {
+                socialSocket.sendVoiceMessage(clip.audioDataUrl, clip.audioDurationSec);
+              }}
+              onError={(errMsg) => {
+                setModerationWarning(errMsg);
+                setTimeout(() => setModerationWarning(null), 4000);
+              }}
+            />
             <input
               type="text"
               value={inputValue}
+              disabled={isSelfMuted}
               onChange={(e) => setInputValue(e.target.value)}
-              placeholder="Send a joyful message..."
-              className="flex-1 px-3.5 py-2 rounded-xl bg-black/40 border border-amber-500/30 text-xs text-amber-100 placeholder-amber-400/40 focus:outline-none focus:border-amber-400 transition-colors"
+              placeholder={isSelfMuted ? '🔇 Du er dempet av arrangør' : 'Send a joyful message...'}
+              className="flex-1 min-w-[120px] px-3.5 py-2 rounded-xl bg-black/40 border border-amber-500/30 text-xs text-amber-100 placeholder-amber-400/40 focus:outline-none focus:border-amber-400 transition-colors disabled:opacity-40"
             />
             <button
               type="submit"
-              disabled={!inputValue.trim()}
+              disabled={!inputValue.trim() || isSelfMuted}
               className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-30 disabled:cursor-not-allowed text-slate-950 font-bold text-xs cursor-pointer transition-all"
             >
               Send

@@ -11,9 +11,11 @@ export interface ChatMessage {
   senderName: string;
   senderColor: string;
   text: string;
-  type: 'text' | 'reaction' | 'achievement' | 'cheer';
+  type: 'text' | 'reaction' | 'achievement' | 'cheer' | 'voice';
   reactionEmoji?: string;
   achievementTitle?: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   timestamp: number;
 }
 
@@ -57,6 +59,8 @@ class SocialSocketService {
   private isConnected: boolean = false;
   private tvWatchEmitter: (() => void) | null = null;
   private ownerToken: string | null = null;
+  private mutedUsersByRoom: Map<string, Set<string>> = new Map();
+  private muteNoticeByRoom: Map<string, string> = new Map();
 
   constructor() {
     // Generate or restore user profile
@@ -193,6 +197,7 @@ class SocialSocketService {
       socket.onmessage = (event) => {
         try {
           const { type, payload } = JSON.parse(event.data);
+          this.handleInternalEvent(type, payload);
           this.emit(type, payload);
         } catch {
           // ignore
@@ -275,8 +280,72 @@ class SocialSocketService {
     }
   }
 
+  private handleInternalEvent(type: string, payload: unknown) {
+    if (!payload || typeof payload !== 'object') return;
+    const data = payload as Record<string, any>;
+    if ((type === 'room:init' || type === 'room:state') && data.roomId && Array.isArray(data.mutedUsers)) {
+      const rId = String(data.roomId);
+      this.mutedUsersByRoom.set(rId, new Set(data.mutedUsers.map(String)));
+      this.emit('mute:change', { roomId: rId, mutedUsers: this.getMutedUsers(rId) });
+    } else if (type === 'moderation:muted_list' && data.roomId && Array.isArray(data.mutedUsers)) {
+      const rId = String(data.roomId);
+      this.mutedUsersByRoom.set(rId, new Set(data.mutedUsers.map(String)));
+      this.emit('mute:change', {
+        roomId: rId,
+        mutedUsers: this.getMutedUsers(rId),
+        targetUserId: data.targetUserId,
+        muted: data.muted,
+        byName: data.byName,
+      });
+    } else if (type === 'user:mute_status' && data.roomId) {
+      const rId = String(data.roomId);
+      const set = this.mutedUsersByRoom.get(rId) || new Set<string>();
+      if (data.muted) {
+        set.add(this.currentUserId);
+        if (data.message) this.muteNoticeByRoom.set(rId, String(data.message));
+      } else {
+        set.delete(this.currentUserId);
+        this.muteNoticeByRoom.delete(rId);
+      }
+      this.mutedUsersByRoom.set(rId, set);
+      this.emit('mute:change', { roomId: rId, mutedUsers: this.getMutedUsers(rId), selfMuted: Boolean(data.muted), message: data.message });
+    } else if (type === 'voice:room_state' && data.roomId && Array.isArray(data.mutedUsers)) {
+      const rId = String(data.roomId);
+      this.mutedUsersByRoom.set(rId, new Set(data.mutedUsers.map(String)));
+    }
+  }
+
+  public getCurrentRoomId(): string {
+    return this.currentRoomId;
+  }
+
+  public getMutedUsers(roomId: string = this.currentRoomId): string[] {
+    return Array.from(this.mutedUsersByRoom.get(roomId) || []);
+  }
+
+  public isUserMuted(userId: string, roomId: string = this.currentRoomId): boolean {
+    return Boolean(this.mutedUsersByRoom.get(roomId)?.has(userId));
+  }
+
+  public isSelfMutedInRoom(roomId: string = this.currentRoomId): boolean {
+    return this.isUserMuted(this.currentUserId, roomId);
+  }
+
+  public getMuteNotice(roomId: string = this.currentRoomId): string | null {
+    return this.muteNoticeByRoom.get(roomId) || null;
+  }
+
   public sendChatMessage(text: string) {
     this.send('chat:send', { text, type: 'text' });
+  }
+
+  public sendVoiceMessage(audioDataUrl: string, audioDurationSec: number, text?: string) {
+    this.send('chat:send', {
+      text: text?.trim() || '🎙️ Talemelding',
+      type: 'voice',
+      audioDataUrl,
+      audioDurationSec,
+    });
   }
 
   public sendReaction(emoji: string) {
@@ -307,20 +376,66 @@ class SocialSocketService {
     this.send('moderation:ban_user', { targetUserId, targetUserName });
   }
 
-  public muteUser(targetUserId: string) {
-    this.send('moderation:mute_user', { targetUserId });
+  public muteUser(
+    targetUserId: string,
+    options?: { muted?: boolean; roomId?: string; hostKey?: string; targetUserName?: string }
+  ) {
+    this.send('moderation:mute_user', {
+      targetUserId,
+      ...(options || {}),
+    });
+  }
+
+  public unmuteUser(
+    targetUserId: string,
+    options?: { roomId?: string; hostKey?: string; targetUserName?: string }
+  ) {
+    this.send('moderation:unmute_user', {
+      targetUserId,
+      muted: false,
+      ...(options || {}),
+    });
+  }
+
+  public muteAllInRoom(muted: boolean, options?: { roomId?: string; hostKey?: string }) {
+    this.send('moderation:mute_all', {
+      muted,
+      ...(options || {}),
+    });
   }
 
   public unbanUser(targetUserId: string) {
     this.send('moderation:unban_user', { targetUserId });
   }
 
-  public sendHostMessage(text: string) {
-    this.send('host:message', { text });
+  public sendHostMessage(
+    text: string,
+    audio?: { audioDataUrl: string; audioDurationSec: number },
+    roomId?: string
+  ) {
+    this.send('host:message', {
+      text,
+      ...(audio ? { audioDataUrl: audio.audioDataUrl, audioDurationSec: audio.audioDurationSec } : {}),
+      ...(roomId ? { roomId } : {}),
+    });
   }
 
-  public replyHostMessage(targetUserId: string, text: string, hostName?: string) {
-    this.send('host:reply', { targetUserId, text, hostName });
+  public replyHostMessage(
+    targetUserId: string,
+    text: string,
+    hostName?: string,
+    hostKey?: string,
+    audio?: { audioDataUrl: string; audioDurationSec: number },
+    roomId?: string
+  ) {
+    this.send('host:reply', {
+      targetUserId,
+      text,
+      hostName,
+      ...(hostKey ? { hostKey } : {}),
+      ...(audio ? { audioDataUrl: audio.audioDataUrl, audioDurationSec: audio.audioDurationSec } : {}),
+      ...(roomId ? { roomId } : {}),
+    });
   }
 
   public on(event: string, callback: EventListener) {

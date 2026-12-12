@@ -337,8 +337,12 @@ class GroupGamesService {
     });
   }
 
-  public sendChat(text: string, scope: 'all' | 'team' = 'all') {
-    if (!this.roomState || !text.trim()) return;
+  public sendChat(
+    text: string,
+    scope: 'all' | 'team' = 'all',
+    audio?: { audioDataUrl: string; audioDurationSec: number }
+  ) {
+    if (!this.roomState || (!text.trim() && !audio)) return;
     if (this.isLocalMode) {
       const profile = socialSocket.getProfile();
       const me = this.roomState.participants.find((p) => p.id === profile.id) || this.roomState.participants[0];
@@ -353,7 +357,8 @@ class GroupGamesService {
             senderColor: me.color,
             teamId: me.teamId,
             scope,
-            text: text.trim().slice(0, 320),
+            text: audio ? (text.trim().slice(0, 320) || '🎙️ Talemelding') : text.trim().slice(0, 320),
+            ...(audio ? { audioDataUrl: audio.audioDataUrl, audioDurationSec: audio.audioDurationSec } : {}),
             timestamp: Date.now(),
           },
         ].slice(-60),
@@ -365,6 +370,16 @@ class GroupGamesService {
       roomCode: this.roomState.roomCode,
       text: text.trim().slice(0, 320),
       scope,
+      ...(audio ? { audioDataUrl: audio.audioDataUrl, audioDurationSec: audio.audioDurationSec } : {}),
+    });
+  }
+
+  public muteParticipant(targetUserId: string, targetUserName: string, muted: boolean) {
+    if (!this.roomState || this.isLocalMode) return;
+    socialSocket.muteUser(targetUserId, {
+      muted,
+      roomId: `gg-${this.roomState.roomCode}`,
+      targetUserName,
     });
   }
 
