@@ -314,6 +314,7 @@ interface BingoHostRoomEntry {
   claimedByParticipant?: Record<string, ServerBingoMilestone[]>;
   recentClaims?: BingoClaimRecord[];
   lastRowAlert?: BingoRowAlertRecord | null;
+  recentRowAlerts?: BingoRowAlertRecord[];
   lastClaim?: BingoClaimRecord | null;
 }
 
@@ -878,7 +879,15 @@ function buildMergedBingoPlayersSummary(entry: BingoHostRoomEntry): BingoTvPlaye
   for (const p of connected) {
     if (!p?.id || seenIds.has(p.id)) continue;
     seenIds.add(p.id);
-    const prog = remoteProgress?.get(p.id);
+    let prog = remoteProgress?.get(p.id);
+    if (!prog && remoteProgress) {
+      for (const candidate of remoteProgress.values()) {
+        if (candidate.id === p.id) {
+          prog = candidate;
+          break;
+        }
+      }
+    }
     localPlayers.push({
       id: p.id,
       name: p.name,
@@ -909,6 +918,7 @@ function serializeBingoTvState(entry: BingoHostRoomEntry, isTvViewer = false) {
     lastClaim: entry.lastClaim || null,
     recentClaims: entry.recentClaims || [],
     lastRowAlert: entry.lastRowAlert || null,
+    recentRowAlerts: entry.recentRowAlerts || [],
     claimedMilestones: entry.claimedMilestones || [],
     milestoneWinners: entry.milestoneWinners || {},
     milestoneClaimants: entry.milestoneClaimants || {},
@@ -1046,6 +1056,7 @@ function executeBingoNewRound(
   entry.lastClaim = null;
   entry.recentClaims = [];
   entry.lastRowAlert = null;
+  entry.recentRowAlerts = [];
   entry.claimedMilestones = [];
   entry.milestoneWinners = {};
   entry.milestoneClaimants = {};
@@ -1255,8 +1266,31 @@ async function processBingoRemoteClaim(params: {
       };
     }
 
-    // Allow EVERY participant to claim 1. rekke, 3. rekker, and Full brett.
-    // Only reject duplicate claims by the SAME participant+card for the SAME tier.
+    // Room-wide tier locking: once 1. rekke, 3. rekker, or Full brett is won in the room,
+    // lock that tier for ALL participants so everyone moves to the next tier together.
+    if (existingClaimed.includes(milestoneTier)) {
+      const tierLabel =
+        milestoneTier === 'fullbrett'
+          ? 'Full brett'
+          : milestoneTier === 'line3'
+          ? '3. rekker'
+          : '1. rekke';
+      const winnerName = existingWinners[milestoneTier];
+      return {
+        ok: false as const,
+        status: 409,
+        rejectedPayload: {
+          milestone: milestoneTier,
+          claimedMilestones: existingClaimed,
+          milestoneWinners: existingWinners,
+          milestoneClaimants: existingClaimants,
+          message: winnerName
+            ? `${tierLabel} er allerede vunnet av ${winnerName} i denne runden!`
+            : `${tierLabel} er allerede fullført i denne runden!`,
+        },
+      };
+    }
+
     if (playerOwnClaimed.includes(milestoneTier)) {
       const tierLabel =
         milestoneTier === 'fullbrett'
@@ -1480,6 +1514,24 @@ function processMusicBingoClaim(params: {
         autoNewRoundDelayMs: tier === 'fullbrett' ? 10000 : 0,
         claimId,
         timestamp: mRoom.lastClaim?.timestamp || Date.now(),
+      },
+    };
+  }
+
+  if (claimedList.includes(tier)) {
+    const tierLabel = tier === 'fullbrett' ? 'Fullt brett' : tier === 'line3' ? '3. rekker' : '1. rekke';
+    const winnerName = mRoom.milestoneWinners?.[tier];
+    return {
+      ok: false as const,
+      status: 409,
+      rejectedPayload: {
+        milestone: tier,
+        claimedMilestones: claimedList,
+        milestoneWinners: mRoom.milestoneWinners || {},
+        milestoneClaimants: mRoom.milestoneClaimants || {},
+        message: winnerName
+          ? `${tierLabel} er allerede vunnet av ${winnerName} i denne runden!`
+          : `${tierLabel} er allerede fullført i denne runden!`,
       },
     };
   }
@@ -2721,12 +2773,13 @@ wss.on('connection', (ws) => {
           }
           const progMap = bingoRemoteProgressByRoom.get(targetBingoRoom)!;
           const cleanName = sanitizeMessage(String(payload?.playerName || currentClient.name || 'Spiller')).cleanText || 'Spiller';
-          const prevProg = progMap.get(currentClient.id);
+          const progKey = `${currentClient.id}:${cleanName.toLowerCase()}`;
+          const prevProg = progMap.get(progKey) || progMap.get(currentClient.id);
           const prevLines = prevProg?.linesCompleted || 0;
           const prevHasBingo = Boolean(prevProg?.hasBingo);
           const nextLines = Math.max(0, Math.trunc(Number(payload?.linesCompleted) || 0));
           const nextHasBingo = Boolean(payload?.hasBingo);
-          progMap.set(currentClient.id, {
+          progMap.set(progKey, {
             id: currentClient.id,
             name: cleanName,
             avatarColor: String(payload?.avatarColor || currentClient.color || '#06b6d4'),
@@ -2751,10 +2804,14 @@ wss.on('connection', (ws) => {
               linesCompleted: nextLines,
               isFullHouse: crossedMilestone === 'fullbrett',
               milestone: crossedMilestone,
-              alertId: `row-${currentClient.id}-${entry.roundNumber || 1}-${crossedMilestone}-${alertTs}`,
+              alertId: `row-${currentClient.id}-${cleanName.toLowerCase()}-${entry.roundNumber || 1}-${crossedMilestone}-${alertTs}`,
               timestamp: alertTs,
             };
             entry.lastRowAlert = alertPayload;
+            entry.recentRowAlerts = [
+              ...(Array.isArray(entry.recentRowAlerts) ? entry.recentRowAlerts : []).filter((a) => a.alertId !== alertPayload.alertId),
+              alertPayload,
+            ].slice(-12);
             broadcastToRoom(targetBingoRoom, {
               type: 'bingo:row_filled_alert',
               payload: alertPayload,
@@ -4949,6 +5006,7 @@ app.get('/api/rooms/state', async (req, res) => {
     lastClaim: entry?.lastClaim || null,
     recentClaims: entry?.recentClaims || [],
     lastRowAlert: entry?.lastRowAlert || null,
+    recentRowAlerts: entry?.recentRowAlerts || [],
     claimedMilestones: entry?.claimedMilestones || [],
     milestoneWinners: entry?.milestoneWinners || {},
     milestoneClaimants: entry?.milestoneClaimants || {},
@@ -4959,7 +5017,108 @@ app.get('/api/rooms/state', async (req, res) => {
   });
 });
 
-// HTTP fallbacks for reliable Bingo & Music Bingo shouts and round resets across reconnects / multi-instance setups
+// HTTP fallbacks for reliable Bingo ball draws, row-filled progress alerts, shouts & round resets
+app.post('/api/rooms/bingo/ball', (req, res) => {
+  const { roomCode, hostKey, hostName, ball } = req.body || {};
+  const cleanCode = cleanRoomCode(roomCode);
+  if (!cleanCode || cleanCode.length < 3 || !ball || typeof ball.number !== 'number') {
+    return res.status(400).json({ success: false, error: 'Ugyldig kuledata' });
+  }
+  const targetRoomId = `joy-bingo-${cleanCode}`;
+  if (!bingoHostRooms.has(targetRoomId) && hostKey) {
+    ensureUnifiedArrangementRooms(
+      cleanCode,
+      'http-host',
+      sanitizeMessage(String(hostName || 'Arrangør')).cleanText || 'Arrangør',
+      String(hostKey)
+    );
+  }
+  const entry = bingoHostRooms.get(targetRoomId);
+  if (!entry) {
+    return res.status(404).json({ success: false, error: 'Fant ingen aktiv bingorunde' });
+  }
+  if (entry.hostKey && String(hostKey || '') !== entry.hostKey) {
+    return res.status(403).json({ success: false, error: 'Kun arrangøren styrer kuletrekningen.' });
+  }
+  const alreadyPresent = entry.calledBalls.some(
+    (b: any) => b.letter === ball.letter && b.number === ball.number
+  );
+  if (!alreadyPresent) {
+    entry.calledBalls = [...entry.calledBalls, ball];
+    scheduleSaveActiveRooms();
+    broadcastBingoTvState(targetRoomId, entry);
+    broadcastToRoom(targetRoomId, {
+      type: 'caller:sync_ball',
+      payload: ball,
+    });
+  }
+  return res.json({ success: true, totalCalled: entry.calledBalls.length });
+});
+
+app.post('/api/rooms/bingo/progress', (req, res) => {
+  const { roomCode, senderId, playerName, linesCompleted, hasBingo, avatarColor } = req.body || {};
+  const cleanCode = cleanRoomCode(roomCode);
+  if (!cleanCode || cleanCode.length < 3) {
+    return res.status(400).json({ success: false });
+  }
+  const targetRoomId = `joy-bingo-${cleanCode}`;
+  const entry = bingoHostRooms.get(targetRoomId);
+  if (!entry) {
+    return res.status(404).json({ success: false });
+  }
+  if (!bingoRemoteProgressByRoom.has(targetRoomId)) {
+    bingoRemoteProgressByRoom.set(targetRoomId, new Map());
+  }
+  const progMap = bingoRemoteProgressByRoom.get(targetRoomId)!;
+  const cleanSenderId = typeof senderId === 'string' && senderId.trim() ? senderId.trim().slice(0, 64) : 'http-client';
+  const cleanName = sanitizeMessage(String(playerName || 'Spiller')).cleanText || 'Spiller';
+  const progKey = `${cleanSenderId}:${cleanName.toLowerCase()}`;
+  const prevProg = progMap.get(progKey) || progMap.get(cleanSenderId);
+  const prevLines = prevProg?.linesCompleted || 0;
+  const prevHasBingo = Boolean(prevProg?.hasBingo);
+  const nextLines = Math.max(0, Math.trunc(Number(linesCompleted) || 0));
+  const nextHasBingo = Boolean(hasBingo);
+  progMap.set(progKey, {
+    id: cleanSenderId,
+    name: cleanName,
+    avatarColor: String(avatarColor || '#06b6d4'),
+    linesCompleted: nextLines,
+    hasBingo: nextHasBingo,
+    isRemote: true,
+  });
+
+  let crossedMilestone: ServerBingoMilestone | null = null;
+  if (nextHasBingo && !prevHasBingo) {
+    crossedMilestone = 'fullbrett';
+  } else if (nextLines >= 3 && prevLines < 3) {
+    crossedMilestone = 'line3';
+  } else if (nextLines >= 1 && prevLines < 1) {
+    crossedMilestone = 'line1';
+  }
+  if (crossedMilestone) {
+    const alertTs = Date.now();
+    const alertPayload: BingoRowAlertRecord = {
+      playerName: cleanName,
+      linesCompleted: nextLines,
+      isFullHouse: crossedMilestone === 'fullbrett',
+      milestone: crossedMilestone,
+      alertId: `row-${cleanSenderId}-${cleanName.toLowerCase()}-${entry.roundNumber || 1}-${crossedMilestone}-${alertTs}`,
+      timestamp: alertTs,
+    };
+    entry.lastRowAlert = alertPayload;
+    entry.recentRowAlerts = [
+      ...(Array.isArray(entry.recentRowAlerts) ? entry.recentRowAlerts : []).filter((a) => a.alertId !== alertPayload.alertId),
+      alertPayload,
+    ].slice(-12);
+    broadcastToRoom(targetRoomId, {
+      type: 'bingo:row_filled_alert',
+      payload: alertPayload,
+    });
+  }
+  broadcastBingoTvState(targetRoomId, entry);
+  return res.json({ success: true });
+});
+
 app.post('/api/rooms/bingo/claim', async (req, res) => {
   const { roomCode, senderId, playerName, pattern, milestone, isFullHouse, cardIndex, confirmedNumbers, calledBalls, claimId } = req.body || {};
   const result = await processBingoRemoteClaim({
@@ -6893,7 +7052,7 @@ let ttsLastQuotaLogAt = 0;
 try {
   if (fs.existsSync(TTS_DISK_CACHE_DIR)) {
     for (const file of fs.readdirSync(TTS_DISK_CACHE_DIR)) {
-      if (file.startsWith('ti_')) {
+      if (file.startsWith('ti_') && !file.startsWith(`ti_${TTS_CACHE_VERSION}_`)) {
         try {
           fs.unlinkSync(path.join(TTS_DISK_CACHE_DIR, file));
         } catch {

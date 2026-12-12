@@ -104,13 +104,15 @@ class SocialSocketService {
       localStorage.setItem('joypulse_user_name', this.currentUserName);
       if (color) localStorage.setItem('joypulse_user_color', this.currentUserColor);
     }
-    this.send('user:init', {
-      id: this.currentUserId,
-      name: this.currentUserName,
-      color: this.currentUserColor,
-      roomId: this.currentRoomId,
-      ownerToken: this.ownerToken || undefined,
-    });
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.tvWatchEmitter) {
+      this.send('user:init', {
+        id: this.currentUserId,
+        name: this.currentUserName,
+        color: this.currentUserColor,
+        roomId: this.currentRoomId,
+        ownerToken: this.ownerToken || undefined,
+      });
+    }
   }
 
   private startHeartbeat() {
@@ -137,11 +139,23 @@ class SocialSocketService {
     this.currentRoomId = roomId;
     if (typeof window === 'undefined') return;
 
+    // Remove any stale queued room:join or user:init before switching rooms
+    this.pendingMessages = this.pendingMessages.filter((raw) => {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed?.type !== 'room:join' && parsed?.type !== 'user:init';
+      } catch {
+        return true;
+      }
+    });
+
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.joinRoom(roomId);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      // onopen will read this.currentRoomId when handshake completes; also queue room:join just in case
+      this.pendingMessages.push(JSON.stringify({ type: 'room:join', payload: { roomId } }));
       return;
     }
 

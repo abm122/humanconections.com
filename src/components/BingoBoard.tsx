@@ -4,11 +4,15 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { BingoCell, CardDisplayMode, CalledBall } from '../types/bingo';
+import { BingoCell, CardDisplayMode, CalledBall, BingoMilestone } from '../types/bingo';
 import { sounds } from '../audio/soundEngine';
 import { GoldenCoinLogo } from './GoldenCoinLogo';
 import { useTranslation } from '../services/i18n';
-import { getBingoUiTexts, localizeDefaultPlayerName } from '../services/bingoUiI18n';
+import {
+  getBingoUiTexts,
+  localizeDefaultPlayerName,
+  formatMilestoneLabel,
+} from '../services/bingoUiI18n';
 import {
   getCachedBingoPromptTranslation,
   translateBingoPromptsBatch,
@@ -27,6 +31,11 @@ interface BingoBoardProps {
   calledBalls?: CalledBall[];
   currentBall?: CalledBall | null;
   onPause?: () => void;
+  eligibleClaim?: { milestone: BingoMilestone; label: string; isFullHouse: boolean } | null;
+  onShoutBingo?: () => void;
+  claimedMilestones?: BingoMilestone[];
+  milestoneWinners?: Partial<Record<BingoMilestone, string>>;
+  completedLinesCount?: number;
 }
 
 export const BingoBoard: React.FC<BingoBoardProps> = ({
@@ -42,6 +51,11 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
   calledBalls = [],
   currentBall = null,
   onPause,
+  eligibleClaim = null,
+  onShoutBingo,
+  claimedMilestones = [],
+  milestoneWinners = {},
+  completedLinesCount = 0,
 }) => {
   const { lang } = useTranslation();
   const ui = getBingoUiTexts(lang);
@@ -447,6 +461,75 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
           })
         )}
       </div>
+
+      {/* Card-level Milestones + Direct "Rop BINGO!" Action */}
+      {onShoutBingo && (
+        <div
+          dir="auto"
+          className="w-full mt-2.5 p-2.5 sm:p-3 rounded-2xl bg-[#160e07]/95 border border-amber-400/40 shadow-xl space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
+              const isDone = claimedMilestones.includes(tier);
+              const winnerRaw = milestoneWinners?.[tier];
+              const winnerName = winnerRaw ? localizeDefaultPlayerName(winnerRaw, lang) : '';
+              const isReady = eligibleClaim?.milestone === tier;
+              const tierLabel = formatMilestoneLabel(tier, lang);
+              const targetProgress =
+                tier === 'line1'
+                  ? `${Math.min(completedLinesCount, 1)}/1`
+                  : tier === 'line3'
+                  ? `${Math.min(completedLinesCount, 3)}/3`
+                  : `${Math.min(completedLinesCount, 12)}/12`;
+
+              return (
+                <div
+                  key={tier}
+                  className={`flex-1 min-w-[95px] px-2 py-1 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-1 ${
+                    isDone
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                      : isReady
+                      ? 'bg-amber-400/25 border-amber-300 text-amber-100 animate-pulse'
+                      : 'bg-black/45 border-white/10 text-amber-200/75'
+                  }`}
+                >
+                  <span className="truncate flex items-center gap-1">
+                    <span>{isDone ? '✓' : isReady ? '🔔' : '•'}</span>
+                    <span className="truncate">{tierLabel}</span>
+                  </span>
+                  <span className="font-mono text-[10px] opacity-90 shrink-0 truncate max-w-[95px]">
+                    {isDone && winnerName ? `🏆 ${winnerName}` : isDone ? '✓' : targetProgress}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onShoutBingo()}
+            className={`w-full py-2.5 px-4 rounded-xl font-heading font-black text-xs sm:text-sm tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
+              eligibleClaim
+                ? 'bg-gradient-to-r from-amber-400 via-rose-500 to-amber-500 hover:brightness-110 text-white shadow-xl ring-2 ring-amber-200 animate-pulse'
+                : 'bg-white/5 hover:bg-white/10 border border-amber-500/30 text-amber-200/75'
+            }`}
+            title={eligibleClaim ? eligibleClaim.label : ui.noEligibleLineYet}
+          >
+            <span>{eligibleClaim ? '📣' : claimedMilestones.includes('fullbrett') ? '🏆' : '🔒'}</span>
+            <span>
+              {eligibleClaim
+                ? eligibleClaim.label
+                : claimedMilestones.includes('fullbrett')
+                ? ui.allMilestonesWon
+                : claimedMilestones.includes('line3')
+                ? `${ui.pressBingoBtn} (${ui.milestoneFullbrett})`
+                : claimedMilestones.includes('line1')
+                ? `${ui.pressBingoBtn} (${ui.milestoneLine3})`
+                : `${ui.pressBingoBtn} (${ui.milestoneLine1})`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Story & Reflection Modal when tapping a tile */}
       {selectedCell && (

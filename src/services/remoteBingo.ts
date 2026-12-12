@@ -777,6 +777,7 @@ class RemoteBingoService {
     milestone?: BingoMilestone;
     claimedMilestones?: BingoMilestone[];
     milestoneWinners?: Partial<Record<BingoMilestone, string>>;
+    milestoneClaimants?: Partial<Record<BingoMilestone, string[]>>;
   }) {
     if (Array.isArray(payload.claimedMilestones)) {
       this.claimedMilestones = payload.claimedMilestones;
@@ -788,7 +789,9 @@ class RemoteBingoService {
     } else if (this.preClaimSnapshot) {
       this.milestoneWinners = { ...this.preClaimSnapshot.milestoneWinners };
     }
-    if (this.preClaimSnapshot) {
+    if (payload.milestoneClaimants && typeof payload.milestoneClaimants === 'object') {
+      this.milestoneClaimants = { ...payload.milestoneClaimants };
+    } else if (this.preClaimSnapshot) {
       this.milestoneClaimants = { ...this.preClaimSnapshot.milestoneClaimants };
     }
     this.preClaimSnapshot = null;
@@ -883,6 +886,11 @@ class RemoteBingoService {
               });
             }
             this.remoteParticipants = incomingConn;
+          }
+          if (Array.isArray(st.recentRowAlerts)) {
+            for (const ra of st.recentRowAlerts) {
+              this.ingestRowFilledAlert(ra);
+            }
           }
           if (st.lastRowAlert && typeof st.lastRowAlert === 'object') {
             this.ingestRowFilledAlert(st.lastRowAlert);
@@ -1559,6 +1567,14 @@ class RemoteBingoService {
               if (Array.isArray(st?.calledBalls) && st.calledBalls.length > 0) {
                 this.syncProvidedListeners.forEach((fn) => fn(st.calledBalls as CalledBall[]));
               }
+              if (Array.isArray(st?.recentRowAlerts)) {
+                for (const ra of st.recentRowAlerts) {
+                  this.ingestRowFilledAlert(ra);
+                }
+              }
+              if (st?.lastRowAlert && typeof st.lastRowAlert === 'object') {
+                this.ingestRowFilledAlert(st.lastRowAlert);
+              }
               this.notify();
             }
           })
@@ -1628,7 +1644,18 @@ class RemoteBingoService {
       socialSocket.getProfile().name;
     const localKey = `${claimerName.trim().toLowerCase()}:${cardIndex}:${this.roundNumber}`;
     const localTiers = this.localPlayerClaimedTiers.get(localKey) || new Set<BingoMilestone>();
-    if (localTiers.has(tier)) {
+    if (this.claimedMilestones.includes(tier) || localTiers.has(tier)) {
+      const winnerName = this.milestoneWinners[tier];
+      const tierLabel = tier === 'fullbrett' ? 'Full brett' : tier === 'line3' ? '3. rekker' : '1. rekke';
+      this.claimRejectedListeners.forEach((fn) =>
+        fn({
+          message: winnerName
+            ? `${tierLabel} er allerede vunnet av ${winnerName} i denne runden!`
+            : `${tierLabel} er allerede fullført i denne runden!`,
+          claimedMilestones: [...this.claimedMilestones],
+          milestoneWinners: { ...this.milestoneWinners },
+        })
+      );
       return;
     }
 
@@ -1724,13 +1751,22 @@ class RemoteBingoService {
     const activeCode = this.currentRoomCode || this.hostCode;
     if (!activeCode) return;
     if (!this.isRemotePlayer && !this.isHost) return;
-    socialSocket.send('bingo:player_progress', {
+    const progressPayload = {
       roomCode: activeCode,
+      senderId: socialSocket.getProfile().id,
       playerName: data.playerName,
       linesCompleted: data.linesCompleted,
       hasBingo: data.hasBingo,
       avatarColor: data.avatarColor,
-    });
+    };
+    socialSocket.send('bingo:player_progress', progressPayload);
+    if (typeof window !== 'undefined') {
+      fetch('/api/rooms/bingo/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(progressPayload),
+      }).catch(() => {});
+    }
   }
 
   public emitLocalRowFilledAlert(playerName: string, linesCompleted: number, isFullHouse: boolean) {
@@ -1755,6 +1791,18 @@ class RemoteBingoService {
     }
     socialSocket.send('caller:ball_drawn', { ball, hostKey, roomCode: activeCode, hostName: this.hostName });
     if (activeCode) {
+      if (typeof window !== 'undefined') {
+        fetch('/api/rooms/bingo/ball', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roomCode: activeCode,
+            hostKey,
+            hostName: this.hostName,
+            ball,
+          }),
+        }).catch(() => {});
+      }
       void this.syncRoomToFirestore(activeCode, 'bingo', false);
     }
     if (this.broadcastChannel) {
@@ -1813,6 +1861,14 @@ class RemoteBingoService {
           }
           if (Array.isArray(st.calledBalls) && st.calledBalls.length > 0) {
             this.syncProvidedListeners.forEach((fn) => fn(st.calledBalls as CalledBall[]));
+          }
+          if (Array.isArray(st.recentRowAlerts)) {
+            for (const ra of st.recentRowAlerts) {
+              this.ingestRowFilledAlert(ra);
+            }
+          }
+          if (st.lastRowAlert && typeof st.lastRowAlert === 'object') {
+            this.ingestRowFilledAlert(st.lastRowAlert);
           }
         })
         .catch(() => {});

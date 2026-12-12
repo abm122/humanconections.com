@@ -220,16 +220,81 @@ interface EligibleBingoClaim {
   confirmedNumbers: number[];
 }
 
+function getEligibleBingoClaimForCard(
+  card: BingoCell[][] | undefined,
+  cardIndex: number,
+  claimedMilestones: BingoMilestone[] = [],
+  calledBalls: CalledBall[],
+  lang: SupportedLanguage = 'nb'
+): EligibleBingoClaim | null {
+  if (!card || card.length === 0) return null;
+  const ui = getBingoUiTexts(lang);
+  const claimed = Array.from(new Set<BingoMilestone>(claimedMilestones));
+  const res = evaluateBoardWins(card, calledBalls);
+  const winningNums = Array.from(
+    new Set(
+      res.winningCoords
+        .map(({ row, col }) => card[row]?.[col]?.number)
+        .filter((n): n is number => typeof n === 'number')
+    )
+  );
+  const allCardNums = card
+    .flat()
+    .filter((cell) => !cell.isFreeSpace && cell.isMarked && isCellBallDrawn(cell, calledBalls))
+    .map((cell) => cell.number)
+    .filter((n): n is number => typeof n === 'number');
+
+  if (res.isFullHouse && !claimed.includes('fullbrett')) {
+    return {
+      milestone: 'fullbrett',
+      pattern: 'FULLBRETT',
+      isFullHouse: true,
+      cardIndex,
+      label: `🏆 ${ui.pressBingoBtn} (${ui.milestoneFullbrett})`,
+      confirmedNumbers: allCardNums,
+    };
+  }
+
+  if (res.completedLines >= 3 && !claimed.includes('line3')) {
+    return {
+      milestone: 'line3',
+      pattern: '3. REKKER',
+      isFullHouse: false,
+      cardIndex,
+      label: `🎉 ${ui.pressBingoBtn} (${ui.milestoneLine3})`,
+      confirmedNumbers: winningNums.length >= 10 ? winningNums : allCardNums,
+    };
+  }
+
+  if (res.completedLines >= 1 && !claimed.includes('line1')) {
+    return {
+      milestone: 'line1',
+      pattern: '1. REKKE',
+      isFullHouse: false,
+      cardIndex,
+      label: `🎉 ${ui.pressBingoBtn} (${ui.milestoneLine1})`,
+      confirmedNumbers: winningNums.length >= 4 ? winningNums : allCardNums,
+    };
+  }
+
+  return null;
+}
+
 function getEligibleBingoClaimForPlayer(
   player: Player | undefined,
   calledBalls: CalledBall[],
-  _roomClaimedMilestones: BingoMilestone[] = [],
+  roomClaimedMilestones: BingoMilestone[] = [],
   lang: SupportedLanguage = 'nb'
 ): EligibleBingoClaim | null {
   if (!player || !player.cards || player.cards.length === 0) return null;
   const ui = getBingoUiTexts(lang);
-  // Per-player claim tracking: every participant can claim 1. rekke, 3. rekker, and Full brett independently
-  const claimed = Array.from(new Set<BingoMilestone>(player.claimedMilestones || []));
+  // Room-wide + player claim lock: once 1. rekke / 3. rekker / Full brett is claimed in the room, it stays locked for everyone
+  const claimed = Array.from(
+    new Set<BingoMilestone>([
+      ...(roomClaimedMilestones || []),
+      ...(player.claimedMilestones || []),
+    ])
+  );
 
   let bestFullCardIdx = -1;
   let bestFullNumbers: number[] = [];
@@ -740,6 +805,7 @@ export default function App() {
     []
   );
   const calledBallsRef = useRef<CalledBall[]>(calledBalls);
+  const announcedBallKeysRef = useRef<Set<string>>(new Set());
   const themeRef = useRef<BingoTheme>(theme);
   const displayModeRef = useRef<CardDisplayMode>(displayMode);
   const isAudienceOpenRef = useRef<boolean>(isAudienceOpen);
@@ -774,6 +840,7 @@ export default function App() {
       displayModeRef.current === 'both' ||
       chosenTheme === 'classic_joy';
 
+    announcedBallKeysRef.current.clear();
     setIsAutoCalling(false);
     setCalledBalls([]);
     setUncalledBalls(
@@ -870,6 +937,7 @@ export default function App() {
     );
 
     // Audio announcement & speech callout
+    announcedBallKeysRef.current.add(`${ball.letter}-${ball.number}`);
     sounds.playBallDrop();
     sounds.speakBall(ball.letter, ball.number, ball.affirmation);
 
@@ -1258,14 +1326,30 @@ export default function App() {
 
     const unsubSyncProvided = remoteBingo.onSyncProvided((balls) => {
       if (!remoteBingo.getIsRemotePlayer() || balls.length === 0) return;
-      setCalledBalls((prev) => {
-        const existingKeys = new Set(prev.map((b) => `${b.letter}-${b.number}`));
-        const additions = balls.filter((b) => !existingKeys.has(`${b.letter}-${b.number}`));
-        return additions.length > 0 ? [...prev, ...additions] : prev;
-      });
-      setUncalledBalls((prev) =>
-        prev.filter((b) => !balls.some((sb) => sb.letter === b.letter && sb.number === b.number))
-      );
+      const prevKeys = new Set(calledBallsRef.current.map((b) => `${b.letter}-${b.number}`));
+      const additions = balls.filter((b) => !prevKeys.has(`${b.letter}-${b.number}`));
+      const unannounced = additions.filter((b) => !announcedBallKeysRef.current.has(`${b.letter}-${b.number}`));
+
+      for (const b of balls) {
+        announcedBallKeysRef.current.add(`${b.letter}-${b.number}`);
+      }
+
+      if (additions.length > 0) {
+        setCalledBalls((prev) => {
+          const existingKeys = new Set(prev.map((b) => `${b.letter}-${b.number}`));
+          const newOnes = balls.filter((b) => !existingKeys.has(`${b.letter}-${b.number}`));
+          return newOnes.length > 0 ? [...prev, ...newOnes] : prev;
+        });
+        setUncalledBalls((prev) =>
+          prev.filter((b) => !balls.some((sb) => sb.letter === b.letter && sb.number === b.number))
+        );
+
+        if (unannounced.length > 0 && (prevKeys.size > 0 || unannounced.length <= 2)) {
+          const latest = unannounced[unannounced.length - 1];
+          sounds.playBallDrop();
+          sounds.speakBall(latest.letter, latest.number, latest.affirmation);
+        }
+      }
     });
 
     // Global hemmelig snarvei for eier: Shift + E (kun utenfor tekstfelt og aldri for deltakere)
@@ -1917,6 +2001,7 @@ export default function App() {
         timestamp: Date.now(),
       }))
     );
+    announcedBallKeysRef.current.clear();
     setUncalledBalls(balls);
     setCalledBalls([]);
     setIsAutoCalling(false);
@@ -1971,11 +2056,18 @@ export default function App() {
       claimedMilestones: [],
     };
 
+    announcedBallKeysRef.current.clear();
+    const initialCalled = remoteBingo.getTvState()?.calledBalls || [];
+    for (const b of initialCalled) {
+      announcedBallKeysRef.current.add(`${b.letter}-${b.number}`);
+    }
     setIsAutoCalling(false);
-    setCalledBalls([]);
+    setCalledBalls(initialCalled);
     setUncalledBalls(
       shuffleArray(
-        JOYFUL_BALLS_MAP.map((b) => ({
+        JOYFUL_BALLS_MAP.filter(
+          (b) => !initialCalled.some((cb) => cb.letter === b.letter && cb.number === b.number)
+        ).map((b) => ({
           ...b,
           timestamp: Date.now(),
         }))
@@ -2119,18 +2211,42 @@ export default function App() {
     setPlayers(currentPlayers);
   };
 
-  // Physical BINGO ROP button handler — every participant can claim their own 1. rekke, 3. rekker, or Full brett
-  const handlePhysicalBingoCall = (targetPlayerIndex?: number) => {
+  // Physical BINGO ROP button handler — validates tier locking so an already-won tier stays closed for other players
+  const handlePhysicalBingoCall = (targetPlayerIndex?: number, preferredCardIndex?: number) => {
     const pIdx = targetPlayerIndex !== undefined ? targetPlayerIndex : activePlayerIndex;
     const player = players[pIdx] || players[0];
-    const eligible = getEligibleBingoClaimForPlayer(player, calledBalls, roomClaimedMilestones, lang);
+    const mergedClaimed = Array.from(
+      new Set<BingoMilestone>([
+        ...roomClaimedMilestones,
+        ...(player?.claimedMilestones || []),
+      ])
+    );
+    const preferredCard =
+      preferredCardIndex !== undefined ? player?.cards?.[preferredCardIndex] : undefined;
+    const eligible =
+      (preferredCard && preferredCardIndex !== undefined
+        ? getEligibleBingoClaimForCard(preferredCard, preferredCardIndex, mergedClaimed, calledBalls, lang)
+        : null) || getEligibleBingoClaimForPlayer(player, calledBalls, roomClaimedMilestones, lang);
 
     if (!player || !eligible) {
       sounds.playClick();
-      showCardActionNotice(
-        `🔒 ${ui.noEligibleLineYet}`,
-        'warn'
-      );
+      if (mergedClaimed.includes('fullbrett')) {
+        showCardActionNotice(`🏆 ${ui.allMilestonesWon}`, 'warn');
+        return;
+      }
+      const bestLines = (player?.cards || []).reduce((max, c) => {
+        const res = evaluateBoardWins(c, calledBalls);
+        return Math.max(max, res.completedLines);
+      }, 0);
+      if (bestLines >= 3 && mergedClaimed.includes('line3')) {
+        const w = milestoneWinners.line3 ? `${localizeDefaultPlayerName(milestoneWinners.line3, lang)} — ` : '';
+        showCardActionNotice(`🔒 ${ui.milestoneLine3}: ${w}${ui.continuesToFullbrett}`, 'warn');
+      } else if (bestLines >= 1 && mergedClaimed.includes('line1')) {
+        const w = milestoneWinners.line1 ? `${localizeDefaultPlayerName(milestoneWinners.line1, lang)} — ` : '';
+        showCardActionNotice(`🔒 ${ui.milestoneLine1}: ${w}${ui.continuesToLine3}`, 'warn');
+      } else {
+        showCardActionNotice(`🔒 ${ui.noEligibleLineYet}`, 'warn');
+      }
       return;
     }
 
@@ -2340,6 +2456,7 @@ export default function App() {
   // Reset current session progress and return to Title Screen with a fresh code for next round
   const handleResetGame = () => {
     sounds.playPop(1.1);
+    announcedBallKeysRef.current.clear();
     setIsAutoCalling(false);
     setCalledBalls([]);
     setUncalledBalls(
@@ -2625,7 +2742,10 @@ export default function App() {
           ? evaluateBoardWins(activeCardForEval, calledBalls)
           : null;
         const claimedMilestones = Array.from(
-          new Set<BingoMilestone>(activePlayer?.claimedMilestones || [])
+          new Set<BingoMilestone>([
+            ...roomClaimedMilestones,
+            ...(activePlayer?.claimedMilestones || []),
+          ])
         );
         const completedLinesCount = activeCardWinEval?.completedLines || 0;
 
@@ -3297,6 +3417,8 @@ export default function App() {
                         },
                       ].map((m) => {
                         const claimantsForTier = milestoneClaimants[m.id] || [];
+                        const winnerRaw = milestoneWinners[m.id] || claimantsForTier[0];
+                        const winnerName = winnerRaw ? localizeDefaultPlayerName(winnerRaw, lang) : '';
                         return (
                           <div
                             key={m.id}
@@ -3311,9 +3433,9 @@ export default function App() {
                             <span>{m.done ? '✓' : m.ready ? '🔔' : '•'}</span>
                             <span className="whitespace-nowrap">{m.label}</span>
                             <span className="font-mono text-[10px] opacity-85 tabular-nums">({m.progress})</span>
-                            {claimantsForTier.length > 0 && (
-                              <span className="px-1 rounded bg-emerald-400/25 text-emerald-100 text-[9px] font-black">
-                                👥{claimantsForTier.length}
+                            {winnerName && (
+                              <span className="px-1 rounded bg-emerald-400/25 text-emerald-100 text-[9px] font-black truncate max-w-[90px]">
+                                🏆 {winnerName}
                               </span>
                             )}
                           </div>
@@ -3760,6 +3882,13 @@ export default function App() {
                       {viewAllCards && activePlayer.cards.length > 1 ? (
                         activePlayer.cards.map((card, cIdx) => {
                           const winRes = evaluateBoardWins(card, calledBalls);
+                          const cardEligible = getEligibleBingoClaimForCard(
+                            card,
+                            cIdx,
+                            claimedMilestones,
+                            calledBalls,
+                            lang
+                          );
                           return (
                             <div key={cIdx} className="w-full">
                               <BingoBoard
@@ -3776,33 +3905,52 @@ export default function App() {
                                 calledBalls={calledBalls}
                                 currentBall={calledBalls[calledBalls.length - 1] || null}
                                 onPause={() => setScreen('PAUSED')}
+                                eligibleClaim={cardEligible}
+                                claimedMilestones={claimedMilestones}
+                                milestoneWinners={milestoneWinners}
+                                completedLinesCount={winRes.completedLines}
+                                onShoutBingo={() => handlePhysicalBingoCall(activePlayerIndex, cIdx)}
                               />
                             </div>
                           );
                         })
                       ) : (
-                        <div className={`w-full ${screenDevice === 'big_screen' ? 'max-w-3xl' : 'max-w-2xl'}`}>
-                          <BingoBoard
-                            card={activePlayer.cards[activePlayer.activeCardIndex || 0] || activePlayer.cards[0]}
-                            onToggleCell={(r: number, c: number, p?: string, n?: string) =>
-                              handleToggleCell(activePlayer.activeCardIndex || 0, r, c, p, n)
-                            }
-                            winningCoords={
-                              evaluateBoardWins(
-                                activePlayer.cards[activePlayer.activeCardIndex || 0] || activePlayer.cards[0],
-                                calledBalls
-                              ).winningCoords
-                            }
-                            playerName={players.length > 1 ? activePlayer.name : undefined}
-                            cardIndex={activePlayer.activeCardIndex || 0}
-                            totalCards={activePlayer.cards.length}
-                            displayMode={displayMode}
-                            onChangeDisplayMode={setDisplayMode}
-                            calledBalls={calledBalls}
-                            currentBall={calledBalls[calledBalls.length - 1] || null}
-                            onPause={() => setScreen('PAUSED')}
-                          />
-                        </div>
+                        (() => {
+                          const singleCardIdx = activePlayer.activeCardIndex || 0;
+                          const singleCardObj = activePlayer.cards[singleCardIdx] || activePlayer.cards[0];
+                          const singleWinRes = evaluateBoardWins(singleCardObj, calledBalls);
+                          const singleCardEligible = getEligibleBingoClaimForCard(
+                            singleCardObj,
+                            singleCardIdx,
+                            claimedMilestones,
+                            calledBalls,
+                            lang
+                          );
+                          return (
+                            <div className={`w-full ${screenDevice === 'big_screen' ? 'max-w-3xl' : 'max-w-2xl'}`}>
+                              <BingoBoard
+                                card={singleCardObj}
+                                onToggleCell={(r: number, c: number, p?: string, n?: string) =>
+                                  handleToggleCell(singleCardIdx, r, c, p, n)
+                                }
+                                winningCoords={singleWinRes.winningCoords}
+                                playerName={players.length > 1 ? activePlayer.name : undefined}
+                                cardIndex={singleCardIdx}
+                                totalCards={activePlayer.cards.length}
+                                displayMode={displayMode}
+                                onChangeDisplayMode={setDisplayMode}
+                                calledBalls={calledBalls}
+                                currentBall={calledBalls[calledBalls.length - 1] || null}
+                                onPause={() => setScreen('PAUSED')}
+                                eligibleClaim={singleCardEligible}
+                                claimedMilestones={claimedMilestones}
+                                milestoneWinners={milestoneWinners}
+                                completedLinesCount={singleWinRes.completedLines}
+                                onShoutBingo={() => handlePhysicalBingoCall(activePlayerIndex, singleCardIdx)}
+                              />
+                            </div>
+                          );
+                        })()
                       )}
                     </div>
                   )}
@@ -3958,6 +4106,7 @@ export default function App() {
               if ((mode === 'ALL_IN_ONE' && unifiedView === 'stage') || mode === 'CALLER_CAGE') {
                 return (
                   <div className="w-full flex flex-col items-center gap-5">
+                    {actionNoticeBox}
                     <div className={`w-full ${screenDevice === 'big_screen' ? 'max-w-5xl' : 'max-w-3xl'}`}>
                       <BallCageCanvas
                         onBallDrawn={handleBallDrawn}
