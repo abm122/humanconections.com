@@ -12,7 +12,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import Stripe from 'stripe';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel } from '@google/genai';
 import { TEAM_HINT_QUIZ_QUESTIONS, type HintQuizCategory } from './src/data/teamHintQuizData.ts';
 import { STORY_TWISTER_THEMES } from './src/data/storyTwisterData.ts';
 import { ESCAPE_ROOM_SCENARIOS } from './src/data/escapeRoomData.ts';
@@ -1267,15 +1267,18 @@ async function processBingoRemoteClaim(params: {
     }
 
     // Room-wide tier locking: once 1. rekke, 3. rekker, or Full brett is won in the room,
-    // lock that tier for ALL participants so everyone moves to the next tier together.
-    if (existingClaimed.includes(milestoneTier)) {
+    // lock that tier (and all earlier tiers if fullbrett is won) for ALL participants.
+    if (existingClaimed.includes(milestoneTier) || existingClaimed.includes('fullbrett')) {
+      const effectiveLockedTier: ServerBingoMilestone = existingClaimed.includes('fullbrett')
+        ? 'fullbrett'
+        : milestoneTier;
       const tierLabel =
-        milestoneTier === 'fullbrett'
+        effectiveLockedTier === 'fullbrett'
           ? 'Full brett'
-          : milestoneTier === 'line3'
+          : effectiveLockedTier === 'line3'
           ? '3. rekker'
           : '1. rekke';
-      const winnerName = existingWinners[milestoneTier];
+      const winnerName = existingWinners[effectiveLockedTier] || existingWinners[milestoneTier];
       return {
         ok: false as const,
         status: 409,
@@ -2663,6 +2666,31 @@ wss.on('connection', (ws) => {
           break;
         }
 
+        case 'voice:speaking': {
+          const voiceRoomId = String(payload?.roomId || currentClient.roomId || '');
+          const peerMap = voiceRoomId ? roomVoicePeers.get(voiceRoomId) : undefined;
+          if (!peerMap) break;
+          const peer = peerMap.get(currentClient.id);
+          if (!peer) break;
+          const mutedByHost = isUserMutedInRoom(voiceRoomId, currentClient.id);
+          const nextSpeaking = mutedByHost || peer.isSelfMuted ? false : Boolean(payload?.isSpeaking);
+          if (peer.isSpeaking === nextSpeaking) break;
+          peer.isSpeaking = nextSpeaking;
+          broadcastToVoiceRoom(
+            voiceRoomId,
+            {
+              type: 'voice:speaking',
+              payload: {
+                roomId: voiceRoomId,
+                userId: currentClient.id,
+                isSpeaking: nextSpeaking,
+              },
+            },
+            ws
+          );
+          break;
+        }
+
         case 'voice:signal': {
           const voiceRoomId = String(payload?.roomId || '');
           const targetUserId = String(payload?.targetUserId || '');
@@ -2953,9 +2981,6 @@ wss.on('connection', (ws) => {
           moveTvViewersToGame(entry.roomCode, 'bingo');
           if (Array.isArray(payload?.calledBalls)) {
             entry.calledBalls = payload.calledBalls;
-            if (payload.calledBalls.length === 0) {
-              entry.lastClaim = null;
-            }
           }
           if (Array.isArray(payload?.playersSummary)) {
             entry.playersSummary = payload.playersSummary.slice(0, 32);
@@ -4716,6 +4741,19 @@ async function hydrateRoomFromFirestoreIfNeeded(rawCode: string, forceRefresh = 
         }))
       : [];
 
+    const decodedRound = Math.max(1, Math.trunc(Number(decoded.roundNumber) || 1));
+    const decodedClaimed: ServerBingoMilestone[] = Array.isArray(decoded.claimedMilestones)
+      ? decoded.claimedMilestones.filter(
+          (m: any): m is ServerBingoMilestone => m === 'line1' || m === 'line3' || m === 'fullbrett'
+        )
+      : [];
+    const decodedWinners: Partial<Record<ServerBingoMilestone, string>> =
+      decoded.milestoneWinners && typeof decoded.milestoneWinners === 'object' ? decoded.milestoneWinners : {};
+    const decodedClaimants: Partial<Record<ServerBingoMilestone, string[]>> =
+      decoded.milestoneClaimants && typeof decoded.milestoneClaimants === 'object' ? decoded.milestoneClaimants : {};
+    const decodedLastClaim =
+      decoded.lastClaim && typeof decoded.lastClaim === 'object' ? (decoded.lastClaim as BingoClaimRecord) : null;
+
     if (hasBingo && !bingoHostRooms.has(bingoRoomId)) {
       bingoHostRooms.set(bingoRoomId, {
         roomId: bingoRoomId,
@@ -4723,17 +4761,28 @@ async function hydrateRoomFromFirestoreIfNeeded(rawCode: string, forceRefresh = 
         hostId: 'firestore-remote-host',
         hostName,
         createdAt: Date.now(),
+        roundNumber: decodedRound,
         calledBalls: ballNumbers.map(buildCalledBallFromNumber),
         showCodeOnScreen,
         playersSummary,
-        lastClaim: null,
+        lastClaim: decodedLastClaim,
+        claimedMilestones: decodedClaimed,
+        milestoneWinners: decodedWinners,
+        milestoneClaimants: decodedClaimants,
       });
     } else if (hasBingo && bingoHostRooms.has(bingoRoomId)) {
       const existing = bingoHostRooms.get(bingoRoomId)!;
       if (existing.hostId === 'firestore-remote-host') {
         existing.hostName = hostName;
+        existing.roundNumber = decodedRound;
         existing.calledBalls = ballNumbers.map(buildCalledBallFromNumber);
         existing.showCodeOnScreen = showCodeOnScreen;
+        existing.claimedMilestones = decodedClaimed;
+        existing.milestoneWinners = decodedWinners;
+        existing.milestoneClaimants = decodedClaimants;
+        if (decodedLastClaim) {
+          existing.lastClaim = decodedLastClaim;
+        }
         if (playersSummary.length > 0) {
           existing.playersSummary = playersSummary;
         }
@@ -4865,12 +4914,20 @@ app.post('/api/rooms/register', (req, res) => {
     hostId: existingBingo?.hostId && existingBingo.hostId !== 'firestore-remote-host' ? existingBingo.hostId : 'http-host',
     hostKey: cleanHostKey || existingBingo?.hostKey,
     hostName: cleanHostName,
-    createdAt: Date.now(),
+    createdAt: existingBingo?.createdAt || Date.now(),
+    roundNumber: existingBingo?.roundNumber || 1,
     calledBalls: existingBingo?.calledBalls || [],
     showCodeOnScreen: existingBingo?.showCodeOnScreen ?? true,
     playersSummary: existingBingo?.playersSummary || [],
     themeTitle: existingBingo?.themeTitle,
     lastClaim: existingBingo?.lastClaim || null,
+    recentClaims: existingBingo?.recentClaims || [],
+    lastRowAlert: existingBingo?.lastRowAlert || null,
+    recentRowAlerts: existingBingo?.recentRowAlerts || [],
+    claimedMilestones: existingBingo?.claimedMilestones || [],
+    milestoneWinners: existingBingo?.milestoneWinners || {},
+    milestoneClaimants: existingBingo?.milestoneClaimants || {},
+    claimedByParticipant: existingBingo?.claimedByParticipant || {},
   });
 
   qRoom.roomCode = cleanCode;
@@ -6022,12 +6079,152 @@ function generateFreePassCode(): string {
   return candidate;
 }
 
+function getTrialPassSigningSecret(): string {
+  const envSecret = (process.env.TRIAL_PASS_SECRET || process.env.SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  const seed = [
+    firebaseWebConfig?.projectId || 'joybingo-project',
+    firebaseWebConfig?.apiKey || 'joybingo-api',
+    'joybingo-anonymous-one-time-pass-v1',
+  ].join(':');
+  return crypto.createHash('sha256').update(seed).digest('hex');
+}
+
+function stripOwnerDetailsFromPassField(value: string): string {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return '';
+  const blockedFragments = [
+    AUTHORIZED_OWNER_EMAIL,
+    persistedOwnerConfig.profile.email,
+    persistedOwnerConfig.profile.name,
+    persistedOwnerConfig.profile.phoneOrVipps,
+    persistedOwnerConfig.profile.bankAccount,
+    persistedOwnerConfig.pricingSettings.ownerName,
+    persistedOwnerConfig.pricingSettings.vippsNumber,
+    persistedOwnerConfig.pricingSettings.payoutEmail,
+    'Eier & Admin',
+    'JoyBingo Eier',
+  ]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter((s) => s.length >= 3);
+
+  const lower = trimmed.toLowerCase();
+  if (blockedFragments.some((frag) => lower === frag || (frag.includes('@') && lower.includes(frag)))) {
+    return '';
+  }
+  return trimmed;
+}
+
+interface SignedFreePassClaims {
+  v: 1;
+  c: string;
+  l: string;
+  ev: string;
+  d: number;
+  m: number;
+  cr: number;
+  e: number;
+}
+
+function signFreePassToken(p: ServerFreePassRecord): string {
+  const claims: SignedFreePassClaims = {
+    v: 1,
+    c: p.code,
+    l: p.label,
+    ev: stripOwnerDetailsFromPassField(p.eventTitle),
+    d: p.durationMinutes,
+    m: p.maxUses,
+    cr: p.createdAt,
+    e: p.expiresAtMs,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getTrialPassSigningSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyFreePassToken(token: unknown, expectedCode?: string): SignedFreePassClaims | null {
+  if (typeof token !== 'string') return null;
+  const raw = token.trim();
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx <= 0 || dotIdx >= raw.length - 1) return null;
+  const payloadB64 = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  if (!payloadB64 || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getTrialPassSigningSecret())
+    .update(payloadB64)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || parsed.v !== 1) return null;
+    const code = sanitizeFreePassCode(parsed.c);
+    if (!code || code.length < 4) return null;
+    if (expectedCode && sanitizeFreePassCode(expectedCode) !== code) return null;
+    const expiresAtMs = Number(parsed.e);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) return null;
+    return {
+      v: 1,
+      c: code,
+      l: String(parsed.l || 'Gratis prøvepass').trim().slice(0, 80) || 'Gratis prøvepass',
+      ev: stripOwnerDetailsFromPassField(String(parsed.ev || '')).slice(0, 120),
+      d: Math.max(15, Math.min(1440, Math.round(Number(parsed.d) || 60))),
+      m: Math.max(1, Math.min(50, Math.round(Number(parsed.m) || 1))),
+      cr: Number(parsed.cr) || Date.now(),
+      e: expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hydratePassFromSignedToken(code: string, signedToken: unknown): ServerFreePassRecord | null {
+  const claims = verifyFreePassToken(signedToken, code);
+  if (!claims) return null;
+  const isDeleted = (trialPassesStore.deletedCodes || []).some(
+    (d) => d.code === claims.c && d.deletedAt >= claims.cr
+  );
+  if (isDeleted) return null;
+
+  const existing = trialPassesStore.passes.find((p) => p.code === claims.c);
+  if (existing) return existing;
+
+  const hydrated: ServerFreePassRecord = {
+    code: claims.c,
+    label: claims.l,
+    eventTitle: claims.ev,
+    organizerName: '',
+    durationMinutes: claims.d,
+    maxUses: claims.m,
+    usedCount: 0,
+    isRevoked: false,
+    createdAt: claims.cr,
+    updatedAt: claims.cr,
+    expiresAtMs: claims.e,
+    deviceIds: [],
+    redemptions: [],
+  };
+  trialPassesStore.passes.unshift(hydrated);
+  saveTrialPassesStore(trialPassesStore);
+  return hydrated;
+}
+
 function getPublicPassView(p: ServerFreePassRecord) {
   return {
     code: p.code,
     label: p.label,
-    eventTitle: p.eventTitle,
-    organizerName: p.organizerName,
+    eventTitle: stripOwnerDetailsFromPassField(p.eventTitle),
+    organizerName: stripOwnerDetailsFromPassField(p.organizerName),
     durationMinutes: p.durationMinutes,
     maxUses: p.maxUses,
     usedCount: p.usedCount,
@@ -6038,6 +6235,7 @@ function getPublicPassView(p: ServerFreePassRecord) {
     firstActivatedAt: p.firstActivatedAt,
     accessExpiresAtMs: p.accessExpiresAtMs,
     redemptions: p.redemptions || [],
+    inviteToken: signFreePassToken(p),
   };
 }
 
@@ -6103,15 +6301,58 @@ function evaluatePassAccessWindow(
   return { allowed: true, accessExpiresAtMs: activeExpiry };
 }
 
-function isAuthorizedOwnerRequest(body: Record<string, unknown> | undefined): boolean {
+const verifiedAdminTokenCache = new Map<string, number>();
+
+async function verifyFirebaseAdminBearer(req: express.Request): Promise<boolean> {
+  if (!firebaseWebConfig) return false;
+  const authHeader = String(req.headers.authorization || '');
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!idToken || idToken.length < 20) return false;
+
+  const tokenHash = hashOwnerToken(idToken);
+  const cachedExp = verifiedAdminTokenCache.get(tokenHash);
+  if (cachedExp && cachedExp > Date.now()) {
+    return true;
+  }
+
+  try {
+    const verifyRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!verifyRes.ok) return false;
+    const verifyData: any = await verifyRes.json();
+    const user = Array.isArray(verifyData?.users) ? verifyData.users[0] : null;
+    const email = String(user?.email || '').toLowerCase();
+    const emailVerified = Boolean(user?.emailVerified);
+    if (user && emailVerified && email === AUTHORIZED_OWNER_EMAIL.toLowerCase()) {
+      verifiedAdminTokenCache.set(tokenHash, Date.now() + 10 * 60 * 1000);
+      return true;
+    }
+  } catch {
+    // Ignore verification lookup failures
+  }
+  return false;
+}
+
+async function isAuthorizedOwnerRequest(req: express.Request): Promise<boolean> {
+  const body = (req.body || {}) as Record<string, unknown>;
   const token = body?.ownerToken;
   const pin = body?.pin;
   const activePin = persistedOwnerConfig.pin || '2026';
-  return isValidOwnerToken(token) || (typeof pin === 'string' && pin.trim() === activePin);
+  if (isValidOwnerToken(token) || (typeof pin === 'string' && pin.trim() === activePin)) {
+    return true;
+  }
+  return verifyFirebaseAdminBearer(req);
 }
 
-app.post('/api/owner/free-passes/list', (req, res) => {
-  if (!isAuthorizedOwnerRequest(req.body)) {
+app.post('/api/owner/free-passes/list', async (req, res) => {
+  if (!(await isAuthorizedOwnerRequest(req))) {
     return res.status(403).json({
       success: false,
       error: 'Eiertilgang kreves for å se utstedte prøvepass og tilbakemeldinger.',
@@ -6124,8 +6365,8 @@ app.post('/api/owner/free-passes/list', (req, res) => {
   return res.json({ success: true, passes, feedback });
 });
 
-app.post('/api/owner/free-passes/create', (req, res) => {
-  if (!isAuthorizedOwnerRequest(req.body)) {
+app.post('/api/owner/free-passes/create', async (req, res) => {
+  if (!(await isAuthorizedOwnerRequest(req))) {
     return res.status(403).json({
       success: false,
       error: 'Eiertilgang kreves for å opprette gratis prøvepass.',
@@ -6148,8 +6389,8 @@ app.post('/api/owner/free-passes/create', (req, res) => {
       : `${durationMinutes} min gratis prøvepass`;
 
   const label = String(req.body?.label || defaultLabel).trim().slice(0, 80) || defaultLabel;
-  const eventTitle = String(req.body?.eventTitle || '').trim().slice(0, 120);
-  const organizerName = String(req.body?.organizerName || '').trim().slice(0, 80);
+  const eventTitle = stripOwnerDetailsFromPassField(String(req.body?.eventTitle || '')).slice(0, 120);
+  const organizerName = stripOwnerDetailsFromPassField(String(req.body?.organizerName || '')).slice(0, 80);
   const maxUsesRaw = Number(req.body?.maxUses);
   const maxUses = Number.isFinite(maxUsesRaw) ? Math.max(1, Math.min(50, Math.round(maxUsesRaw))) : 1;
   const validDaysRaw = Number(req.body?.validDays);
@@ -6201,8 +6442,8 @@ app.post('/api/owner/free-passes/create', (req, res) => {
   });
 });
 
-app.post('/api/owner/free-passes/revoke', (req, res) => {
-  if (!isAuthorizedOwnerRequest(req.body)) {
+app.post('/api/owner/free-passes/revoke', async (req, res) => {
+  if (!(await isAuthorizedOwnerRequest(req))) {
     return res.status(403).json({ success: false, error: 'Eiertilgang kreves.' });
   }
   const code = sanitizeFreePassCode(req.body?.code);
@@ -6232,8 +6473,8 @@ app.post('/api/owner/free-passes/revoke', (req, res) => {
   });
 });
 
-app.post('/api/owner/free-passes/delete', (req, res) => {
-  if (!isAuthorizedOwnerRequest(req.body)) {
+app.post('/api/owner/free-passes/delete', async (req, res) => {
+  if (!(await isAuthorizedOwnerRequest(req))) {
     return res.status(403).json({ success: false, error: 'Eiertilgang kreves.' });
   }
   const code = sanitizeFreePassCode(req.body?.code);
@@ -6264,8 +6505,8 @@ app.post('/api/owner/free-passes/delete', (req, res) => {
   });
 });
 
-app.post('/api/owner/free-passes/sync-from-firebase', (req, res) => {
-  if (!isAuthorizedOwnerRequest(req.body)) {
+app.post('/api/owner/free-passes/sync-from-firebase', async (req, res) => {
+  if (!(await isAuthorizedOwnerRequest(req))) {
     return res.status(403).json({ success: false, error: 'Eiertilgang kreves.' });
   }
   const cloudPasses = Array.isArray(req.body?.passes) ? req.body.passes : [];
@@ -6284,8 +6525,8 @@ app.post('/api/owner/free-passes/sync-from-firebase', (req, res) => {
       trialPassesStore.passes.push({
         code,
         label: String(cp.label || 'Gratis prøvepass').slice(0, 80),
-        eventTitle: String(cp.eventTitle || '').slice(0, 120),
-        organizerName: String(cp.organizerName || '').slice(0, 80),
+        eventTitle: stripOwnerDetailsFromPassField(String(cp.eventTitle || '')).slice(0, 120),
+        organizerName: stripOwnerDetailsFromPassField(String(cp.organizerName || '')).slice(0, 80),
         durationMinutes: Math.max(15, Math.min(1440, Number(cp.durationMinutes) || 60)),
         maxUses: Math.max(1, Math.min(50, Number(cp.maxUses) || 1)),
         usedCount: Math.max(0, Math.min(50, Number(cp.usedCount) || 0)),
@@ -6347,7 +6588,9 @@ app.post('/api/free-passes/status', (req, res) => {
       error: 'Ugyldig prøvepass-kode.',
     });
   }
-  const pass = trialPassesStore.passes.find((p) => p.code === code);
+  const pass =
+    trialPassesStore.passes.find((p) => p.code === code) ||
+    hydratePassFromSignedToken(code, req.body?.signedToken);
   if (!pass) {
     return res.json({
       success: true,
@@ -6357,6 +6600,7 @@ app.post('/api/free-passes/status', (req, res) => {
       error: 'Dette prøvepasset er deaktivert eller slettet av eier.',
     });
   }
+  const now = Date.now();
   const check = evaluatePassAccessWindow(pass, deviceId);
   if (!check.allowed) {
     return res.json({
@@ -6368,24 +6612,32 @@ app.post('/api/free-passes/status', (req, res) => {
       error: check.error,
     });
   }
+  const remainingMs =
+    typeof check.accessExpiresAtMs === 'number'
+      ? Math.max(0, check.accessExpiresAtMs - now)
+      : Math.max(0, Math.min(pass.expiresAtMs - now, (Number(pass.durationMinutes) || 60) * 60 * 1000));
   return res.json({
     success: true,
     valid: true,
+    serverNowMs: now,
     pass: {
       code: pass.code,
       label: pass.label,
       durationMinutes: pass.durationMinutes,
       accessExpiresAtMs: check.accessExpiresAtMs,
-      eventTitle: pass.eventTitle,
-      organizerName: pass.organizerName,
+      remainingMs,
+      serverNowMs: now,
+      eventTitle: stripOwnerDetailsFromPassField(pass.eventTitle),
+      organizerName: stripOwnerDetailsFromPassField(pass.organizerName),
     },
   });
 });
 
 app.post('/api/free-passes/redeem', (req, res) => {
   const code = sanitizeFreePassCode(req.body?.code);
-  const organizerNameInput = String(req.body?.organizerName || '').trim().slice(0, 80);
+  const organizerNameInput = stripOwnerDetailsFromPassField(String(req.body?.organizerName || '')).slice(0, 80);
   const deviceId = String(req.body?.deviceId || '').trim().slice(0, 80);
+  const hasValidSignedLink = Boolean(verifyFreePassToken(req.body?.signedToken, code));
 
   if (!code || code.length < 4) {
     return res.status(400).json({
@@ -6394,7 +6646,9 @@ app.post('/api/free-passes/redeem', (req, res) => {
     });
   }
 
-  const pass = trialPassesStore.passes.find((p) => p.code === code);
+  const pass =
+    trialPassesStore.passes.find((p) => p.code === code) ||
+    hydratePassFromSignedToken(code, req.body?.signedToken);
   if (!pass) {
     return res.status(404).json({
       success: false,
@@ -6429,9 +6683,11 @@ app.post('/api/free-passes/redeem', (req, res) => {
 
   const alreadySameDevice = Boolean(deviceId && pass.deviceIds.includes(deviceId));
   let activeExpiryMs = windowCheck.accessExpiresAtMs;
+  const stillWithinActiveSingleUseWindow =
+    hasValidSignedLink && typeof activeExpiryMs === 'number' && now < activeExpiryMs;
 
   if (!alreadySameDevice) {
-    if (usedCount >= maxUses) {
+    if (usedCount >= maxUses && !stillWithinActiveSingleUseWindow) {
       return res.status(403).json({
         success: false,
         reason: 'exhausted',
@@ -6451,7 +6707,9 @@ app.post('/api/free-passes/redeem', (req, res) => {
     }
     activeExpiryMs = maxUses <= 1 && pass.accessExpiresAtMs ? pass.accessExpiresAtMs : computedExpiry;
 
-    pass.usedCount = usedCount + 1;
+    if (usedCount < maxUses) {
+      pass.usedCount = usedCount + 1;
+    }
     if (deviceId) {
       if (!pass.deviceIds.includes(deviceId)) {
         pass.deviceIds.push(deviceId);
@@ -6461,10 +6719,13 @@ app.post('/api/free-passes/redeem', (req, res) => {
       }
       pass.deviceExpiries[deviceId] = activeExpiryMs;
     }
-    pass.redemptions.push({
-      organizerName: organizerNameInput || pass.organizerName || 'Invitert arrangør',
-      redeemedAt: now,
-    });
+    if (usedCount < maxUses) {
+      const safePassOrgName = stripOwnerDetailsFromPassField(pass.organizerName);
+      pass.redemptions.push({
+        organizerName: organizerNameInput || safePassOrgName || 'Invitert arrangør',
+        redeemedAt: now,
+      });
+    }
     pass.updatedAt = now;
     saveTrialPassesStore(trialPassesStore);
   } else if (typeof activeExpiryMs !== 'number') {
@@ -6481,16 +6742,27 @@ app.post('/api/free-passes/redeem', (req, res) => {
     saveTrialPassesStore(trialPassesStore);
   }
 
+  const cleanEventTitle = stripOwnerDetailsFromPassField(pass.eventTitle);
+  const cleanOrganizerName =
+    organizerNameInput || stripOwnerDetailsFromPassField(pass.organizerName) || 'Invitert arrangør';
+  const remainingMs =
+    typeof activeExpiryMs === 'number'
+      ? Math.max(0, activeExpiryMs - now)
+      : Math.max(0, Math.min(pass.expiresAtMs - now, durationMinutes * 60 * 1000));
+
   return res.json({
     success: true,
-    alreadyRedeemedBySameDevice: alreadySameDevice,
+    alreadyRedeemedBySameDevice: alreadySameDevice || stillWithinActiveSingleUseWindow,
+    serverNowMs: now,
     pass: {
       code: pass.code,
       label: pass.label,
       durationMinutes: pass.durationMinutes,
       accessExpiresAtMs: activeExpiryMs,
-      eventTitle: pass.eventTitle,
-      organizerName: organizerNameInput || pass.organizerName || 'Invitert arrangør',
+      remainingMs,
+      serverNowMs: now,
+      eventTitle: cleanEventTitle,
+      organizerName: cleanOrganizerName,
     },
   });
 });
@@ -7046,6 +7318,7 @@ const ttsInFlight = new Map<string, Promise<{ buffer: Buffer; mimeType: string }
 let cachedTtsGenAi: { apiKey: string; client: GoogleGenAI } | null = null;
 let ttsLiteCooldownUntil = 0;
 let ttsFlashCooldownUntil = 0;
+let ttsLiveCooldownUntil = 0;
 let ttsLastQuotaLogAt = 0;
 
 // Purge legacy Tigrinya cached audio files from earlier versions so stale/Amharic-accented clips are never served
@@ -7253,6 +7526,7 @@ function cacheTtsAudio(key: string, entry: { buffer: Buffer; mimeType: string })
 function parseGeminiTtsError(err: unknown): {
   status: number;
   isQuota: boolean;
+  isDailyQuota: boolean;
   isAuth: boolean;
   retryDelayMs: number;
   summary: string;
@@ -7268,20 +7542,26 @@ function parseGeminiTtsError(err: unknown): {
     numericStatus === 403 ||
     /PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(rawMsg);
 
-  let retryDelayMs = 15000;
+  let rawRetryDelayMs = 15000;
   const retryJsonMatch = rawMsg.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
   const retryTextMatch = rawMsg.match(/retry in\s*([\d.]+)s/i);
   const matchedSec = retryJsonMatch?.[1] || retryTextMatch?.[1];
   if (matchedSec) {
     const parsed = Math.ceil(Number(matchedSec) * 1000);
     if (Number.isFinite(parsed) && parsed > 0) {
-      retryDelayMs = Math.min(parsed, 65000);
+      rawRetryDelayMs = parsed;
     }
   }
+
+  const isDailyQuota =
+    isQuota &&
+    (/PerDay|GenerateRequestsPerDay|PerProjectPerModel-FreeTier/i.test(rawMsg) || rawRetryDelayMs > 120000);
+  const retryDelayMs = isDailyQuota ? 20 * 60 * 1000 : Math.min(rawRetryDelayMs, 65000);
 
   return {
     status: isQuota ? 429 : isAuth ? 403 : 502,
     isQuota,
+    isDailyQuota,
     isAuth,
     retryDelayMs,
     summary: isQuota
@@ -7296,6 +7576,503 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+let ttsQueueTail: Promise<void> = Promise.resolve();
+let lastLiveTtsRequestAt = 0;
+let lastGeminiTtsCallAt = 0;
+
+function enqueueGeminiTts<T>(fn: () => Promise<T>, minGapMs = 450): Promise<T> {
+  const run = ttsQueueTail.then(async () => {
+    const elapsed = Date.now() - lastGeminiTtsCallAt;
+    if (elapsed < minGapMs) {
+      await sleepMs(minGapMs - elapsed);
+    }
+    lastGeminiTtsCallAt = Date.now();
+    return fn();
+  });
+  ttsQueueTail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+let ttsLiveQueueTail: Promise<void> = Promise.resolve();
+let lastGeminiLiveCallAt = 0;
+
+function enqueueGeminiLiveTts<T>(fn: () => Promise<T>, minGapMs = 120): Promise<T> {
+  const run = ttsLiveQueueTail.then(async () => {
+    const elapsed = Date.now() - lastGeminiLiveCallAt;
+    if (elapsed < minGapMs) {
+      await sleepMs(minGapMs - elapsed);
+    }
+    lastGeminiLiveCallAt = Date.now();
+    return fn();
+  });
+  ttsLiveQueueTail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function synthesizeWithGeminiLive(
+  text: string,
+  lang: string
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  const ai = getGeminiTtsClient();
+  if (!ai) {
+    throw new Error('No Gemini client configured.');
+  }
+  if (Date.now() < ttsLiveCooldownUntil) {
+    throw new Error('Gemini Live TTS in cooldown.');
+  }
+  const cleanText = text.trim();
+  const cacheKey = `${TTS_CACHE_VERSION}:${lang}:${cleanText}`;
+  const profile = TTS_LANGUAGE_PROFILES[lang] || TTS_LANGUAGE_PROFILES.nb;
+
+  return enqueueGeminiLiveTts(async () => {
+    const preCached = ttsAudioCache.get(cacheKey) || readTtsDiskCache(lang, cacheKey);
+    if (preCached) {
+      cacheTtsAudio(cacheKey, preCached);
+      return preCached;
+    }
+
+    const runSingleLiveAttempt = async (attemptIdx: number): Promise<Buffer> => {
+      const pcmChunks: Buffer[] = [];
+      let resolved = false;
+      let setupResolved = false;
+      let resolveTurn: (() => void) | null = null;
+      let resolveSetup: (() => void) | null = null;
+      const turnPromise = new Promise<void>((resolve) => {
+        resolveTurn = () => {
+          if (!resolved) {
+            resolved = true;
+            resolve();
+          }
+        };
+      });
+      const setupPromise = new Promise<void>((resolve) => {
+        resolveSetup = () => {
+          if (!setupResolved) {
+            setupResolved = true;
+            resolve();
+          }
+        };
+      });
+
+      let liveErr: unknown = null;
+      let session: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+      try {
+        session = await ai.live.connect({
+          model: 'gemini-4-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: profile.voice },
+              },
+            },
+            systemInstruction:
+              `${profile.style} You are a verbatim text-to-speech engine. ` +
+              'Read ONLY the exact target text between « and » aloud once in that language. ' +
+              'Never add greetings, translations, commentary, or extra words.',
+          },
+          callbacks: {
+            onmessage: (msg) => {
+              if (msg.setupComplete) {
+                resolveSetup?.();
+              }
+              for (const part of msg.serverContent?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  pcmChunks.push(Buffer.from(part.inlineData.data, 'base64'));
+                }
+              }
+              if (msg.serverContent?.turnComplete) {
+                resolveTurn?.();
+              }
+            },
+            onerror: (err) => {
+              liveErr = err;
+              resolveSetup?.();
+              resolveTurn?.();
+            },
+            onclose: () => {
+              resolveSetup?.();
+              resolveTurn?.();
+            },
+          },
+        });
+
+        await Promise.race([setupPromise, sleepMs(2500)]);
+        const userPrompt =
+          attemptIdx === 0
+            ? `Pronounce aloud once: «${cleanText}»`
+            : `Speak this exact phrase aloud now without skipping: «${cleanText}»`;
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          turnComplete: true,
+        });
+
+        await Promise.race([turnPromise, sleepMs(9000)]);
+      } finally {
+        try {
+          session?.close();
+        } catch {
+          // ignore close error
+        }
+      }
+
+      if (pcmChunks.length === 0) {
+        if (liveErr) throw liveErr;
+        throw new Error('Gemini Live TTS returned empty audio.');
+      }
+
+      const pcm = Buffer.concat(pcmChunks);
+      if (pcm.length < 320) {
+        throw new Error('Gemini Live TTS audio too short.');
+      }
+      return pcm;
+    };
+
+    let pcm: Buffer;
+    try {
+      pcm = await runSingleLiveAttempt(0);
+    } catch (firstErr) {
+      const parsed = parseGeminiTtsError(firstErr);
+      if (parsed.isQuota || parsed.isAuth) {
+        throw firstErr;
+      }
+      await sleepMs(180);
+      pcm = await runSingleLiveAttempt(1);
+    }
+
+    const wavBuffer = wrapPcm16MonoAsWav(pcm, 24000);
+    const entry = { buffer: wavBuffer, mimeType: 'audio/wav' };
+    cacheTtsAudio(cacheKey, entry);
+    writeTtsDiskCache(lang, cacheKey, wavBuffer, 'audio/wav');
+    return entry;
+  }).catch((err) => {
+    const parsed = parseGeminiTtsError(err);
+    if (parsed.isQuota || parsed.isAuth) {
+      ttsLiveCooldownUntil =
+        Date.now() +
+        (parsed.isDailyQuota ? 15 * 60 * 1000 : parsed.isAuth ? 60000 : Math.max(4000, Math.min(parsed.retryDelayMs + 300, 18000)));
+    }
+    throw err;
+  });
+}
+
+const TI_CORE_TOKENS: string[] = [
+  'ቢንጎ! እንቋዕ ሓጎሰኩም!',
+  'መስመር መሊኡ!',
+  'ምሉእ ሰሌዳ ቢንጎ!',
+  'ቢ', 'ኣይ', 'ኤን', 'ጂ', 'ኦ',
+  'ዓሰርተ', 'ዕስራ', 'ሰላሳ', 'ኣርብዓ', 'ሓምሳ', 'ሱሳ', 'ሰብዓ',
+  'ዕስራን', 'ሰላሳን', 'ኣርብዓን', 'ሓምሳን', 'ሱሳን', 'ሰብዓን',
+  'ሓደ', 'ክልተ', 'ሰለስተ', 'ኣርባዕተ', 'ሓሙሽተ', 'ሽዱሽተ', 'ሸውዓተ', 'ሸሞንተ', 'ትሽዓተ',
+  'ሓደን', 'ክልተን', 'ሰለስተን', 'ኣርባዕተን', 'ሓሙሽተን', 'ሽዱሽተን', 'ሸውዓተን', 'ሸሞንተን', 'ትሽዓተን',
+];
+
+function parseWavPcm24kMono(buf: Buffer): Buffer | null {
+  if (!buf || buf.length <= 44 || buf.subarray(0, 4).toString('ascii') !== 'RIFF') {
+    return null;
+  }
+  const dataIdx = buf.indexOf(Buffer.from('data'), 12);
+  if (dataIdx >= 12 && dataIdx + 8 <= buf.length) {
+    const chunkSize = buf.readUInt32LE(dataIdx + 4);
+    const start = dataIdx + 8;
+    const end = chunkSize > 0 ? Math.min(buf.length, start + chunkSize) : buf.length;
+    return end > start ? buf.subarray(start, end) : null;
+  }
+  return buf.subarray(44);
+}
+
+function concatenateWavClipsWithGap(wavBuffers: Buffer[], gapMs = 70): Buffer | null {
+  if (!wavBuffers || wavBuffers.length === 0) return null;
+  const sampleRate = 24000;
+  const gapBytes = Math.max(0, Math.round((sampleRate * gapMs) / 1000)) * 2;
+  const gapBuf = gapBytes > 0 ? Buffer.alloc(gapBytes, 0) : null;
+  const pcmParts: Buffer[] = [];
+  for (let i = 0; i < wavBuffers.length; i++) {
+    const pcm = parseWavPcm24kMono(wavBuffers[i]);
+    if (!pcm || pcm.length === 0) return null;
+    if (i > 0 && gapBuf) {
+      pcmParts.push(gapBuf);
+    }
+    pcmParts.push(pcm);
+  }
+  if (pcmParts.length === 0) return null;
+  return wrapPcm16MonoAsWav(Buffer.concat(pcmParts), sampleRate);
+}
+
+function extractTigrinyaTokens(text: string): string[] {
+  return text
+    .replace(/[፣,.:;!?()«»"']/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+async function synthesizeTigrinyaWithGemini(
+  text: string,
+  allowShortRetryWait = true
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  const cleanText = text.trim();
+  const cacheKey = `${TTS_CACHE_VERSION}:ti:${cleanText}`;
+  const cached = ttsAudioCache.get(cacheKey) || readTtsDiskCache('ti', cacheKey);
+  if (cached) {
+    cacheTtsAudio(cacheKey, cached);
+    return cached;
+  }
+
+  const ai = getGeminiTtsClient();
+  const profile = TTS_LANGUAGE_PROFILES.ti;
+
+  const tryGeminiModel = async (
+    client: GoogleGenAI,
+    model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'
+  ): Promise<{ buffer: Buffer; mimeType: string }> => {
+    const response = await client.models.generateContent({
+      model,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanText,
+              speechMetadata: {
+                style: profile.style,
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: profile.voice },
+          },
+        },
+      },
+    });
+
+    const part = response.candidates?.[0]?.content?.parts?.[0];
+    const base64Audio = part?.inlineData?.data;
+    const rawMime = part?.inlineData?.mimeType || 'audio/wav';
+    if (!base64Audio) {
+      throw new Error('No audio returned from TTS model.');
+    }
+
+    const rawBuffer = Buffer.from(base64Audio, 'base64');
+    const hasRiffHeader = rawBuffer.length >= 4 && rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF';
+    const isRawPcm = !hasRiffHeader && /audio\/l16|audio\/pcm/i.test(rawMime);
+    const finalBuffer = isRawPcm ? wrapPcm16MonoAsWav(rawBuffer, 24000) : rawBuffer;
+    const finalMime = hasRiffHeader || isRawPcm ? 'audio/wav' : rawMime;
+
+    const entry = { buffer: finalBuffer, mimeType: finalMime };
+    cacheTtsAudio(cacheKey, entry);
+    if (finalMime === 'audio/wav') {
+      writeTtsDiskCache('ti', cacheKey, finalBuffer, finalMime);
+    }
+    return entry;
+  };
+
+  const tryStitchTokens = (): { buffer: Buffer; mimeType: string } | null => {
+    const tokens = extractTigrinyaTokens(cleanText);
+    if (tokens.length < 2) return null;
+    const tokenBuffers: Buffer[] = [];
+    for (const tok of tokens) {
+      const tokKey = `${TTS_CACHE_VERSION}:ti:${tok}`;
+      const tokEntry = ttsAudioCache.get(tokKey) || readTtsDiskCache('ti', tokKey);
+      if (tokEntry && tokEntry.mimeType === 'audio/wav') {
+        cacheTtsAudio(tokKey, tokEntry);
+        tokenBuffers.push(tokEntry.buffer);
+      } else {
+        return null;
+      }
+    }
+    const stitched = concatenateWavClipsWithGap(tokenBuffers, 65);
+    if (!stitched) return null;
+    const entry = { buffer: stitched, mimeType: 'audio/wav' };
+    ttsFallbackMemoryCache.set(cacheKey, {
+      ...entry,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    return entry;
+  };
+
+  if (ai) {
+    const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
+    // Prefer authentic native Eritrean Tigrinya phonology on flash-tts first, failing over seamlessly to flash-lite-tts
+    if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
+    if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
+
+    // If both Gemini TTS models are temporarily in cooldown, immediately stitch from cached native tokens if possible
+    if (modelsToTry.length === 0) {
+      const stitchedNow = tryStitchTokens();
+      if (stitchedNow) return stitchedNow;
+    }
+
+    for (const model of modelsToTry) {
+      try {
+        return await enqueueGeminiTts(() => tryGeminiModel(ai, model), 350);
+      } catch (geminiErr) {
+        const parsed = parseGeminiTtsError(geminiErr);
+        const cooldownMs = parsed.isDailyQuota
+          ? 20 * 60 * 1000
+          : parsed.isQuota
+          ? Math.max(3000, Math.min(parsed.retryDelayMs + 300, 17500))
+          : parsed.isAuth
+          ? 60000
+          : 3500;
+        if (model === 'gemini-3.8-flash-lite-tts') {
+          ttsLiteCooldownUntil = Date.now() + cooldownMs;
+        } else {
+          ttsFlashCooldownUntil = Date.now() + cooldownMs;
+        }
+        if (parsed.isQuota && Date.now() - ttsLastQuotaLogAt > 15000) {
+          ttsLastQuotaLogAt = Date.now();
+          console.warn(
+            `${model} quota cooldown (${Math.ceil(cooldownMs / 1000)}s, daily=${parsed.isDailyQuota}); failing over cleanly.`
+          );
+        }
+      }
+    }
+
+    // Check if we can assemble the Tigrinya phrase cleanly from pre-cached native Tigrinya WAV word segments
+    const stitchedCached = tryStitchTokens();
+    if (stitchedCached) return stitchedCached;
+
+    // Seamless native Eritrean Tigrinya failover via gemini-4-live (24kHz PCM -> WAV, disk cached)
+    if (Date.now() >= ttsLiveCooldownUntil) {
+      try {
+        return await synthesizeWithGeminiLive(cleanText, 'ti');
+      } catch (liveErr) {
+        console.warn('gemini-4-live Tigrinya TTS error:', (liveErr as Error)?.message || liveErr);
+      }
+    }
+
+    // If short cooldown remains (<= 16s) across TTS / Live models, wait briefly and retry
+    const earliestCooldownUntil = Math.min(ttsLiteCooldownUntil, ttsFlashCooldownUntil, ttsLiveCooldownUntil);
+    const remainingCooldownMs = Math.max(0, earliestCooldownUntil - Date.now() + 250);
+    if (allowShortRetryWait && remainingCooldownMs <= 16500) {
+      if (remainingCooldownMs > 0) {
+        await sleepMs(remainingCooldownMs);
+      }
+      const hydrated = ttsAudioCache.get(cacheKey) || readTtsDiskCache('ti', cacheKey);
+      if (hydrated) {
+        cacheTtsAudio(cacheKey, hydrated);
+        return hydrated;
+      }
+      const stitchedAfterWait = tryStitchTokens();
+      if (stitchedAfterWait) return stitchedAfterWait;
+
+      if (Date.now() >= ttsLiveCooldownUntil) {
+        try {
+          return await synthesizeWithGeminiLive(cleanText, 'ti');
+        } catch {
+          // continue to try 3.8 models if open
+        }
+      }
+
+      const retryModels: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> =
+        ttsFlashCooldownUntil <= ttsLiteCooldownUntil
+          ? ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
+          : ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+
+      for (const retryModel of retryModels) {
+        if (
+          (retryModel === 'gemini-3.8-flash-tts' && Date.now() < ttsFlashCooldownUntil) ||
+          (retryModel === 'gemini-3.8-flash-lite-tts' && Date.now() < ttsLiteCooldownUntil)
+        ) {
+          continue;
+        }
+        try {
+          return await enqueueGeminiTts(() => tryGeminiModel(ai, retryModel), 350);
+        } catch (retryErr) {
+          const parsed = parseGeminiTtsError(retryErr);
+          const cooldownMs = parsed.isDailyQuota
+            ? 20 * 60 * 1000
+            : parsed.isQuota
+            ? Math.max(3000, Math.min(parsed.retryDelayMs + 300, 17500))
+            : parsed.isAuth
+            ? 60000
+            : 3500;
+          if (retryModel === 'gemini-3.8-flash-lite-tts') {
+            ttsLiteCooldownUntil = Date.now() + cooldownMs;
+          } else {
+            ttsFlashCooldownUntil = Date.now() + cooldownMs;
+          }
+        }
+      }
+    }
+  }
+
+  // Last-resort check on cached segment assembly before failing
+  const lastStitched = tryStitchTokens();
+  if (lastStitched) return lastStitched;
+
+  // NEVER fall back to Amharic (am) for Tigrinya (ti).
+  const err: any = new Error('Native Tigrinya TTS temporarily unavailable.');
+  err.code = 'TI_NATIVE_TTS_UNAVAILABLE';
+  throw err;
+}
+
+let tiWarmupRunning = false;
+async function runTigrinyaCoreWarmup(): Promise<void> {
+  if (tiWarmupRunning) return;
+  const ai = getGeminiTtsClient();
+  if (!ai) return;
+  tiWarmupRunning = true;
+  try {
+    for (const phrase of TI_CORE_TOKENS) {
+      const key = `${TTS_CACHE_VERSION}:ti:${phrase}`;
+      if (ttsAudioCache.get(key) || readTtsDiskCache('ti', key)) {
+        continue;
+      }
+      // Pause background warmup whenever a live TTS call happened in the last 20 seconds
+      while (Date.now() - lastLiveTtsRequestAt < 20000) {
+        await sleepMs(3000);
+      }
+      const earliestWait = Math.max(
+        0,
+        Math.min(ttsFlashCooldownUntil, ttsLiteCooldownUntil, ttsLiveCooldownUntil) - Date.now()
+      );
+      if (earliestWait > 60000) {
+        // Long cooldown active on all synthesis channels — stop background loop cleanly until next request
+        break;
+      }
+      if (earliestWait > 0) {
+        await sleepMs(Math.min(earliestWait + 400, 18000));
+      }
+      try {
+        await synthesizeTigrinyaWithGemini(phrase, false);
+      } catch {
+        await sleepMs(9000);
+      }
+      // Polite spacing so live user speech always has headroom
+      await sleepMs(6500);
+    }
+  } finally {
+    tiWarmupRunning = false;
+  }
+}
+
+setTimeout(() => {
+  void runTigrinyaCoreWarmup();
+}, 10000);
+
+app.post('/api/tts/warm', (req, res) => {
+  const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'ti';
+  if (rawLang === 'ti') {
+    void runTigrinyaCoreWarmup();
+  }
+  return res.json({ ok: true, warming: rawLang === 'ti' });
+});
+
 app.post('/api/tts/speak', async (req, res) => {
   const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'nb';
@@ -7305,6 +8082,7 @@ app.post('/api/tts/speak', async (req, res) => {
     return res.status(400).json({ error: 'Invalid TTS text.' });
   }
 
+  lastLiveTtsRequestAt = Date.now();
   const cacheKey = `${TTS_CACHE_VERSION}:${lang}:${rawText}`;
   const cached = ttsAudioCache.get(cacheKey) || readTtsDiskCache(lang, cacheKey);
   if (cached) {
@@ -7314,21 +8092,16 @@ app.post('/api/tts/speak', async (req, res) => {
     return res.send(cached.buffer);
   }
 
+  const now = Date.now();
+  const shortCached = ttsFallbackMemoryCache.get(cacheKey);
+  if (shortCached && shortCached.expiresAt > now) {
+    res.setHeader('Content-Type', shortCached.mimeType);
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.send(shortCached.buffer);
+  }
+
   const profile = TTS_LANGUAGE_PROFILES[lang];
   const ai = getGeminiTtsClient();
-  const now = Date.now();
-  const canTryLite = Boolean(ai) && now >= ttsLiteCooldownUntil;
-  const canTryFlash = Boolean(ai) && now >= ttsFlashCooldownUntil;
-
-  // If Gemini is temporarily cooling down, check short-lived fallback memory cache before re-fetching
-  if (ai && !canTryLite && !canTryFlash && lang !== 'ti') {
-    const shortCached = ttsFallbackMemoryCache.get(cacheKey);
-    if (shortCached && shortCached.expiresAt > now) {
-      res.setHeader('Content-Type', shortCached.mimeType);
-      res.setHeader('Cache-Control', 'no-cache');
-      return res.send(shortCached.buffer);
-    }
-  }
 
   const tryGeminiModel = async (
     client: GoogleGenAI,
@@ -7381,28 +8154,29 @@ app.post('/api/tts/speak', async (req, res) => {
   };
 
   const runGenerateAudio = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
+    if (lang === 'ti') {
+      void runTigrinyaCoreWarmup();
+      return synthesizeTigrinyaWithGemini(rawText, true);
+    }
+
     const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
     if (ai) {
-      if (lang === 'ti') {
-        // For Tigrinya, ALWAYS prefer the full Gemini TTS model first for authentic Eritrean Tigrinya phonology
-        if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
-        if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
-      } else {
-        if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
-        if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
-      }
+      if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
+      if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
     }
 
     for (const model of modelsToTry) {
       try {
-        return await tryGeminiModel(ai!, model);
+        return await enqueueGeminiTts(() => tryGeminiModel(ai!, model), 300);
       } catch (geminiErr) {
         const parsed = parseGeminiTtsError(geminiErr);
-        const cooldownMs = parsed.isQuota
-          ? Math.max(8000, Math.min(parsed.retryDelayMs + 500, 65000))
+        const cooldownMs = parsed.isDailyQuota
+          ? 20 * 60 * 1000
+          : parsed.isQuota
+          ? Math.max(4000, Math.min(parsed.retryDelayMs + 300, 15000))
           : parsed.isAuth
           ? 60000
-          : 5000;
+          : 4000;
         if (model === 'gemini-3.8-flash-lite-tts') {
           ttsLiteCooldownUntil = Date.now() + cooldownMs;
         } else {
@@ -7410,33 +8184,24 @@ app.post('/api/tts/speak', async (req, res) => {
         }
         if (parsed.isQuota && Date.now() - ttsLastQuotaLogAt > 15000) {
           ttsLastQuotaLogAt = Date.now();
-          console.warn(`${model} quota cooldown (${Math.ceil(cooldownMs / 1000)}s); failing over cleanly.`);
+          console.warn(`${model} quota cooldown (${Math.ceil(cooldownMs / 1000)}s, daily=${parsed.isDailyQuota}); failing over cleanly.`);
         }
       }
     }
 
-    if (lang === 'ti') {
-      // Never fall back to Amharic (`tl=am`) for Tigrinya.
-      const err: any = new Error('Native Tigrinya TTS temporarily unavailable.');
-      err.code = 'TI_NATIVE_TTS_UNAVAILABLE';
-      throw err;
-    }
-
-    // Automatic real speech fallback for languages with native HTTP fallback locale.
-    const fb = await synthesizeFallbackTts(rawText, lang);
-    if (!ai) {
-      cacheTtsAudio(cacheKey, fb);
-      writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
-    } else {
-      ttsFallbackMemoryCache.set(cacheKey, {
-        ...fb,
-        expiresAt: Date.now() + 45000,
-      });
-      if (ttsFallbackMemoryCache.size > 200) {
-        const oldest = ttsFallbackMemoryCache.keys().next().value;
-        if (oldest) ttsFallbackMemoryCache.delete(oldest);
+    // Fail over to gemini-4-live neural speech for any language (cached on disk once generated)
+    if (ai && Date.now() >= ttsLiveCooldownUntil) {
+      try {
+        return await synthesizeWithGeminiLive(rawText, lang);
+      } catch (liveErr) {
+        console.warn(`gemini-4-live TTS error (${lang}):`, (liveErr as Error)?.message || liveErr);
       }
     }
+
+    // Automatic real speech HTTP fallback for languages with native HTTP fallback locale.
+    const fb = await synthesizeFallbackTts(rawText, lang);
+    cacheTtsAudio(cacheKey, fb);
+    writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
     return fb;
   };
 
@@ -7457,8 +8222,14 @@ app.post('/api/tts/speak', async (req, res) => {
   } catch (err) {
     const code = (err as any)?.code === 'TI_NATIVE_TTS_UNAVAILABLE' ? 'TI_NATIVE_TTS_UNAVAILABLE' : 'TTS_UPSTREAM_ERROR';
     console.warn('TTS synthesis fallback error:', (err as Error)?.message || err);
+    const earliestCooldown = Math.min(ttsFlashCooldownUntil, ttsLiteCooldownUntil, ttsLiveCooldownUntil);
+    const retryAfterSec =
+      code === 'TI_NATIVE_TTS_UNAVAILABLE'
+        ? Math.max(2, Math.min(16, Math.ceil(Math.max(0, earliestCooldown - Date.now()) / 1000)))
+        : undefined;
     return res.status(code === 'TI_NATIVE_TTS_UNAVAILABLE' ? 503 : 502).json({
       code,
+      ...(retryAfterSec ? { retryAfterSec } : {}),
       error: 'Kunne ikke generere tale akkurat nå.',
     });
   }

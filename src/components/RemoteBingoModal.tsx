@@ -28,6 +28,7 @@ import { VoiceRoomBar } from './VoiceRoomBar';
 import { VoiceRecordButton } from './VoiceRecordButton';
 import { VoiceAudioBubble } from './VoiceAudioBubble';
 import { RecordedVoiceClip } from '../services/voiceService';
+import { BingoProgressionStrip } from './BingoProgressionStrip';
 
 interface RemoteExtraTexts {
   subtitle: string;
@@ -950,6 +951,13 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
   const [milestoneClaimants, setMilestoneClaimants] = useState<Partial<Record<BingoMilestone, string[]>>>(() =>
     remoteBingo.getMilestoneClaimants()
   );
+  const [claimedMilestones, setClaimedMilestones] = useState<BingoMilestone[]>(() =>
+    remoteBingo.getClaimedMilestones()
+  );
+  const [milestoneWinners, setMilestoneWinners] = useState<Partial<Record<BingoMilestone, string>>>(() =>
+    remoteBingo.getMilestoneWinners()
+  );
+  const [lastClaimInfo, setLastClaimInfo] = useState(() => remoteBingo.getLastClaim());
   const [musicParticipants, setMusicParticipants] = useState(() =>
     musicBingoService.getSnapshot().participants || []
   );
@@ -1022,6 +1030,9 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       setHostNotifications(remoteBingo.getHostNotifications());
       setUnreadHostAlerts(remoteBingo.getUnreadNotificationCount());
       setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
+      setClaimedMilestones(remoteBingo.getClaimedMilestones());
+      setMilestoneWinners(remoteBingo.getMilestoneWinners());
+      setLastClaimInfo(remoteBingo.getLastClaim());
     });
 
     const unsubRowAlert = remoteBingo.onRowFilled((alert: RowFilledAlert) => {
@@ -1068,9 +1079,22 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
           : tier === 'line3'
           ? curUi.continuesToFullbrett
           : curUi.continuesToLine3;
+      if (Array.isArray(claim.claimedMilestones)) {
+        setClaimedMilestones(claim.claimedMilestones);
+      }
+      if (claim.milestoneWinners) {
+        setMilestoneWinners(claim.milestoneWinners);
+      }
       if (claim.milestoneClaimants) {
         setMilestoneClaimants(claim.milestoneClaimants);
       }
+      setLastClaimInfo(remoteBingo.getLastClaim() || {
+        playerName: claim.playerName,
+        pattern: claim.pattern,
+        milestone: tier,
+        isFullHouse: Boolean(claim.isFullHouse),
+        timestamp: claim.timestamp,
+      });
       sounds.playLineComplete();
       const id = `claim-${Date.now()}`;
       setLiveHostAlert({
@@ -1088,6 +1112,9 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
       const curUi = getBingoUiTexts(langRef.current);
       setLiveHostAlert(null);
       setMilestoneClaimants({});
+      setClaimedMilestones([]);
+      setMilestoneWinners({});
+      setLastClaimInfo(null);
       setRoundNumber(nr.roundNumber);
       setSuccessNotice(curUi.roundManualResetMsg.replace('{n}', String(nr.roundNumber)));
       setTimeout(() => setSuccessNotice(null), 3500);
@@ -1705,20 +1732,31 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                       </button>
                     </div>
 
+                    <BingoProgressionStrip
+                      claimedMilestones={claimedMilestones}
+                      milestoneWinners={milestoneWinners}
+                      milestoneClaimants={milestoneClaimants}
+                      lastClaim={lastClaimInfo}
+                      compact
+                    />
+
                     <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 text-left">
                       {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
-                        const claimants = milestoneClaimants[tier] || [];
+                        const claimants = milestoneClaimants[tier] || (milestoneWinners[tier] ? [milestoneWinners[tier] as string] : []);
+                        const isLocked = claimedMilestones.includes(tier) || claimants.length > 0;
                         return (
                           <div
                             key={tier}
                             className={`px-2.5 py-1.5 rounded-xl border text-[11px] ${
-                              claimants.length > 0
-                                ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-100'
+                              isLocked
+                                ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-100 opacity-85'
                                 : 'bg-black/40 border-white/10 text-amber-200/75'
                             }`}
                           >
                             <div className="font-black flex items-center justify-between gap-1">
-                              <span>{formatMilestoneLabel(tier, lang)}</span>
+                              <span className={isLocked ? 'line-through' : ''}>
+                                {isLocked ? '🔒 ' : ''}{formatMilestoneLabel(tier, lang)}
+                              </span>
                               <span className="font-mono text-[10px]">({claimants.length})</span>
                             </div>
                             <div className="text-[10px] opacity-85 truncate">
@@ -2111,21 +2149,33 @@ export const RemoteBingoModal: React.FC<RemoteBingoModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Live Round Progression Strip: Playing now | Latest BINGO | Next tier */}
+                  <BingoProgressionStrip
+                    claimedMilestones={claimedMilestones}
+                    milestoneWinners={milestoneWinners}
+                    milestoneClaimants={milestoneClaimants}
+                    lastClaim={lastClaimInfo}
+                    compact
+                  />
+
                   {/* Persistent 1., 3., & Fullbrett Row Overview */}
                   <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
-                      const claimants = milestoneClaimants[tier] || [];
+                      const claimants = milestoneClaimants[tier] || (milestoneWinners[tier] ? [milestoneWinners[tier] as string] : []);
+                      const isLocked = claimedMilestones.includes(tier) || claimants.length > 0;
                       return (
                         <div
                           key={tier}
                           className={`p-2.5 rounded-xl border text-xs flex flex-col gap-1 ${
-                            claimants.length > 0
-                              ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100'
+                            isLocked
+                              ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100 opacity-85'
                               : 'bg-black/45 border-amber-500/25 text-amber-200/80'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-1 font-black">
-                            <span>{tier === 'fullbrett' ? '🏆' : '🎯'} {formatMilestoneLabel(tier, lang)}</span>
+                            <span className={isLocked ? 'line-through' : ''}>
+                              {isLocked ? '🔒' : tier === 'fullbrett' ? '🏆' : '🎯'} {formatMilestoneLabel(tier, lang)}
+                            </span>
                             <span className="font-mono text-[10px]">({claimants.length})</span>
                           </div>
                           <div className="text-[11px] opacity-85 break-words">

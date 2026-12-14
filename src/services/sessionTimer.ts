@@ -33,6 +33,7 @@ const TRIAL_COOLDOWN_UNTIL_KEY = 'joypulse_trial_cooldown_until';
 const TRIAL_COOLDOWN_MINUTES = 30;
 const TRIAL_COOLDOWN_MS = TRIAL_COOLDOWN_MINUTES * 60 * 1000;
 const FEEDBACK_SUBMITTED_PASSES_KEY = 'joypulse_feedback_submitted_passes';
+const EXPIRED_INVITED_PASS_LOCK_KEY = 'joypulse_expired_invited_pass_lock';
 const DEFAULT_MAX_MINUTES = 60; // Standard 1 time hvis uspesifisert
 
 class SessionTimerService {
@@ -74,6 +75,45 @@ class SessionTimerService {
         localStorage.removeItem(key);
       } else {
         localStorage.setItem(key, String(Math.floor(value)));
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  private readExpiredInvitedPassLock(): { code: string; label?: string; expiredAt: number } | null {
+    try {
+      if (typeof window === 'undefined') return null;
+      const raw = localStorage.getItem(EXPIRED_INVITED_PASS_LOCK_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
+        return {
+          code: parsed.code.trim().toUpperCase(),
+          label: typeof parsed.label === 'string' ? parsed.label : undefined,
+          expiredAt: Number(parsed.expiredAt) || Date.now(),
+        };
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
+  private writeExpiredInvitedPassLock(code: string | null, label?: string) {
+    try {
+      if (typeof window === 'undefined') return;
+      if (!code || !code.trim()) {
+        localStorage.removeItem(EXPIRED_INVITED_PASS_LOCK_KEY);
+      } else {
+        localStorage.setItem(
+          EXPIRED_INVITED_PASS_LOCK_KEY,
+          JSON.stringify({
+            code: code.trim().toUpperCase(),
+            label: label || undefined,
+            expiredAt: Date.now(),
+          })
+        );
       }
     } catch {
       // Ignore
@@ -203,6 +243,9 @@ class SessionTimerService {
               this.lastExpiredWasTrial = false;
             }
             this.lastExpiredInvitedPassCode = parsed.invitedPassCode || null;
+            if (parsed.invitedPassCode) {
+              this.writeExpiredInvitedPassLock(parsed.invitedPassCode, parsed.packageLabel);
+            }
             const expiredSession: SessionInfo = {
               ...parsed,
               version: CURRENT_VERSION,
@@ -223,6 +266,11 @@ class SessionTimerService {
       }
     } catch {
       // Ignore
+    }
+
+    const lockedPass = this.readExpiredInvitedPassLock();
+    if (lockedPass?.code) {
+      this.lastExpiredInvitedPassCode = lockedPass.code;
     }
 
     // Standard tilstand: Spilletid er låst inntil Vipps-betaling er utført
@@ -270,6 +318,9 @@ class SessionTimerService {
         const wasTrial = Boolean(this.session.isTrial);
         this.lastExpiredWasTrial = wasTrial;
         this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
+        if (this.session.invitedPassCode) {
+          this.writeExpiredInvitedPassLock(this.session.invitedPassCode, this.session.packageLabel);
+        }
         if (wasTrial) {
           this.recordTrialCooldown(Date.now());
         }
@@ -319,6 +370,9 @@ class SessionTimerService {
     const wasTrial = Boolean(this.session.isTrial);
     this.lastExpiredWasTrial = wasTrial;
     this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
+    if (this.session.invitedPassCode) {
+      this.writeExpiredInvitedPassLock(this.session.invitedPassCode, this.session.packageLabel);
+    }
     if (wasTrial) {
       this.recordTrialCooldown(Date.now());
     }
@@ -467,6 +521,8 @@ class SessionTimerService {
    */
   public grantOwnerAccess() {
     this.lastExpiredWasTrial = false;
+    this.lastExpiredInvitedPassCode = null;
+    this.writeExpiredInvitedPassLock(null);
     this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: Date.now(),
@@ -488,12 +544,21 @@ class SessionTimerService {
 
   /**
    * Nullstill sesjonen til ubetalt tilstand (f.eks. ved innlogging som vert/spiller eller utlogging)
-   * Bevarer enhetskarantenen (30 min ventetid etter endt 10 min prøvetid).
+   * Bevarer enhetskarantenen (30 min ventetid etter endt 10 min prøvetid) og utløpt prøvepass-lås.
    */
   public resetToUnpaid() {
     this.syncTrialLifecycle();
     this.lastExpiredWasTrial = this.isInTrialCooldown();
-    this.lastExpiredInvitedPassCode = null;
+    const expiredPass =
+      this.session.invitedPassCode ||
+      this.lastExpiredInvitedPassCode ||
+      this.readExpiredInvitedPassLock()?.code ||
+      null;
+    if (expiredPass && (this.session.isExpired || this.readExpiredInvitedPassLock())) {
+      this.lastExpiredInvitedPassCode = expiredPass;
+    } else {
+      this.lastExpiredInvitedPassCode = null;
+    }
     this.session = {
       startTime: Date.now(),
       maxDurationMinutes: DEFAULT_MAX_MINUTES,
@@ -533,6 +598,7 @@ class SessionTimerService {
     const label = packageLabel || (minutes < 60 ? `${minutes} min` : `${minutes / 60}t`);
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = null;
+    this.writeExpiredInvitedPassLock(null);
     this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: Date.now(),
@@ -634,17 +700,25 @@ class SessionTimerService {
     passCode: string,
     packageLabel?: string,
     eventTitle?: string,
-    accessExpiresAtMs?: number
+    accessExpiresAtMs?: number,
+    remainingMs?: number
   ) {
     const cleanCode = passCode.trim().toUpperCase();
     const label = packageLabel || (minutes >= 240 ? `En kveld (${Math.round(minutes / 60)}t gratis)` : `${Math.round(minutes / 60)}t gratis prøvepass`);
     const now = Date.now();
     const resolvedExpiryMs =
-      typeof accessExpiresAtMs === 'number' && accessExpiresAtMs > 0
+      typeof remainingMs === 'number' && Number.isFinite(remainingMs)
+        ? now + Math.max(0, remainingMs)
+        : typeof accessExpiresAtMs === 'number' && accessExpiresAtMs > 0
         ? accessExpiresAtMs
         : now + minutes * 60 * 1000;
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = null;
+    if (resolvedExpiryMs > now) {
+      this.writeExpiredInvitedPassLock(null);
+    } else {
+      this.writeExpiredInvitedPassLock(cleanCode, label);
+    }
     this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: now,
@@ -667,18 +741,31 @@ class SessionTimerService {
     this.notify();
   }
 
-  public syncInvitedPassExpiry(accessExpiresAtMs: number) {
-    if (!this.session.invitedPassCode || !Number.isFinite(accessExpiresAtMs) || accessExpiresAtMs <= 0) {
+  public syncInvitedPassExpiry(accessExpiresAtMs: number, remainingMs?: number) {
+    if (!this.session.invitedPassCode) {
       return;
     }
-    const changed = this.session.accessExpiresAtMs !== accessExpiresAtMs;
-    this.session.accessExpiresAtMs = accessExpiresAtMs;
-    if (Date.now() >= accessExpiresAtMs) {
+    const now = Date.now();
+    const resolvedDeadline =
+      typeof remainingMs === 'number' && Number.isFinite(remainingMs)
+        ? now + Math.max(0, remainingMs)
+        : Number.isFinite(accessExpiresAtMs) && accessExpiresAtMs > 0
+        ? accessExpiresAtMs
+        : 0;
+    if (resolvedDeadline <= 0) return;
+
+    const prevDeadline = this.session.accessExpiresAtMs || 0;
+    const significantDiff = Math.abs(prevDeadline - resolvedDeadline) > 3000;
+    if (significantDiff) {
+      this.session.accessExpiresAtMs = resolvedDeadline;
+    }
+    if (now >= resolvedDeadline) {
       this.lastExpiredInvitedPassCode = this.session.invitedPassCode;
+      this.writeExpiredInvitedPassLock(this.session.invitedPassCode, this.session.packageLabel);
       this.session.isExpired = true;
       this.session.hasPaidAccess = false;
     }
-    if (changed || this.session.isExpired) {
+    if (significantDiff || this.session.isExpired) {
       this.saveSession(this.session);
       this.notify();
     }
@@ -688,6 +775,9 @@ class SessionTimerService {
     const cleanCode = (passCode || '').trim().toUpperCase() || this.session.invitedPassCode || this.lastExpiredInvitedPassCode || '';
     this.lastExpiredWasTrial = false;
     this.lastExpiredInvitedPassCode = cleanCode || null;
+    if (cleanCode) {
+      this.writeExpiredInvitedPassLock(cleanCode, packageLabel || this.session.packageLabel);
+    }
     this.session = {
       startTime: Date.now(),
       maxDurationMinutes: 0,
@@ -708,7 +798,8 @@ class SessionTimerService {
 
   public getInvitedPassCode(): string | null {
     if (this.session.invitedPassCode) return this.session.invitedPassCode;
-    return this.lastExpiredInvitedPassCode;
+    if (this.lastExpiredInvitedPassCode) return this.lastExpiredInvitedPassCode;
+    return this.readExpiredInvitedPassLock()?.code || null;
   }
 
   public getActiveInvitedPassCode(): string | null {
@@ -721,6 +812,7 @@ class SessionTimerService {
   public revokeInvitedPassSession() {
     this.lastExpiredInvitedPassCode = null;
     this.lastExpiredWasTrial = false;
+    this.writeExpiredInvitedPassLock(null);
     this.writeStorageNumber(TRIAL_ACTIVE_UNTIL_KEY, null);
     this.session = {
       startTime: Date.now(),
@@ -747,7 +839,15 @@ class SessionTimerService {
   }
 
   public wasLastExpiredInvitedPass(): boolean {
-    return Boolean(this.session.invitedPassCode || this.lastExpiredInvitedPassCode);
+    if (ownerControl.isUnlocked()) return false;
+    if (this.session.invitedPassCode && this.session.hasPaidAccess && !this.isExpired()) {
+      return false;
+    }
+    return Boolean(
+      (this.session.invitedPassCode && this.isExpired()) ||
+        this.lastExpiredInvitedPassCode ||
+        this.readExpiredInvitedPassLock()?.code
+    );
   }
 
   public markFeedbackSubmittedForPass(passCode: string) {
@@ -794,6 +894,8 @@ class SessionTimerService {
     this.session.isExtended = true;
     this.session.hasPaidAccess = true;
     this.session.isExpired = false;
+    this.lastExpiredInvitedPassCode = null;
+    this.writeExpiredInvitedPassLock(null);
     if (packageLabel) this.session.packageLabel = packageLabel;
     this.session.lastRenewalTime = Date.now();
     this.session.version = CURRENT_VERSION;

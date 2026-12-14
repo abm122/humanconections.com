@@ -12,10 +12,18 @@ export interface SafeFetchResult<T = any> {
 }
 
 const TRANSIENT_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
-const RETRY_DELAYS_MS = [350, 800, 1500];
+const RETRY_DELAYS_MS = [450, 900, 1600, 2500];
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function pingHealthWarmup(): Promise<void> {
+  try {
+    await fetch('/api/health', { method: 'GET', cache: 'no-store' });
+  } catch {
+    // Ignore warmup ping failures
+  }
 }
 
 function looksLikeHtml(text: string, contentType: string | null): boolean {
@@ -48,7 +56,7 @@ export async function safeFetchJson<T = any>(
     fallbackError?: string;
   }
 ): Promise<SafeFetchResult<T>> {
-  const maxRetries = Math.max(0, options?.retries ?? 3);
+  const maxRetries = Math.max(0, options?.retries ?? 4);
   const fallbackError =
     options?.fallbackError ||
     'Serveren svarte med en midlertidig feil. Vent et øyeblikk og prøv igjen.';
@@ -107,6 +115,7 @@ export async function safeFetchJson<T = any>(
         };
         if (attempt < maxRetries) {
           await wait(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]);
+          await pingHealthWarmup();
           continue;
         }
         return lastResult;
@@ -161,6 +170,7 @@ export async function safeFetchJson<T = any>(
       };
       if (attempt < maxRetries) {
         await wait(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]);
+        await pingHealthWarmup();
         continue;
       }
     }

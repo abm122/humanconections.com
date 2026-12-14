@@ -37,8 +37,75 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
   ],
+  iceCandidatePoolSize: 4,
+  bundlePolicy: 'max-bundle',
+  rtcpMuxPolicy: 'require',
 };
+
+const AUDIO_RACK_ID = 'joybingo-voice-audio-rack';
+
+function ensureAudioRackContainer(): HTMLElement | null {
+  if (typeof document === 'undefined' || !document.body) return null;
+  let el = document.getElementById(AUDIO_RACK_ID);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = AUDIO_RACK_ID;
+    el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;';
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function optimizeOpusSdpForLowLatencyVoice(sdp: string | undefined): string | undefined {
+  if (!sdp) return sdp;
+  const lines = sdp.split(/\r?\n/);
+  let opusPayload: string | null = null;
+  for (const line of lines) {
+    const match = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
+    if (match) {
+      opusPayload = match[1];
+      break;
+    }
+  }
+  if (!opusPayload) return sdp;
+
+  const targetParams = 'minptime=10;useinbandfec=1;usedtx=1;stereo=0;sprop-stereo=0;maxaveragebitrate=48000';
+  let foundFmtp = false;
+  const out = lines.map((line) => {
+    if (line.startsWith(`a=fmtp:${opusPayload} `)) {
+      foundFmtp = true;
+      const existing = line.slice(`a=fmtp:${opusPayload} `.length);
+      const parts = new Map<string, string>();
+      existing.split(';').forEach((kv) => {
+        const [k, v] = kv.trim().split('=');
+        if (k && v !== undefined) parts.set(k.toLowerCase(), v);
+      });
+      parts.set('minptime', '10');
+      parts.set('useinbandfec', '1');
+      parts.set('usedtx', '1');
+      parts.set('stereo', '0');
+      parts.set('sprop-stereo', '0');
+      parts.set('maxaveragebitrate', '48000');
+      const merged = Array.from(parts.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join(';');
+      return `a=fmtp:${opusPayload} ${merged}`;
+    }
+    return line;
+  });
+
+  if (!foundFmtp) {
+    const rtpmapIdx = out.findIndex((l) => l.startsWith(`a=rtpmap:${opusPayload} `));
+    if (rtpmapIdx >= 0) {
+      out.splice(rtpmapIdx + 1, 0, `a=fmtp:${opusPayload} ${targetParams}`);
+    }
+  }
+
+  return out.join('\r\n');
+}
 
 function pickSupportedAudioMimeType(): string {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
@@ -76,6 +143,7 @@ class VoiceService {
   private localStream: MediaStream | null = null;
   private peerConnections = new Map<string, RTCPeerConnection>();
   private pendingIceCandidates = new Map<string, RTCIceCandidateInit[]>();
+  private makingOffer = new Map<string, boolean>();
   private remoteAudioEls = new Map<string, HTMLAudioElement>();
   private audioContext: AudioContext | null = null;
   private speakingMonitorTimer: ReturnType<typeof setInterval> | null = null;
@@ -83,6 +151,16 @@ class VoiceService {
 
   constructor() {
     if (typeof window !== 'undefined') {
+      const unlockRemotePlayback = () => {
+        for (const audioEl of this.remoteAudioEls.values()) {
+          if (audioEl.paused && audioEl.srcObject) {
+            void audioEl.play().catch(() => {});
+          }
+        }
+      };
+      window.addEventListener('pointerdown', unlockRemotePlayback, { passive: true });
+      window.addEventListener('keydown', unlockRemotePlayback, { passive: true });
+
       socialSocket.on('voice:room_state', (raw) => {
         if (!raw || typeof raw !== 'object') return;
         const data = raw as {
@@ -109,6 +187,27 @@ class VoiceService {
         }
         this.syncRemoteAudioMuteStates(peersList);
         this.notify();
+      });
+
+      // Fast speaking delta — updates only UI highlight in-place without tearing/reconciling WebRTC peers
+      socialSocket.on('voice:speaking', (raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const data = raw as { roomId?: string; userId?: string; isSpeaking?: boolean };
+        if (!this.isJoined || !this.activeRoomId || data.roomId !== this.activeRoomId || !data.userId) return;
+        let changed = false;
+        this.peers = this.peers.map((p) => {
+          if (p.userId === data.userId) {
+            const nextSpeaking = Boolean(data.isSpeaking) && !p.mutedByHost && !p.isSelfMuted;
+            if (p.isSpeaking !== nextSpeaking) {
+              changed = true;
+              return { ...p, isSpeaking: nextSpeaking };
+            }
+          }
+          return p;
+        });
+        if (changed) {
+          this.notify();
+        }
       });
 
       socialSocket.on('user:mute_status', (raw) => {
@@ -217,6 +316,20 @@ class VoiceService {
     }
   }
 
+  private removeRemoteAudioElement(peerId: string) {
+    const audioEl = this.remoteAudioEls.get(peerId);
+    if (audioEl) {
+      try {
+        audioEl.pause();
+        audioEl.srcObject = null;
+        audioEl.remove();
+      } catch {
+        // ignore
+      }
+      this.remoteAudioEls.delete(peerId);
+    }
+  }
+
   public async joinRoom(roomId: string, startMuted = false): Promise<boolean> {
     if (!roomId) return false;
     if (this.isJoined && this.activeRoomId === roomId) return true;
@@ -237,6 +350,9 @@ class VoiceService {
       try {
         this.localStream = await navigator.mediaDevices.getUserMedia({
           audio: {
+            channelCount: 1,
+            sampleRate: 48000,
+            sampleSize: 16,
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
@@ -285,16 +401,11 @@ class VoiceService {
     }
     this.peerConnections.clear();
     this.pendingIceCandidates.clear();
+    this.makingOffer.clear();
 
-    for (const audioEl of this.remoteAudioEls.values()) {
-      try {
-        audioEl.pause();
-        audioEl.srcObject = null;
-      } catch {
-        // ignore
-      }
+    for (const peerId of Array.from(this.remoteAudioEls.keys())) {
+      this.removeRemoteAudioElement(peerId);
     }
-    this.remoteAudioEls.clear();
 
     if (this.localStream) {
       this.localStream.getTracks().forEach((t) => {
@@ -361,6 +472,7 @@ class VoiceService {
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.35;
       source.connect(analyser);
       const data = new Uint8Array(analyser.frequencyBinCount);
 
@@ -371,9 +483,8 @@ class VoiceService {
           if (lastSent) {
             lastSent = false;
             this.isSpeaking = false;
-            socialSocket.send('voice:state_update', {
+            socialSocket.send('voice:speaking', {
               roomId: this.activeRoomId,
-              isSelfMuted: this.isSelfMuted,
               isSpeaking: false,
             });
             this.notify();
@@ -384,18 +495,17 @@ class VoiceService {
         let sum = 0;
         for (let i = 0; i < data.length; i++) sum += data[i];
         const avg = sum / data.length;
-        const speakingNow = avg > 14;
+        const speakingNow = avg > 10;
         if (speakingNow !== lastSent) {
           lastSent = speakingNow;
           this.isSpeaking = speakingNow;
-          socialSocket.send('voice:state_update', {
+          socialSocket.send('voice:speaking', {
             roomId: this.activeRoomId,
-            isSelfMuted: this.isSelfMuted,
             isSpeaking: speakingNow,
           });
           this.notify();
         }
-      }, 280);
+      }, 160);
     } catch {
       // ignore AudioContext restriction errors
     }
@@ -431,16 +541,8 @@ class VoiceService {
         }
         this.peerConnections.delete(peerId);
         this.pendingIceCandidates.delete(peerId);
-        const audioEl = this.remoteAudioEls.get(peerId);
-        if (audioEl) {
-          try {
-            audioEl.pause();
-            audioEl.srcObject = null;
-          } catch {
-            // ignore
-          }
-          this.remoteAudioEls.delete(peerId);
-        }
+        this.makingOffer.delete(peerId);
+        this.removeRemoteAudioElement(peerId);
       }
     }
 
@@ -451,8 +553,13 @@ class VoiceService {
         // Deterministic initiator: lexicographically smaller userId sends offer
         if (myId.localeCompare(peerId) < 0) {
           try {
+            this.makingOffer.set(peerId, true);
             const offer = await pc.createOffer({ offerToReceiveAudio: true });
-            await pc.setLocalDescription(offer);
+            const optimizedOffer: RTCSessionDescriptionInit = {
+              type: offer.type,
+              sdp: optimizeOpusSdpForLowLatencyVoice(offer.sdp),
+            };
+            await pc.setLocalDescription(optimizedOffer);
             if (this.activeRoomId && pc.localDescription) {
               socialSocket.send('voice:signal', {
                 roomId: this.activeRoomId,
@@ -462,6 +569,8 @@ class VoiceService {
             }
           } catch {
             // ignore negotiation race
+          } finally {
+            this.makingOffer.set(peerId, false);
           }
         }
       }
@@ -474,7 +583,19 @@ class VoiceService {
 
     if (this.localStream) {
       for (const track of this.localStream.getAudioTracks()) {
-        pc.addTrack(track, this.localStream);
+        const sender = pc.addTrack(track, this.localStream);
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) {
+            params.encodings = [{}];
+          }
+          params.encodings[0].maxBitrate = 48000;
+          params.encodings[0].priority = 'high';
+          params.encodings[0].networkPriority = 'high';
+          void sender.setParameters(params).catch(() => {});
+        } catch {
+          // unsupported in some browsers
+        }
       }
     } else {
       try {
@@ -494,7 +615,26 @@ class VoiceService {
       }
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        try {
+          pc.restartIce();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     pc.ontrack = (event) => {
+      const receiver = event.receiver as RTCRtpReceiver & { playoutDelayHint?: number };
+      if (receiver && 'playoutDelayHint' in receiver) {
+        try {
+          receiver.playoutDelayHint = 0.02;
+        } catch {
+          // ignore
+        }
+      }
+
       const [remoteStream] = event.streams;
       if (!remoteStream) return;
       let audioEl = this.remoteAudioEls.get(peerId);
@@ -502,6 +642,11 @@ class VoiceService {
         audioEl = document.createElement('audio');
         audioEl.autoplay = true;
         audioEl.setAttribute('playsinline', 'true');
+        audioEl.volume = 1.0;
+        const rack = ensureAudioRackContainer();
+        if (rack) {
+          rack.appendChild(audioEl);
+        }
         this.remoteAudioEls.set(peerId, audioEl);
       }
       audioEl.srcObject = remoteStream;
@@ -523,9 +668,32 @@ class VoiceService {
       pc = this.createPeerConnection(fromUserId);
     }
 
+    const myId = socialSocket.getProfile().id;
+    const isPolite = myId.localeCompare(fromUserId) > 0;
+
     try {
       if (signal.sdp) {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        const isOffer = signal.sdp.type === 'offer';
+        const offerCollision =
+          isOffer && (this.makingOffer.get(fromUserId) || pc.signalingState !== 'stable');
+
+        if (offerCollision && !isPolite) {
+          return;
+        }
+        if (offerCollision && isPolite) {
+          try {
+            await pc.setLocalDescription({ type: 'rollback' });
+          } catch {
+            // fallback if browser doesn't support rollback cleanly
+          }
+        }
+
+        const remoteDesc: RTCSessionDescriptionInit = {
+          type: signal.sdp.type,
+          sdp: optimizeOpusSdpForLowLatencyVoice(signal.sdp.sdp),
+        };
+        await pc.setRemoteDescription(new RTCSessionDescription(remoteDesc));
+
         const queued = this.pendingIceCandidates.get(fromUserId) || [];
         this.pendingIceCandidates.delete(fromUserId);
         for (const cand of queued) {
@@ -535,9 +703,13 @@ class VoiceService {
             // ignore
           }
         }
-        if (signal.sdp.type === 'offer') {
+        if (isOffer) {
           const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
+          const optimizedAnswer: RTCSessionDescriptionInit = {
+            type: answer.type,
+            sdp: optimizeOpusSdpForLowLatencyVoice(answer.sdp),
+          };
+          await pc.setLocalDescription(optimizedAnswer);
           if (this.activeRoomId && pc.localDescription) {
             socialSocket.send('voice:signal', {
               roomId: this.activeRoomId,
@@ -578,6 +750,9 @@ export class VoiceClipRecorder {
     this.chunks = [];
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
+        channelCount: 1,
+        sampleRate: 48000,
+        sampleSize: 16,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
@@ -586,8 +761,8 @@ export class VoiceClipRecorder {
     });
     const mimeType = pickSupportedAudioMimeType();
     const options: MediaRecorderOptions = mimeType
-      ? { mimeType, audioBitsPerSecond: 24000 }
-      : { audioBitsPerSecond: 24000 };
+      ? { mimeType, audioBitsPerSecond: 48000 }
+      : { audioBitsPerSecond: 48000 };
     try {
       this.mediaRecorder = new MediaRecorder(this.stream, options);
     } catch {

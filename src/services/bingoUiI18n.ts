@@ -64,6 +64,11 @@ export interface BingoUiTexts {
   liveActivityTitle: string;
   noUnreadAlerts: string;
   markAllRead: string;
+  playingNowForLabel: string;
+  lastBingoCalledLabel: string;
+  nextMilestoneLabel: string;
+  roundCompletedLabel: string;
+  noneYetLabel: string;
 
   // Play Screen HUD & Modals
   modeAllInOne: string;
@@ -382,6 +387,11 @@ const NB: BingoUiTexts = {
   liveActivityTitle: 'Siste hendelser & BINGO-rop',
   noUnreadAlerts: 'Ingen nye varsler ennå.',
   markAllRead: 'Merk som lest',
+  playingNowForLabel: 'Spiller nå om',
+  lastBingoCalledLabel: 'Sist ropt BINGO',
+  nextMilestoneLabel: 'Neste rekke',
+  roundCompletedLabel: 'Runde fullført — Ny runde',
+  noneYetLabel: 'Ingen ennå',
 
   modeAllInOne: 'Alt-i-ett',
   modeCallerOnly: 'Vert / Trommel',
@@ -694,6 +704,11 @@ const EN: BingoUiTexts = {
   liveActivityTitle: 'Live Alerts & BINGO Shouts',
   noUnreadAlerts: 'No new alerts yet.',
   markAllRead: 'Mark as read',
+  playingNowForLabel: 'Playing now for',
+  lastBingoCalledLabel: 'Latest BINGO shout',
+  nextMilestoneLabel: 'Next target',
+  roundCompletedLabel: 'Round complete — New round',
+  noneYetLabel: 'None yet',
 
   modeAllInOne: 'All-in-One',
   modeCallerOnly: 'Host / Drum',
@@ -1006,6 +1021,11 @@ const TI: BingoUiTexts = {
   liveActivityTitle: 'ቀጥታዊ ምልክታታትን BINGOን',
   noUnreadAlerts: 'ገና ሓድሽ ምልክታ የለን።',
   markAllRead: 'ከም ዝተነበ ምልክት ግበር',
+  playingNowForLabel: 'ሕጂ ዝጻወት ዘሎ',
+  lastBingoCalledLabel: 'ናይ መወዳእታ ዝተጸውዐ ቢንጎ',
+  nextMilestoneLabel: 'ዝቕጽል መስመር',
+  roundCompletedLabel: 'ዙር ተዛዚሙ — ሓድሽ ዙር',
+  noneYetLabel: 'ገና የለን',
 
   modeAllInOne: 'ኩሉ ብሓንሳብ',
   modeCallerOnly: 'ኣዳላዊ / ከበሮ',
@@ -1318,6 +1338,11 @@ const SV: BingoUiTexts = {
   liveActivityTitle: 'Senaste händelser & BINGO-rop',
   noUnreadAlerts: 'Inga nya aviseringar ännu.',
   markAllRead: 'Markera som läst',
+  playingNowForLabel: 'Spelar nu om',
+  lastBingoCalledLabel: 'Senaste BINGO-rop',
+  nextMilestoneLabel: 'Nästa rad',
+  roundCompletedLabel: 'Omgång klar — Ny omgång',
+  noneYetLabel: 'Ingen ännu',
 
   modeAllInOne: 'Allt-i-ett',
   modeCallerOnly: 'Värd / Trumma',
@@ -1630,6 +1655,11 @@ const DE: BingoUiTexts = {
   liveActivityTitle: 'Live-Meldungen & BINGO-Rufe',
   noUnreadAlerts: 'Noch keine neuen Meldungen.',
   markAllRead: 'Als gelesen markieren',
+  playingNowForLabel: 'Aktuelles Ziel',
+  lastBingoCalledLabel: 'Letzter BINGO-Ruf',
+  nextMilestoneLabel: 'Nächstes Ziel',
+  roundCompletedLabel: 'Runde fertig — Neue Runde',
+  noneYetLabel: 'Noch niemand',
 
   modeAllInOne: 'Alles-in-einem',
   modeCallerOnly: 'Leiter / Trommel',
@@ -1942,6 +1972,11 @@ const ES: BingoUiTexts = {
   liveActivityTitle: 'Avisos en vivo y gritos de BINGO',
   noUnreadAlerts: 'Sin avisos nuevos todavía.',
   markAllRead: 'Marcar como leído',
+  playingNowForLabel: 'Jugando ahora por',
+  lastBingoCalledLabel: 'Último BINGO cantado',
+  nextMilestoneLabel: 'Siguiente línea',
+  roundCompletedLabel: 'Ronda completada — Nueva ronda',
+  noneYetLabel: 'Ninguno aún',
 
   modeAllInOne: 'Todo en uno',
   modeCallerOnly: 'Anfitrión / Bombo',
@@ -2254,6 +2289,11 @@ const FR: BingoUiTexts = {
   liveActivityTitle: 'Alertes & Cris de BINGO',
   noUnreadAlerts: 'Aucune alerte pour le moment.',
   markAllRead: 'Tout marquer lu',
+  playingNowForLabel: 'Objectif actuel',
+  lastBingoCalledLabel: 'Dernier BINGO crié',
+  nextMilestoneLabel: 'Prochain objectif',
+  roundCompletedLabel: 'Manche terminée — Nouvelle manche',
+  noneYetLabel: 'Aucun pour le moment',
 
   modeAllInOne: 'Tout-en-un',
   modeCallerOnly: 'Animateur / Boulier',
@@ -2566,6 +2606,11 @@ const AR: BingoUiTexts = {
   liveActivityTitle: 'التنبيهات المباشرة وصيحات بينغو',
   noUnreadAlerts: 'لا توجد تنبيهات جديدة بعد.',
   markAllRead: 'تعيين كمقروء',
+  playingNowForLabel: 'نلعب الآن على',
+  lastBingoCalledLabel: 'آخر من صاح بينغو',
+  nextMilestoneLabel: 'الهدف التالي',
+  roundCompletedLabel: 'انتهت الجولة — جولة جديدة',
+  noneYetLabel: 'لا أحد بعد',
 
   modeAllInOne: 'الكل في واحد',
   modeCallerOnly: 'المنظم / السحب',

@@ -12,6 +12,7 @@ import { JOYFUL_BALLS_MAP } from '../data/prompts';
 import { MUSIC_BINGO_SONGS } from '../data/musicBingoSongs';
 import { CalledBall } from '../types/bingo';
 import { BingoTvState, remoteBingo, RowFilledAlert } from '../services/remoteBingo';
+import { BingoProgressionStrip } from './BingoProgressionStrip';
 import { firebasePersistence } from '../services/firebasePersistence';
 import { SupportedLanguage, useTranslation } from '../services/i18n';
 import {
@@ -1181,25 +1182,36 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                 />
               </div>
 
+              {/* Live Round Progression Strip: Playing now | Latest BINGO | Next tier */}
+              <BingoProgressionStrip
+                claimedMilestones={bingoTvState?.claimedMilestones || []}
+                milestoneWinners={bingoTvState?.milestoneWinners || {}}
+                milestoneClaimants={bingoTvState?.milestoneClaimants || {}}
+                lastClaim={bingoTvState?.lastClaim || null}
+                compact
+              />
+
               {/* Room-Wide Milestone Status & All Claimants for TV Audience */}
               <div dir="auto" className="p-3.5 rounded-2xl bg-black/55 border border-amber-500/30 flex flex-wrap items-center justify-center gap-2">
                 {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
                   const claimants =
                     bingoTvState?.milestoneClaimants?.[tier] ||
                     (bingoTvState?.milestoneWinners?.[tier] ? [bingoTvState.milestoneWinners[tier] as string] : []);
-                  const hasClaimants = claimants.length > 0;
+                  const isLocked =
+                    Boolean(bingoTvState?.claimedMilestones?.includes(tier)) || claimants.length > 0;
                   const label = formatMilestoneLabel(tier, lang);
                   return (
                     <span
                       key={tier}
                       className={`px-3 py-1 rounded-xl text-xs font-black border ${
-                        hasClaimants
-                          ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                        isLocked
+                          ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 opacity-85'
                           : 'bg-white/5 border-white/15 text-amber-200/75'
                       }`}
                     >
-                      {hasClaimants ? '✓' : '○'} {label}
-                      {hasClaimants
+                      {isLocked ? '🔒' : '○'}{' '}
+                      <span className={isLocked ? 'line-through' : ''}>{label}</span>
+                      {claimants.length > 0
                         ? ` (${claimants.map((n) => localizeDefaultPlayerName(n, lang)).join(', ')})`
                         : ''}
                     </span>

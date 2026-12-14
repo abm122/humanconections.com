@@ -9,6 +9,7 @@ import { monetization } from '../services/monetization';
 import { authService } from '../services/authService';
 import { freePassService } from '../services/freePassService';
 import { safeFetchJson } from '../services/safeFetch';
+import { sessionTimer } from '../services/sessionTimer';
 
 interface VippsPaymentModalProps {
   isOpen: boolean;
@@ -332,7 +333,33 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
               </div>
             </div>
 
-            {stripeStatus?.configured ? (
+            {!currentUser.isAuthenticated && onBackToAuth ? (
+              <div className="p-3.5 rounded-2xl bg-amber-950/60 border border-amber-400/50 space-y-2.5 text-xs text-amber-100">
+                <div className="font-heading font-black text-amber-200 flex items-center gap-1.5">
+                  <span>🔑</span>
+                  <span>
+                    {sessionTimer.wasLastExpiredInvitedPass()
+                      ? 'Prøvepass utløpt — Logg inn før betaling'
+                      : 'Innlogging kreves før betaling'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-100/85 leading-relaxed">
+                  For å knytte spilletiden til arrangementet ditt må du logge inn som arrangør først, og deretter fullføre betalingen.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    handleClose();
+                    onBackToAuth();
+                  }}
+                  className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-lg flex items-center justify-center gap-1.5"
+                >
+                  <span>🔑</span>
+                  <span>Logg inn nå (Betaling åpnes etterpå) ➔</span>
+                </button>
+              </div>
+            ) : stripeStatus?.configured ? (
               <>
                 {!stripeCheckoutUrl ? (
                   <button
@@ -389,22 +416,22 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
             )}
           </div>
 
-          {/* Invitert arrangør: Gratis prøvepass fra eier */}
+          {/* Invitert arrangør: Gratis engangs-prøvepass */}
           <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-950/60 via-purple-950/40 to-black/70 border border-indigo-400/40 space-y-2">
             <div className="font-heading font-black text-xs text-indigo-200 flex items-center gap-1.5">
               <span>🎟️</span>
-              <span>Invitert arrangør? Løs inn gratis prøvepass fra eier</span>
+              <span>Har du et engangs-prøvepass? Løs inn her</span>
             </div>
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={freePassCode}
                 onChange={(e) => {
-                  setFreePassCode(e.target.value.toUpperCase());
+                  setFreePassCode(e.target.value);
                   setFreePassFeedbackMsg(null);
                 }}
-                placeholder="Kode f.eks. PROVE-A8K3"
-                className="flex-1 px-3 py-2 rounded-xl bg-black/65 border border-indigo-400/40 text-xs font-mono font-bold text-amber-100 uppercase outline-none focus:border-indigo-300"
+                placeholder="Kode eller lenke (f.eks. PROVE-A8K3)"
+                className="flex-1 px-3 py-2 rounded-xl bg-black/65 border border-indigo-400/40 text-xs font-mono font-bold text-amber-100 outline-none focus:border-indigo-300"
               />
               <button
                 type="button"

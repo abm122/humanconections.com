@@ -153,7 +153,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleRedeemFreePass = async () => {
     if (!freePassCode.trim()) {
-      setFreePassError('Skriv inn prøvepass-koden du fikk av eier.');
+      setFreePassError('Skriv inn prøvepass-koden eller lim inn hele lenken.');
       return;
     }
     setFreePassLoading(true);
@@ -405,6 +405,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 </div>
               </div>
+            ) : sessionTimer.wasLastExpiredInvitedPass() ? (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-rose-950/80 via-amber-950/70 to-black/75 border-2 border-rose-400/60 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-heading font-black text-xs sm:text-sm text-rose-200 flex items-center gap-1.5">
+                    <span className="text-base">🎟️</span>
+                    <span>Prøvepasset er utløpt — Logg inn og betal for å fortsette</span>
+                  </div>
+                  <div className="text-2xs text-amber-100/85 mt-0.5 leading-snug">
+                    {currentUser.isAuthenticated
+                      ? 'Du er innlogget. Gå videre til betaling for å aktivere ny spilletid.'
+                      : 'Logg inn som arrangør nedenfor først — betaling åpnes automatisk etter innlogging.'}
+                  </div>
+                </div>
+                {onRequirePayment && currentUser.isAuthenticated && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      onClose();
+                      onRequirePayment();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-white font-black text-xs shrink-0 cursor-pointer shadow-md transition-all active:scale-95 flex items-center gap-1"
+                  >
+                    <span>Betal nå</span>
+                    <span>➔</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/60 via-amber-950/60 to-black/60 border border-emerald-500/40 flex items-center justify-between gap-3">
                 <div>
@@ -416,7 +444,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     Spilletid: 20 min prøvetid, 1 time eller 2 timer per runde (Visa, Mastercard, Pay).
                   </div>
                 </div>
-                {onRequirePayment && (
+                {onRequirePayment && currentUser.isAuthenticated && (
                   <button
                     type="button"
                     onClick={() => {
@@ -473,26 +501,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             ) : null)}
 
-          {/* Invitert arrangør: Løs inn gratis prøvepass fra eier */}
+          {/* Invitert arrangør: Løs inn gratis engangs-prøvepass */}
           {(!currentUser.isAuthenticated || currentUser.role !== 'owner') && (
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-950/60 via-purple-950/50 to-black/70 border border-indigo-400/40 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="font-heading font-black text-xs text-indigo-200 flex items-center gap-1.5">
                   <span>🎟️</span>
-                  <span>Har du fått gratis prøvepass fra eier?</span>
+                  <span>Har du fått engangs-prøvepass?</span>
                 </div>
-                <span className="text-[10px] font-bold text-indigo-300/80">1t / 2t / Kveld</span>
+                <span className="text-[10px] font-bold text-indigo-300/80">Engangsbruk</span>
               </div>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={freePassCode}
                   onChange={(e) => {
-                    setFreePassCode(e.target.value.toUpperCase());
+                    setFreePassCode(e.target.value);
                     setFreePassError(null);
                   }}
-                  placeholder="Skriv inn kode (f.eks. PROVE-A8K3)"
-                  className="flex-1 px-3 py-2 rounded-xl bg-black/65 border border-indigo-400/40 text-xs font-mono font-bold text-amber-100 uppercase outline-none focus:border-indigo-300"
+                  placeholder="Kode eller lenke (f.eks. PROVE-A8K3)"
+                  className="flex-1 px-3 py-2 rounded-xl bg-black/65 border border-indigo-400/40 text-xs font-mono font-bold text-amber-100 outline-none focus:border-indigo-300"
                 />
                 <button
                   type="button"

@@ -2182,10 +2182,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-heading font-black text-sm sm:text-base text-white tracking-wide">
-                      {isOwnerUser ? ts.ownerModeActiveTitle : ts.paidPackageActiveTitle}
+                      {isOwnerUser
+                        ? ts.ownerModeActiveTitle
+                        : sessionTimer.getActiveInvitedPassCode()
+                        ? '🎟️ Gratis prøvepass er aktivt!'
+                        : ts.paidPackageActiveTitle}
                     </span>
                     <span className="text-[11px] font-black uppercase text-emerald-300 font-mono tabular-nums">
-                      · {isOwnerUser ? ts.ownerInfiniteBadge : ts.freeFlowBadge}
+                      ·{' '}
+                      {isOwnerUser
+                        ? ts.ownerInfiniteBadge
+                        : sessionTimer.getActiveInvitedPassCode()
+                        ? 'Gratis tilgang innen tiden'
+                        : ts.freeFlowBadge}
                     </span>
                   </div>
                   <p className="text-2xs sm:text-xs text-emerald-200/90 leading-relaxed mt-1">

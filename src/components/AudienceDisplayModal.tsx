@@ -13,6 +13,7 @@ import { authService } from '../services/authService';
 import { sessionTimer } from '../services/sessionTimer';
 import { ownerControl } from '../services/ownerControl';
 import { remoteBingo, RemoteParticipant, RemoteBingoClaim, BingoTvPlayerSummary, RowFilledAlert } from '../services/remoteBingo';
+import { BingoProgressionStrip } from './BingoProgressionStrip';
 import { QuizEdition } from '../data/quizQuestions';
 import { MUSIC_BINGO_SONGS, MusicBingoSong } from '../data/musicBingoSongs';
 import { musicBingoService, MusicBingoSnapshot } from '../services/musicBingoService';
@@ -102,6 +103,13 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
   const [milestoneClaimants, setMilestoneClaimants] = useState<Partial<Record<BingoMilestone, string[]>>>(() =>
     remoteBingo.getMilestoneClaimants()
   );
+  const [claimedMilestones, setClaimedMilestones] = useState<BingoMilestone[]>(() =>
+    remoteBingo.getClaimedMilestones()
+  );
+  const [milestoneWinners, setMilestoneWinners] = useState<Partial<Record<BingoMilestone, string>>>(() =>
+    remoteBingo.getMilestoneWinners()
+  );
+  const [lastClaimInfo, setLastClaimInfo] = useState(() => remoteBingo.getLastClaim());
   const [storskjermJoinNotice, setStorskjermJoinNotice] = useState<string | null>(null);
   const [copiedTvLink, setCopiedTvLink] = useState<boolean>(false);
 
@@ -194,6 +202,9 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
       setRoundNumber(remoteBingo.getRoundNumber());
       setTvPlayersSummary([...(remoteBingo.getTvState()?.playersSummary || [])]);
       setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
+      setClaimedMilestones(remoteBingo.getClaimedMilestones());
+      setMilestoneWinners(remoteBingo.getMilestoneWinners());
+      setLastClaimInfo(remoteBingo.getLastClaim());
     });
     const unsubRowFilled = remoteBingo.onRowFilled((alert) => {
       sounds.playLineComplete();
@@ -204,9 +215,22 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
     });
     const unsubClaim = remoteBingo.onClaim((claim) => {
       setActiveClaim(claim);
+      if (Array.isArray(claim.claimedMilestones)) {
+        setClaimedMilestones(claim.claimedMilestones);
+      }
+      if (claim.milestoneWinners) {
+        setMilestoneWinners(claim.milestoneWinners);
+      }
       if (claim.milestoneClaimants) {
         setMilestoneClaimants(claim.milestoneClaimants);
       }
+      setLastClaimInfo(remoteBingo.getLastClaim() || {
+        playerName: claim.playerName,
+        pattern: claim.pattern,
+        milestone: claim.milestone || resolveBingoMilestoneFromText(claim.pattern, claim.isFullHouse),
+        isFullHouse: Boolean(claim.isFullHouse),
+        timestamp: claim.timestamp,
+      });
     });
     const unsubJoin = remoteBingo.onParticipantJoined((p, total) => {
       sounds.playPop(1.25);
@@ -221,6 +245,9 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
       setActiveClaim(null);
       setRowFilledNotice(null);
       setMilestoneClaimants({});
+      setClaimedMilestones([]);
+      setMilestoneWinners({});
+      setLastClaimInfo(null);
       setRoundNumber(remoteBingo.getRoundNumber());
     });
     const unsubMusic = musicBingoService.subscribe(() => {
@@ -825,22 +852,34 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
             )}
           </div>
 
+          {/* Live Round Progression Strip: Playing now | Latest BINGO | Next tier */}
+          <div className="pt-2 border-t border-amber-500/20">
+            <BingoProgressionStrip
+              claimedMilestones={claimedMilestones}
+              milestoneWinners={milestoneWinners}
+              milestoneClaimants={milestoneClaimants}
+              lastClaim={lastClaimInfo}
+              compact
+            />
+          </div>
+
           {/* Persistent 1., 3., & Fullbrett Row Overview Strip */}
-          <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-amber-500/20">
+          <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
             {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
               const tierLabel = formatMilestoneLabel(tier, lang);
-              const claimants = milestoneClaimants[tier] || [];
+              const claimants = milestoneClaimants[tier] || (milestoneWinners[tier] ? [milestoneWinners[tier] as string] : []);
+              const isLocked = claimedMilestones.includes(tier) || claimants.length > 0;
               return (
                 <div
                   key={tier}
                   className={`px-2.5 py-1.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-1.5 ${
-                    claimants.length > 0
-                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-100'
+                    isLocked
+                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-100 opacity-85'
                       : 'bg-black/40 border-white/10 text-amber-200/75'
                   }`}
                 >
-                  <span className="font-heading font-black flex items-center gap-1">
-                    <span>{tier === 'fullbrett' ? '🏆' : '🎯'}</span>
+                  <span className={`font-heading font-black flex items-center gap-1 ${isLocked ? 'line-through' : ''}`}>
+                    <span>{isLocked ? '🔒' : tier === 'fullbrett' ? '🏆' : '🎯'}</span>
                     <span>{tierLabel}</span>
                   </span>
                   <span className="text-[11px] font-bold truncate max-w-[200px]">

@@ -161,6 +161,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   const [passMaxUses, setPassMaxUses] = useState<number>(1);
   const [creatingPass, setCreatingPass] = useState<boolean>(false);
   const [copiedPassCode, setCopiedPassCode] = useState<string | null>(null);
+  const [lastCreatedPass, setLastCreatedPass] = useState<FreePassRecord | null>(null);
 
   const loadFreePassesAndFeedback = React.useCallback(async () => {
     if (!ownerControl.isUnlocked()) return;
@@ -2287,13 +2288,13 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                   </div>
                   <div>
                     <label className="text-2xs font-bold text-amber-300 uppercase tracking-wider block mb-1">
-                      Invitert arrangørnavn (valgfritt)
+                      Invitert arrangørnavn (valgfritt · aldri eierdetaljer)
                     </label>
                     <input
                       type="text"
                       value={passOrganizerName}
                       onChange={(e) => setPassOrganizerName(e.target.value)}
-                      placeholder="F.eks. Kari Nordmann"
+                      placeholder="La stå tom for anonym engangslenke"
                       className="w-full px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/30 text-xs text-amber-100 outline-none focus:border-indigo-400"
                     />
                   </div>
@@ -2311,7 +2312,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                   </div>
                   <div>
                     <label className="text-2xs font-bold text-amber-300 uppercase tracking-wider block mb-1">
-                      Antall arrangører som kan aktivere koden
+                      Antall engangs-bruk (standard 1)
                     </label>
                     <input
                       type="number"
@@ -2353,12 +2354,15 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                         maxUses: passMaxUses,
                       });
                       setFreePasses(res.passes);
+                      setLastCreatedPass(res.pass);
                       setPassEventTitle('');
                       setPassOrganizerName('');
                       setPassCustomCode('');
                       setPassMaxUses(1);
+                      const generatedUrl = freePassService.buildInviteUrl(res.pass.code, res.pass.inviteToken);
+                      await navigator.clipboard?.writeText(generatedUrl).catch(() => {});
                       sounds.playBingoWin();
-                      showToast(`Prøvepass ${res.pass.code} opprettet! Kopier lenken eller meldingen nedenfor.`);
+                      showToast(`Engangs-prøvepass ${res.pass.code} opprettet & lenke kopiert!`);
                     } catch (err: any) {
                       setFreePassesError(err?.message || 'Kunne ikke opprette prøvepass.');
                     } finally {
@@ -2369,6 +2373,57 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                 >
                   {creatingPass ? 'Oppretter prøvepass...' : '🎟️ Lag gratis prøvepass & delingslenke nå'}
                 </button>
+
+                {lastCreatedPass && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-950/60 border-2 border-emerald-400/70 space-y-2.5 animate-fadeIn">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-black text-emerald-200 flex items-center gap-1.5">
+                        <span>✅</span>
+                        <span>Engangs-prøvepass klart ({lastCreatedPass.code})</span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 text-[10px] font-bold">
+                        Uten eierdetaljer · Krever innlogging & betaling etter utløpt tid
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      readOnly
+                      value={freePassService.buildInviteUrl(lastCreatedPass.code, lastCreatedPass.inviteToken)}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="w-full px-3 py-2 rounded-xl bg-black/75 border border-emerald-400/40 text-[11px] font-mono text-emerald-100 outline-none"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          sounds.playClick();
+                          const url = freePassService.buildInviteUrl(lastCreatedPass.code, lastCreatedPass.inviteToken);
+                          await navigator.clipboard?.writeText(url).catch(() => {});
+                          setCopiedPassCode(`${lastCreatedPass.code}-url`);
+                          showToast(`Lenke for ${lastCreatedPass.code} kopiert!`);
+                          setTimeout(() => setCopiedPassCode(null), 2500);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs cursor-pointer"
+                      >
+                        {copiedPassCode === `${lastCreatedPass.code}-url` ? '✓ Lenke kopiert' : '🔗 Kopier lenke'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          sounds.playClick();
+                          const msg = freePassService.buildInviteMessage(lastCreatedPass);
+                          await navigator.clipboard?.writeText(msg).catch(() => {});
+                          setCopiedPassCode(`${lastCreatedPass.code}-msg`);
+                          showToast(`Invitasjonstekst for ${lastCreatedPass.code} kopiert!`);
+                          setTimeout(() => setCopiedPassCode(null), 2500);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-indigo-500/35 hover:bg-indigo-500/50 border border-indigo-400/50 text-indigo-100 font-bold text-xs cursor-pointer"
+                      >
+                        {copiedPassCode === `${lastCreatedPass.code}-msg` ? '✓ Melding kopiert' : '📋 Kopier invitasjonstekst'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Utstedte prøvepass */}
@@ -2454,7 +2509,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                               type="button"
                               onClick={async () => {
                                 sounds.playClick();
-                                const url = freePassService.buildInviteUrl(p.code);
+                                const url = freePassService.buildInviteUrl(p.code, p.inviteToken);
                                 await navigator.clipboard.writeText(url).catch(() => {});
                                 setCopiedPassCode(`${p.code}-url`);
                                 showToast(`Invitasjonslenke for ${p.code} kopiert!`);
@@ -2504,6 +2559,9 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
                                 try {
                                   const updated = await freePassService.deletePass(p.code);
                                   setFreePasses(updated);
+                                  if (lastCreatedPass?.code === p.code) {
+                                    setLastCreatedPass(null);
+                                  }
                                   showToast(`Prøvepass ${p.code} slettet.`);
                                 } catch (err: any) {
                                   showToast(err?.message || 'Kunne ikke slette prøvepass.');

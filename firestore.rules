@@ -395,8 +395,9 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'roomCode', 'ownerUid', 'hostName', 'activeGame', 'hasBingo', 'hasQuiz',
-        'edition', 'calledBallNumbers', 'playersSummary', 'quizState', 'showCodeOnScreen',
-        'expiresAtMs', 'createdAt', 'updatedAt'
+        'edition', 'calledBallNumbers', 'playersSummary', 'roundNumber',
+        'claimedMilestones', 'milestoneWinners', 'milestoneClaimants', 'lastClaim',
+        'quizState', 'showCodeOnScreen', 'expiresAtMs', 'createdAt', 'updatedAt'
       ]) &&
       isValidRoomCode(data.roomCode) &&
       data.roomCode == roomCode &&
@@ -415,6 +416,15 @@ service cloud.firestore {
         data.calledBallNumbers[0] <= 75
       )) &&
       (!('playersSummary' in data) || (data.playersSummary is list && data.playersSummary.size() <= 50)) &&
+      (!('roundNumber' in data) || (data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 10000)) &&
+      (!('claimedMilestones' in data) || (
+        data.claimedMilestones is list &&
+        data.claimedMilestones.size() <= 3 &&
+        (data.claimedMilestones.size() == 0 || data.claimedMilestones[0] in ['line1', 'line3', 'fullbrett'])
+      )) &&
+      (!('milestoneWinners' in data) || (data.milestoneWinners is map && data.milestoneWinners.size() <= 3)) &&
+      (!('milestoneClaimants' in data) || (data.milestoneClaimants is map && data.milestoneClaimants.size() <= 3)) &&
+      (!('lastClaim' in data) || (data.lastClaim is map && data.lastClaim.size() <= 12)) &&
       (!('quizState' in data) || (data.quizState is map && data.quizState.size() <= 20)) &&
       data.showCodeOnScreen is bool &&
       isNonNegNumber(data.expiresAtMs) &&
@@ -438,8 +448,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'hostName', 'activeGame', 'hasBingo', 'hasQuiz', 'edition',
-          'calledBallNumbers', 'playersSummary', 'quizState', 'showCodeOnScreen',
-          'expiresAtMs', 'updatedAt'
+          'calledBallNumbers', 'playersSummary', 'roundNumber',
+          'claimedMilestones', 'milestoneWinners', 'milestoneClaimants', 'lastClaim',
+          'quizState', 'showCodeOnScreen', 'expiresAtMs', 'updatedAt'
         ]);
       allow delete: if (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid)) &&
         isValidRoomCode(roomCode);

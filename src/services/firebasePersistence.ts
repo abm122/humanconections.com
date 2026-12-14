@@ -533,6 +533,11 @@ class FirebasePersistenceService {
     edition?: 'adult' | 'family' | 'christmas' | 'senior';
     calledBallNumbers?: number[];
     playersSummary?: Array<{ name: string; linesCompleted: number; hasBingo: boolean }>;
+    roundNumber?: number;
+    claimedMilestones?: Array<'line1' | 'line3' | 'fullbrett'>;
+    milestoneWinners?: Partial<Record<'line1' | 'line3' | 'fullbrett', string>>;
+    milestoneClaimants?: Partial<Record<'line1' | 'line3' | 'fullbrett', string[]>>;
+    lastClaim?: Record<string, unknown> | null;
     quizState?: Record<string, unknown> | null;
     showCodeOnScreen?: boolean;
     ttlMs?: number;
@@ -566,6 +571,33 @@ class FirebasePersistenceService {
         }))
       : undefined;
 
+    const cleanRound = Math.max(1, Math.min(10000, Math.trunc(Number(params.roundNumber) || 1)));
+    const cleanClaimed = Array.from(
+      new Set(
+        (Array.isArray(params.claimedMilestones) ? params.claimedMilestones : []).filter(
+          (m): m is 'line1' | 'line3' | 'fullbrett' => m === 'line1' || m === 'line3' || m === 'fullbrett'
+        )
+      )
+    ).slice(0, 3);
+    const cleanWinners: Record<string, string> = {};
+    if (params.milestoneWinners && typeof params.milestoneWinners === 'object') {
+      (['line1', 'line3', 'fullbrett'] as const).forEach((k) => {
+        const val = params.milestoneWinners?.[k];
+        if (typeof val === 'string' && val.trim()) {
+          cleanWinners[k] = val.trim().slice(0, 50);
+        }
+      });
+    }
+    const cleanClaimants: Record<string, string[]> = {};
+    if (params.milestoneClaimants && typeof params.milestoneClaimants === 'object') {
+      (['line1', 'line3', 'fullbrett'] as const).forEach((k) => {
+        const arr = params.milestoneClaimants?.[k];
+        if (Array.isArray(arr) && arr.length > 0) {
+          cleanClaimants[k] = arr.slice(0, 20).map((n) => String(n || '').trim().slice(0, 50)).filter(Boolean);
+        }
+      });
+    }
+
     const ref = doc(db, 'activeRooms', cleanCode);
     try {
       const existingSnap = await getDoc(ref);
@@ -576,12 +608,25 @@ class FirebasePersistenceService {
         hasQuiz: Boolean(params.hasQuiz ?? true),
         edition,
         calledBallNumbers: cleanBalls,
+        roundNumber: cleanRound,
+        claimedMilestones: cleanClaimed,
+        milestoneWinners: cleanWinners,
+        milestoneClaimants: cleanClaimants,
         showCodeOnScreen: Boolean(params.showCodeOnScreen ?? true),
         expiresAtMs,
         updatedAt: serverTimestamp(),
       };
       if (cleanSummary) {
         baseFields.playersSummary = cleanSummary;
+      }
+      if (params.lastClaim && typeof params.lastClaim === 'object') {
+        baseFields.lastClaim = {
+          playerName: String(params.lastClaim.playerName || '').slice(0, 50),
+          pattern: String(params.lastClaim.pattern || '').slice(0, 40),
+          milestone: String(params.lastClaim.milestone || 'line1').slice(0, 20),
+          isFullHouse: Boolean(params.lastClaim.isFullHouse),
+          timestamp: Number(params.lastClaim.timestamp) || Date.now(),
+        };
       }
       if (params.quizState && typeof params.quizState === 'object') {
         baseFields.quizState = params.quizState;
@@ -631,6 +676,17 @@ class FirebasePersistenceService {
       linesCompleted: number;
       hasBingo: boolean;
     }>;
+    roundNumber?: number;
+    claimedMilestones?: Array<'line1' | 'line3' | 'fullbrett'>;
+    milestoneWinners?: Partial<Record<'line1' | 'line3' | 'fullbrett', string>>;
+    milestoneClaimants?: Partial<Record<'line1' | 'line3' | 'fullbrett', string[]>>;
+    lastClaim?: {
+      playerName: string;
+      pattern: string;
+      milestone?: 'line1' | 'line3' | 'fullbrett';
+      isFullHouse?: boolean;
+      timestamp: number;
+    } | null;
     quizState?: Record<string, unknown> | null;
     showCodeOnScreen: boolean;
     expiresAtMs: number;
@@ -668,6 +724,17 @@ class FirebasePersistenceService {
           ? d.calledBallNumbers.map((n: unknown) => Math.trunc(Number(n))).filter((n: number) => n >= 1 && n <= 75)
           : [],
         playersSummary: Array.isArray(d.playersSummary) ? d.playersSummary : undefined,
+        roundNumber: typeof d.roundNumber === 'number' && d.roundNumber > 0 ? d.roundNumber : 1,
+        claimedMilestones: Array.isArray(d.claimedMilestones)
+          ? d.claimedMilestones.filter(
+              (m: unknown): m is 'line1' | 'line3' | 'fullbrett' => m === 'line1' || m === 'line3' || m === 'fullbrett'
+            )
+          : [],
+        milestoneWinners:
+          d.milestoneWinners && typeof d.milestoneWinners === 'object' ? d.milestoneWinners : {},
+        milestoneClaimants:
+          d.milestoneClaimants && typeof d.milestoneClaimants === 'object' ? d.milestoneClaimants : {},
+        lastClaim: d.lastClaim && typeof d.lastClaim === 'object' ? d.lastClaim : null,
         quizState: d.quizState && typeof d.quizState === 'object' ? d.quizState : null,
         showCodeOnScreen: d.showCodeOnScreen !== false,
         expiresAtMs,
@@ -695,6 +762,17 @@ class FirebasePersistenceService {
         linesCompleted: number;
         hasBingo: boolean;
       }>;
+      roundNumber?: number;
+      claimedMilestones?: Array<'line1' | 'line3' | 'fullbrett'>;
+      milestoneWinners?: Partial<Record<'line1' | 'line3' | 'fullbrett', string>>;
+      milestoneClaimants?: Partial<Record<'line1' | 'line3' | 'fullbrett', string[]>>;
+      lastClaim?: {
+        playerName: string;
+        pattern: string;
+        milestone?: 'line1' | 'line3' | 'fullbrett';
+        isFullHouse?: boolean;
+        timestamp: number;
+      } | null;
       quizState?: Record<string, unknown> | null;
       showCodeOnScreen: boolean;
       expiresAtMs: number;
@@ -735,6 +813,17 @@ class FirebasePersistenceService {
             ? d.calledBallNumbers.map((n: unknown) => Math.trunc(Number(n))).filter((n: number) => n >= 1 && n <= 75)
             : [],
           playersSummary: Array.isArray(d.playersSummary) ? d.playersSummary : undefined,
+          roundNumber: typeof d.roundNumber === 'number' && d.roundNumber > 0 ? d.roundNumber : 1,
+          claimedMilestones: Array.isArray(d.claimedMilestones)
+            ? d.claimedMilestones.filter(
+                (m: unknown): m is 'line1' | 'line3' | 'fullbrett' => m === 'line1' || m === 'line3' || m === 'fullbrett'
+              )
+            : [],
+          milestoneWinners:
+            d.milestoneWinners && typeof d.milestoneWinners === 'object' ? d.milestoneWinners : {},
+          milestoneClaimants:
+            d.milestoneClaimants && typeof d.milestoneClaimants === 'object' ? d.milestoneClaimants : {},
+          lastClaim: d.lastClaim && typeof d.lastClaim === 'object' ? d.lastClaim : null,
           quizState: d.quizState && typeof d.quizState === 'object' ? d.quizState : null,
           showCodeOnScreen: d.showCodeOnScreen !== false,
           expiresAtMs,

@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { sounds } from '../audio/soundEngine';
 import { sessionTimer } from '../services/sessionTimer';
 import { monetization } from '../services/monetization';
+import { authService } from '../services/authService';
 
 interface EventTimeoutModalProps {
   isOpen: boolean;
@@ -57,6 +58,8 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
   const isInvitedPassFinished = sessionTimer.wasLastExpiredInvitedPass();
   const invitedPassCode = sessionTimer.getInvitedPassCode();
   const alreadySubmittedFeedback = sessionTimer.hasSubmittedFeedbackForPass(invitedPassCode);
+  const currentUser = authService.getCurrentUser();
+  const isLoggedIn = currentUser.isAuthenticated && currentUser.role !== 'owner';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fadeIn">
@@ -79,21 +82,21 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
           </div>
           <h2 className="font-heading font-black text-2xl text-amber-200">
             {isInvitedPassFinished
-              ? 'Prøvetiden er utløpt — Betaling kreves'
+              ? 'Prøvetiden er utløpt — Innlogging & Betaling kreves'
               : isTrialFinished
               ? '10 minutter gratis prøvespill er fullført!'
               : 'Pakketiden er utløpt'}
           </h2>
           <span className="px-3 py-0.5 rounded-full text-xs font-bold mt-1 bg-rose-500/30 text-rose-200">
             {isInvitedPassFinished
-              ? 'Gratis prøvepass fullført · Krever betaling for videre bruk'
+              ? 'Engangs-prøvepass fullført · Krever innlogging og betaling'
               : isTrialFinished
               ? '30 min pause før neste gratis prøvetid på denne enheten'
               : 'Automatisk utlogging utført'}
           </span>
           <p className="text-xs text-amber-100/90 mt-2 max-w-md leading-relaxed">
             {isInvitedPassFinished
-              ? 'Den tildelte tiden for dette prøvepasset er nå utløpt. For å fortsette å arrangere Bingo, Quiz eller Memory må du kjøpe en spilletidspakke nedenfor (Visa, Mastercard, Apple Pay eller Google Pay).'
+              ? 'Den tildelte tiden for dette engangs-prøvepasset er nå utløpt. For å fortsette å arrangere Bingo, Quiz eller Memory må du logge inn og kjøpe en spilletidspakke (Visa, Mastercard, Apple Pay eller Google Pay).'
               : isTrialFinished
               ? 'De 10 minuttene med gratis prøvespill er fullført. Du må vente 30 minutter på denne enheten for å få 10 minutter gratis prøvetid igjen — eller kjøpe spilletid med én gang med Visa, Mastercard, Apple Pay eller Google Pay.'
               : 'Den betalte spilletiden for arrangementet er over, og du er logget ut automatisk. For å spille videre i Bingo eller Quiz må du logge inn på nytt og betale en ny spilletidspakke med Visa, Mastercard, Apple Pay eller Google Pay.'}
@@ -126,7 +129,7 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
                   <span>
                     {alreadySubmittedFeedback
                       ? 'Takk! Tilbakemelding mottatt'
-                      : 'Gi din tilbakemelding til eier'}
+                      : 'Gi tilbakemelding på prøveøkten'}
                   </span>
                 </div>
                 <div className="text-xs text-emerald-100/80 mt-0.5">
@@ -148,7 +151,7 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
             </div>
           )}
 
-          {/* Mandatory Real Stripe Payment */}
+          {/* Mandatory Login + Real Stripe Payment */}
           {onOpenVippsPayment && (
             <div className="p-4 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div>
@@ -156,7 +159,9 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
                   <span className="text-base">💳</span>
                   <span>
                     {isInvitedPassFinished
-                      ? 'Betal for videre spilletid (Stripe)'
+                      ? isLoggedIn
+                        ? 'Betal for videre spilletid (Stripe)'
+                        : 'Logg inn & Betal for videre spilletid (Stripe)'
                       : 'Logg inn & Betal ny spilletid (Stripe)'}
                   </span>
                 </div>
@@ -174,7 +179,9 @@ export const EventTimeoutModal: React.FC<EventTimeoutModalProps> = ({
                 }}
                 className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-white font-black text-xs cursor-pointer shadow-lg transition-all shrink-0 flex items-center justify-center gap-1.5"
               >
-                <span>{isInvitedPassFinished ? 'Betal for spilletid nå ➔' : 'Logg inn & Betal ➔'}</span>
+                <span>
+                  {isInvitedPassFinished && isLoggedIn ? 'Betal for spilletid nå ➔' : 'Logg inn & Betal nå ➔'}
+                </span>
               </button>
             </div>
           )}

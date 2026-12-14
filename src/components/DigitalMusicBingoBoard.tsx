@@ -75,11 +75,17 @@ export const DigitalMusicBingoBoard: React.FC<DigitalMusicBingoBoardProps> = ({
     };
   }, [roomCode, lang, ui.musicNewRoundNotice]);
 
-  // Reset board automatically when roundNumber changes via polling or WS
+  const prevRoundRef = React.useRef<number>(snap.roundNumber);
+  // Reset board ONLY when roundNumber genuinely increments (not on initial state hydration)
   useEffect(() => {
-    setMarkedIds(new Set());
-    setClaimSent(null);
-    setClaimError(null);
+    if (snap.roundNumber > prevRoundRef.current) {
+      prevRoundRef.current = snap.roundNumber;
+      setMarkedIds(new Set());
+      setClaimSent(null);
+      setClaimError(null);
+    } else {
+      prevRoundRef.current = snap.roundNumber;
+    }
   }, [snap.roundNumber]);
 
   const cardData = useMemo(() => generateMusicBingoCard(cardSeed, snap.roundNumber), [cardSeed, snap.roundNumber]);
@@ -275,11 +281,11 @@ export const DigitalMusicBingoBoard: React.FC<DigitalMusicBingoBoardProps> = ({
                   key={tier}
                   className={`px-2 py-0.5 rounded-lg text-[11px] font-black border ${
                     taken
-                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                      : 'bg-white/5 border-white/15 text-amber-200/75'
+                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-200/80 opacity-75 select-none'
+                      : 'bg-white/5 border-white/15 text-amber-200/85'
                   }`}
                 >
-                  {taken ? '✓' : '•'} {label}
+                  {taken ? '🔒' : '🎯'} <span className={taken ? 'line-through decoration-emerald-400/60' : ''}>{label}</span>
                   {winner ? ` (${winner})` : taken ? ` · ${ui.claimedBy}` : ''}
                 </span>
               );
@@ -294,11 +300,13 @@ export const DigitalMusicBingoBoard: React.FC<DigitalMusicBingoBoardProps> = ({
           className={`min-h-[48px] px-5 py-2.5 rounded-2xl font-black text-sm sm:text-base shadow-xl transition-all ${
             eligibleMusicClaim
               ? 'bg-gradient-to-r from-emerald-400 via-amber-300 to-rose-400 text-slate-950 ring-2 ring-white animate-pulse cursor-pointer'
-              : 'bg-white/10 border border-amber-500/30 text-amber-200/50 cursor-not-allowed'
+              : 'bg-white/10 border border-amber-500/30 text-amber-200/50 cursor-not-allowed opacity-65'
           }`}
         >
           {eligibleMusicClaim
             ? `📣 ${eligibleMusicClaim.label} 🎵`
+            : claimedMilestones.includes('fullbrett')
+            ? `🏆 ${ui.allMilestonesWon}`
             : claimedMilestones.includes('line3')
             ? `🔒 ${ui.milestoneFullbrett}`
             : claimedMilestones.includes('line1')

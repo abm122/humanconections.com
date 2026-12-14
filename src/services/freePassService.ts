@@ -6,6 +6,7 @@
 import { authService } from './authService';
 import { firebasePersistence, isAuthorizedFirebaseAdmin } from './firebasePersistence';
 import { ownerControl } from './ownerControl';
+import { quizService } from './quizService';
 import { remoteBingo } from './remoteBingo';
 import { safeFetchJson, SafeFetchResult } from './safeFetch';
 import { sessionTimer } from './sessionTimer';
@@ -32,6 +33,7 @@ export interface FreePassRecord {
   firstActivatedAt?: number;
   accessExpiresAtMs?: number;
   redemptions: FreePassRedemption[];
+  inviteToken?: string;
 }
 
 export class FreePassRedeemError extends Error {
@@ -66,6 +68,7 @@ export interface OrganizerFeedbackRecord {
 }
 
 const DEVICE_ID_KEY = 'joypulse_free_pass_device_id';
+const ACTIVE_PASS_SIGNED_TOKEN_KEY = 'joypulse_active_invited_pass_tp';
 
 function getOrCreateDeviceId(): string {
   try {
@@ -81,15 +84,89 @@ function getOrCreateDeviceId(): string {
   }
 }
 
+function readStoredPassSignedToken(): string {
+  try {
+    if (typeof window === 'undefined') return '';
+    return localStorage.getItem(ACTIVE_PASS_SIGNED_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredPassSignedToken(token: string | null) {
+  try {
+    if (typeof window === 'undefined') return;
+    if (!token) {
+      localStorage.removeItem(ACTIVE_PASS_SIGNED_TOKEN_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_PASS_SIGNED_TOKEN_KEY, token);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function parsePassCodeAndToken(
+  rawInput: string,
+  explicitSignedToken?: string
+): { code: string; signedToken: string } {
+  const trimmed = (rawInput || '').trim();
+  let code = trimmed;
+  let signedToken = (explicitSignedToken || '').trim();
+
+  if (trimmed.includes('provepass=') || trimmed.includes('pass=') || /^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsedUrl = /^https?:\/\//i.test(trimmed)
+        ? new URL(trimmed)
+        : new URL(trimmed.startsWith('?') ? `https://local.app/${trimmed}` : `https://local.app/?${trimmed}`);
+      const urlCode = (parsedUrl.searchParams.get('provepass') || parsedUrl.searchParams.get('pass') || '').trim();
+      const urlToken = (parsedUrl.searchParams.get('tp') || '').trim();
+      if (urlCode) code = urlCode;
+      if (!signedToken && urlToken) signedToken = urlToken;
+    } catch {
+      // Fall back to direct code string
+    }
+  }
+
+  return {
+    code: code.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24),
+    signedToken,
+  };
+}
+
+function sanitizeInvitedOrganizerName(rawName: string | undefined): string {
+  const clean = (rawName || '').trim();
+  if (!clean) return '';
+  if (
+    /eier/i.test(clean) ||
+    /admin/i.test(clean) ||
+    clean.toLowerCase().includes('adhanom3@gmail.com')
+  ) {
+    return '';
+  }
+  return clean;
+}
+
 async function callOwnerFreePassApi<T extends { success?: boolean; error?: string }>(
   url: string,
   extraBody: Record<string, unknown>,
   fallbackError: string
 ): Promise<SafeFetchResult<T>> {
   let token = await ownerControl.ensureServerOwnerToken();
+  let idToken = isAuthorizedFirebaseAdmin(auth.currentUser)
+    ? await firebasePersistence.getIdToken()
+    : null;
+  const unlockedPin = ownerControl.isUnlocked()
+    ? (ownerControl.getProfile().pin || '').trim()
+    : '';
+
+  const buildHeaders = (bearer: string | null): Record<string, string> =>
+    bearer ? { Authorization: `Bearer ${bearer}` } : {};
+
   const buildBody = (tok: string | null) =>
     JSON.stringify({
       ...(tok ? { ownerToken: tok } : {}),
+      ...(unlockedPin ? { pin: unlockedPin } : {}),
       ...extraBody,
     });
 
@@ -97,22 +174,28 @@ async function callOwnerFreePassApi<T extends { success?: boolean; error?: strin
     url,
     {
       method: 'POST',
+      headers: buildHeaders(idToken),
       body: buildBody(token),
     },
-    { retries: 3, fallbackError }
+    { retries: 4, fallbackError }
   );
 
   if (result.status === 403 && ownerControl.isUnlocked()) {
     const refreshedToken = await ownerControl.ensureServerOwnerToken(true);
-    if (refreshedToken && refreshedToken !== token) {
-      token = refreshedToken;
+    const refreshedIdToken = isAuthorizedFirebaseAdmin(auth.currentUser)
+      ? await firebasePersistence.getIdToken()
+      : idToken;
+    if (refreshedToken || (refreshedIdToken && refreshedIdToken !== idToken)) {
+      token = refreshedToken || token;
+      idToken = refreshedIdToken;
       result = await safeFetchJson<T>(
         url,
         {
           method: 'POST',
+          headers: buildHeaders(idToken),
           body: buildBody(token),
         },
-        { retries: 2, fallbackError }
+        { retries: 3, fallbackError }
       );
     }
   }
@@ -121,16 +204,23 @@ async function callOwnerFreePassApi<T extends { success?: boolean; error?: strin
 }
 
 class FreePassService {
-  public buildInviteUrl(code: string): string {
-    if (typeof window === 'undefined') return `?provepass=${encodeURIComponent(code)}`;
-    return `${window.location.origin}/?provepass=${encodeURIComponent(code)}`;
+  public buildInviteUrl(code: string, inviteToken?: string): string {
+    const baseQuery = `?provepass=${encodeURIComponent(code)}${
+      inviteToken ? `&tp=${encodeURIComponent(inviteToken)}` : ''
+    }`;
+    if (typeof window === 'undefined') return baseQuery;
+    return `${window.location.origin}/${baseQuery}`;
   }
 
-  public buildInviteMessage(pass: Pick<FreePassRecord, 'code' | 'label' | 'eventTitle' | 'organizerName'>): string {
-    const link = this.buildInviteUrl(pass.code);
-    const greeting = pass.organizerName ? `Hei ${pass.organizerName}!` : 'Hei!';
+  public buildInviteMessage(
+    pass: Pick<FreePassRecord, 'code' | 'label' | 'eventTitle' | 'organizerName' | 'maxUses' | 'inviteToken'>
+  ): string {
+    const link = this.buildInviteUrl(pass.code, pass.inviteToken);
+    const safeInvitee = sanitizeInvitedOrganizerName(pass.organizerName);
+    const greeting = safeInvitee ? `Hei ${safeInvitee}!` : 'Hei!';
     const eventNote = pass.eventTitle ? ` til "${pass.eventTitle}"` : '';
-    return `${greeting} Her er et gratis prøvepass (${pass.label})${eventNote} slik at du kan teste alle spillene i Injoy Together som arrangør – mot at du sender en kort tilbakemelding etterpå:\n\n🔗 Åpne direkte med denne lenken:\n${link}\n\n🔑 Eller skriv inn prøvepass-koden i appen: ${pass.code}`;
+    const singleUseHint = Number(pass.maxUses) <= 1 ? 'engangs-prøvepass' : 'prøvepass';
+    return `${greeting} Her er et gratis ${singleUseHint} (${pass.label})${eventNote} slik at du kan teste alle spillene i Injoy Together som arrangør:\n\n🔗 Åpne direkte med denne lenken:\n${link}\n\n🔑 Eller skriv inn koden i appen: ${pass.code}\n\n⏱️ Når den tildelte prøvetiden er utløpt, kreves innlogging og betaling for videre bruk.`;
   }
 
   public async listPassesAndFeedback(): Promise<{
@@ -206,6 +296,10 @@ class FreePassService {
     customCode?: string;
     validDays?: number;
   }): Promise<{ pass: FreePassRecord; passes: FreePassRecord[] }> {
+    const cleanParams = {
+      ...params,
+      organizerName: sanitizeInvitedOrganizerName(params.organizerName),
+    };
     const res = await callOwnerFreePassApi<{
       success?: boolean;
       error?: string;
@@ -213,7 +307,7 @@ class FreePassService {
       passes?: FreePassRecord[];
     }>(
       '/api/owner/free-passes/create',
-      { ...params },
+      cleanParams,
       'Kunne ikke opprette prøvepass.'
     );
     const data = res.data;
@@ -231,7 +325,7 @@ class FreePassService {
 
     return {
       pass: data.pass,
-      passes: Array.isArray(data.passes) ? data.passes : [],
+      passes: Array.isArray(data.passes) ? data.passes : [data.pass],
     };
   }
 
@@ -286,7 +380,8 @@ class FreePassService {
 
   public async redeemPass(
     rawCode: string,
-    organizerName?: string
+    organizerName?: string,
+    explicitSignedToken?: string
   ): Promise<{
     code: string;
     label: string;
@@ -295,13 +390,14 @@ class FreePassService {
     eventTitle: string;
     organizerName: string;
   }> {
-    const cleanCode = (rawCode || '').trim().toUpperCase();
+    const { code: cleanCode, signedToken } = parsePassCodeAndToken(rawCode, explicitSignedToken);
     if (!cleanCode) {
       throw new FreePassRedeemError('Skriv inn en prøvepass-kode først.');
     }
 
-    // Prøvepass-økter skal aldri arve eier-/admin-tilgang fra annen fane eller Google-økt
+    // Prøvepass-økter skal aldri arve eier-/admin-tilgang eller eierdetaljer fra annen fane eller Google-økt
     ownerControl.suppressAutoUnlockForTrialPass();
+    const safeInputName = sanitizeInvitedOrganizerName(organizerName);
 
     const res = await safeFetchJson<{
       success?: boolean;
@@ -309,11 +405,14 @@ class FreePassService {
       reason?: string;
       requiresPayment?: boolean;
       passLabel?: string;
+      serverNowMs?: number;
       pass?: {
         code: string;
         label: string;
         durationMinutes: number;
         accessExpiresAtMs?: number;
+        remainingMs?: number;
+        serverNowMs?: number;
         eventTitle: string;
         organizerName: string;
       };
@@ -323,12 +422,13 @@ class FreePassService {
         method: 'POST',
         body: JSON.stringify({
           code: cleanCode,
-          organizerName: (organizerName || '').trim(),
+          organizerName: safeInputName,
           deviceId: getOrCreateDeviceId(),
+          ...(signedToken ? { signedToken } : {}),
         }),
       },
       {
-        retries: 3,
+        retries: 4,
         fallbackError:
           'Kunne ikke aktivere prøvepasset akkurat nå (midlertidig serverrespons). Prøv igjen om et øyeblikk.',
       }
@@ -375,29 +475,49 @@ class FreePassService {
     }
 
     const pass = data.pass;
+    if (signedToken) {
+      writeStoredPassSignedToken(signedToken);
+    }
+    const resolvedRemainingMs =
+      typeof pass.remainingMs === 'number' && Number.isFinite(pass.remainingMs)
+        ? pass.remainingMs
+        : typeof pass.accessExpiresAtMs === 'number' && typeof (pass.serverNowMs ?? data.serverNowMs) === 'number'
+        ? Math.max(0, pass.accessExpiresAtMs - Number(pass.serverNowMs ?? data.serverNowMs))
+        : undefined;
+
     sessionTimer.activateInvitedPassSession(
       Number(pass.durationMinutes) || 60,
       pass.code,
       pass.label,
       pass.eventTitle,
-      typeof pass.accessExpiresAtMs === 'number' ? pass.accessExpiresAtMs : undefined
+      typeof pass.accessExpiresAtMs === 'number' ? pass.accessExpiresAtMs : undefined,
+      resolvedRemainingMs
     );
+
+    if (remoteBingo.getIsRemotePlayer()) {
+      remoteBingo.leaveRemoteSession();
+    }
+    if (quizService.getIsRemoteParticipant()) {
+      quizService.leaveQuiz();
+    }
+    sessionTimer.setRemoteAccessGranted(false);
 
     const curUser = authService.getCurrentUser();
     const nonOwnerExistingName =
-      curUser.isAuthenticated &&
-      curUser.role !== 'owner' &&
-      curUser.name &&
-      curUser.name !== 'Gjest' &&
-      !/eier/i.test(curUser.name)
-        ? curUser.name
+      curUser.isAuthenticated && curUser.role !== 'owner'
+        ? sanitizeInvitedOrganizerName(curUser.name === 'Gjest' ? '' : curUser.name)
         : '';
-    const nonOwnerExistingEmail = curUser.role !== 'owner' ? curUser.email : '';
+    const nonOwnerExistingEmail =
+      curUser.role !== 'owner' &&
+      curUser.email &&
+      !curUser.email.toLowerCase().includes('adhanom3@gmail.com')
+        ? curUser.email
+        : '';
 
     const resolvedName =
-      (organizerName && organizerName.trim()) ||
+      safeInputName ||
       nonOwnerExistingName ||
-      pass.organizerName ||
+      sanitizeInvitedOrganizerName(pass.organizerName) ||
       'Invitert arrangør';
 
     const activeUser = authService.activateInvitedOrganizerSession(
@@ -408,7 +528,10 @@ class FreePassService {
     remoteBingo.setHostName(activeUser.name);
     remoteBingo.activateHostSession(undefined, activeUser.name);
 
-    return pass;
+    return {
+      ...pass,
+      organizerName: resolvedName,
+    };
   }
 
   public async verifyActivePassStatus(): Promise<{
@@ -424,18 +547,24 @@ class FreePassService {
       return { active: true, code: activeCode };
     }
     try {
+      const signedToken = readStoredPassSignedToken();
       const res = await safeFetchJson<{
         valid?: boolean;
         reason?: string;
         requiresPayment?: boolean;
         passLabel?: string;
         error?: string;
-        pass?: { accessExpiresAtMs?: number };
+        serverNowMs?: number;
+        pass?: { accessExpiresAtMs?: number; remainingMs?: number; serverNowMs?: number };
       }>(
         '/api/free-passes/status',
         {
           method: 'POST',
-          body: JSON.stringify({ code: activeCode, deviceId: getOrCreateDeviceId() }),
+          body: JSON.stringify({
+            code: activeCode,
+            deviceId: getOrCreateDeviceId(),
+            ...(signedToken ? { signedToken } : {}),
+          }),
         },
         { retries: 2 }
       );
@@ -451,7 +580,13 @@ class FreePassService {
         };
       }
       if (res.ok && data?.valid && typeof data?.pass?.accessExpiresAtMs === 'number') {
-        sessionTimer.syncInvitedPassExpiry(data.pass.accessExpiresAtMs);
+        const syncedRemaining =
+          typeof data.pass.remainingMs === 'number' && Number.isFinite(data.pass.remainingMs)
+            ? data.pass.remainingMs
+            : typeof (data.pass.serverNowMs ?? data.serverNowMs) === 'number'
+            ? Math.max(0, data.pass.accessExpiresAtMs - Number(data.pass.serverNowMs ?? data.serverNowMs))
+            : undefined;
+        sessionTimer.syncInvitedPassExpiry(data.pass.accessExpiresAtMs, syncedRemaining);
       }
       return { active: true, code: activeCode };
     } catch {

@@ -85,6 +85,8 @@ import { IqTestModal } from './components/IqTestModal';
 import { groupGamesService } from './services/groupGamesService';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { TvProjectorScreen } from './components/TvProjectorScreen';
+import { BingoProgressionStrip } from './components/BingoProgressionStrip';
+import { VoiceRoomBar } from './components/VoiceRoomBar';
 
 // Generate a 5x5 randomized bingo grid with standard B1-15, I16-30, N31-45, G46-60, O61-75
 function generateBingoCard(prompts: string[], isNumerical: boolean = true): BingoCell[][] {
@@ -475,6 +477,7 @@ export default function App() {
   const [milestoneClaimants, setMilestoneClaimants] = useState<Partial<Record<BingoMilestone, string[]>>>(() =>
     remoteBingo.getMilestoneClaimants()
   );
+  const [lastBingoClaimInfo, setLastBingoClaimInfo] = useState(() => remoteBingo.getLastClaim());
   const [remoteParticipantsList, setRemoteParticipantsList] = useState<RemoteParticipant[]>(() =>
     remoteBingo.getConnectedRemotePlayers()
   );
@@ -619,6 +622,16 @@ export default function App() {
   const [dockPromptTranslations, setDockPromptTranslations] = useState<Record<string, string>>({});
   const [sessionRemaining, setSessionRemaining] = useState<string>(() => sessionTimer.getFormattedRemaining());
   const timeoutHandledRef = useRef(false);
+  const redeemingProvePassRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      Boolean(
+        (
+          new URLSearchParams(window.location.search).get('provepass') ||
+          new URLSearchParams(window.location.search).get('pass') ||
+          ''
+        ).trim()
+      )
+  );
   const [stripePaymentNotice, setStripePaymentNotice] = useState<{
     isOpen: boolean;
     amount: number;
@@ -856,6 +869,7 @@ export default function App() {
     setRoomClaimedMilestones([]);
     setMilestoneWinners({});
     setMilestoneClaimants({});
+    setLastBingoClaimInfo(null);
     setBingoProgressionBanner(null);
     setWinnerModalTask(null);
     setCardActionNotice(null);
@@ -991,6 +1005,7 @@ export default function App() {
       setRoomClaimedMilestones(remoteBingo.getClaimedMilestones());
       setMilestoneWinners(remoteBingo.getMilestoneWinners());
       setMilestoneClaimants(remoteBingo.getMilestoneClaimants());
+      setLastBingoClaimInfo(remoteBingo.getLastClaim());
       setHostNotificationsList(remoteBingo.getHostNotifications());
     });
 
@@ -1078,10 +1093,19 @@ export default function App() {
       }
 
       // Automatisk utlogging når betalt/prøve pakketid har løpt ut til 00:00:00
+      if (redeemingProvePassRef.current) {
+        return;
+      }
       if (sessionTimer.hasTimedOut()) {
         setTimeWarningNotice(null);
         if (!timeoutHandledRef.current) {
           timeoutHandledRef.current = true;
+          const expiredInvitedPass = sessionTimer.wasLastExpiredInvitedPass();
+          if (expiredInvitedPass) {
+            setPaymentRequiredBanner(
+              'Prøvetiden for dette engangs-prøvepasset er utløpt. Logg inn og betal for spilletid for å fortsette.'
+            );
+          }
           if (curUser.isAuthenticated) {
             authService.logout();
           }
@@ -1204,6 +1228,13 @@ export default function App() {
         ? `➡️ ${curUi.continuesToFullbrett}`
         : `➡️ ${curUi.continuesToLine3}`;
       const localizedClaimName = localizeDefaultPlayerName(claim.playerName, langRef.current);
+      setLastBingoClaimInfo({
+        playerName: claim.playerName,
+        pattern: claim.pattern,
+        milestone: tier,
+        isFullHouse,
+        timestamp: claim.timestamp,
+      });
       setBingoProgressionBanner(
         `${formatBingoPressedNotice(localizedClaimName, tier, langRef.current)} ${nextText}`.trim()
       );
@@ -1516,16 +1547,24 @@ export default function App() {
         }
       }
 
-      // Invitert arrangør med gratis prøvepass-lenke (?provepass=CODE)
+      // Invitert arrangør med gratis prøvepass-lenke (?provepass=CODE&tp=TOKEN)
       const provePassRaw = urlParams.get('provepass') || urlParams.get('pass');
+      const tpParam = urlParams.get('tp') || '';
       if (provePassRaw && provePassRaw.trim()) {
+        redeemingProvePassRef.current = true;
         ownerControl.suppressAutoUnlockForTrialPass();
         setIsOwnerUnlocked(false);
         const cleanPass = provePassRaw.trim().toUpperCase();
         window.history.replaceState({}, document.title, '/');
         void freePassService
-          .redeemPass(cleanPass)
+          .redeemPass(cleanPass, undefined, tpParam || undefined)
           .then((pass) => {
+            redeemingProvePassRef.current = false;
+            timeoutHandledRef.current = false;
+            setIsEventTimeoutOpen(false);
+            setIsVippsModalOpen(false);
+            setIsAuthOpen(false);
+            setPaymentRequiredBanner(null);
             sounds.playBingoWin();
             setIsOwnerUnlocked(ownerControl.isUnlocked());
             setAuthUser(authService.getCurrentUser());
@@ -1538,6 +1577,7 @@ export default function App() {
             setTimeout(() => setInvitedPassToast(null), 9500);
           })
           .catch((err: any) => {
+            redeemingProvePassRef.current = false;
             setIsOwnerUnlocked(ownerControl.isUnlocked());
             setAuthUser(authService.getCurrentUser());
             const curUi = getBingoUiTexts(lang);
@@ -1546,21 +1586,21 @@ export default function App() {
             );
             if (requiresPayment) {
               const curUser = authService.getCurrentUser();
-              if (curUser.isAuthenticated && curUser.role === 'host') {
+              if (curUser.isAuthenticated && curUser.role !== 'owner') {
                 authService.logout();
               }
               sessionTimer.markInvitedPassExpiredRequiringPayment(cleanPass, err?.passLabel);
               const paymentMsg =
                 err?.message ||
-                'Prøvetiden for denne delte lenken er utløpt. Du må betale for spilletid for å fortsette.';
+                'Prøvetiden for denne delte lenken er utløpt. Du må logge inn og betale for spilletid for å fortsette.';
               setPaymentRequiredBanner(paymentMsg);
               setInvitedPassToast({
                 type: 'error',
-                title: 'Prøvetiden er utløpt — Betaling kreves',
+                title: 'Prøvetiden er utløpt — Innlogging & Betaling kreves',
                 subtitle: paymentMsg,
               });
               setTimeout(() => setInvitedPassToast(null), 9000);
-              setIsVippsModalOpen(true);
+              handleOpenPaymentGuarded();
             } else {
               setInvitedPassToast({
                 type: 'error',
@@ -1570,6 +1610,8 @@ export default function App() {
               setTimeout(() => setInvitedPassToast(null), 7000);
             }
           });
+      } else {
+        redeemingProvePassRef.current = false;
       }
 
       // Check for Stripe Checkout return
@@ -2317,6 +2359,13 @@ export default function App() {
     }
 
     const localizedPlayerName = localizeDefaultPlayerName(player.name, lang);
+    setLastBingoClaimInfo({
+      playerName: player.name,
+      pattern: eligible.pattern,
+      milestone: eligible.milestone,
+      isFullHouse: eligible.isFullHouse,
+      timestamp: Date.now(),
+    });
     const showLocalShoutToast = () => {
       const patternLabel = formatMilestoneLabel(eligible.milestone, lang);
       setLiveBingoShoutAlert({
@@ -3424,14 +3473,14 @@ export default function App() {
                             key={m.id}
                             className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
                               m.done
-                                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 opacity-80'
                                 : m.ready
                                 ? 'bg-amber-400/25 border-amber-300 text-amber-100 animate-pulse'
                                 : 'bg-white/5 border-white/10 text-amber-200/75'
                             }`}
                           >
-                            <span>{m.done ? '✓' : m.ready ? '🔔' : '•'}</span>
-                            <span className="whitespace-nowrap">{m.label}</span>
+                            <span>{m.done ? '🔒' : m.ready ? '🔔' : '•'}</span>
+                            <span className={`whitespace-nowrap ${m.done ? 'line-through' : ''}`}>{m.label}</span>
                             <span className="font-mono text-[10px] opacity-85 tabular-nums">({m.progress})</span>
                             {winnerName && (
                               <span className="px-1 rounded bg-emerald-400/25 text-emerald-100 text-[9px] font-black truncate max-w-[90px]">
@@ -3443,6 +3492,14 @@ export default function App() {
                       })}
                     </div>
                   </div>
+
+                  <BingoProgressionStrip
+                    claimedMilestones={claimedMilestones}
+                    milestoneWinners={milestoneWinners}
+                    milestoneClaimants={milestoneClaimants}
+                    lastClaim={lastBingoClaimInfo}
+                    compact
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20">
                     <span className="text-[10px] text-amber-200/80 leading-tight min-w-0 flex-1">
@@ -3613,25 +3670,33 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Live Round Progression Overview: Playing now | Latest BINGO | Next tier */}
+                  <BingoProgressionStrip
+                    claimedMilestones={claimedMilestones}
+                    milestoneWinners={milestoneWinners}
+                    milestoneClaimants={milestoneClaimants}
+                    lastClaim={lastBingoClaimInfo}
+                  />
+
                   {/* Persistent Language-Safe Organizer Row Overview: 1. rekke | 3. rekker | Full brett */}
                   <div dir="auto" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {(['line1', 'line3', 'fullbrett'] as const).map((tier) => {
                       const tierLabel = formatMilestoneLabel(tier, lang);
                       const claimants = milestoneClaimants[tier] || (milestoneWinners[tier] ? [milestoneWinners[tier] as string] : []);
-                      const hasClaimants = claimants.length > 0;
+                      const isLocked = claimedMilestones.includes(tier) || claimants.length > 0;
                       return (
                         <div
                           key={tier}
                           className={`p-2.5 rounded-xl border flex flex-col gap-1 min-w-0 ${
-                            hasClaimants
-                              ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100'
+                            isLocked
+                              ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100 opacity-85'
                               : 'bg-black/45 border-amber-500/25 text-amber-200/80'
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-1">
                             <span className="text-xs font-heading font-black flex items-center gap-1 min-w-0">
-                              <span>{tier === 'fullbrett' ? '🏆' : '🎯'}</span>
-                              <span className="break-words">{tierLabel}</span>
+                              <span>{isLocked ? '🔒' : tier === 'fullbrett' ? '🏆' : '🎯'}</span>
+                              <span className={`break-words ${isLocked ? 'line-through' : ''}`}>{tierLabel}</span>
                             </span>
                             <span className="px-1.5 py-0.5 rounded-md bg-black/50 border border-white/15 font-mono text-[10px] font-black shrink-0">
                               {claimants.length} {ui.pressBingoBtn.split(' ')[0]}
@@ -3994,6 +4059,19 @@ export default function App() {
                     {/* Mobile Standings */}
                     {standingsSection}
 
+                    {/* Inline Live Voice Chat during Bingo Room */}
+                    {remoteBingo.getActiveBingoVoiceRoomId() && (
+                      <div className="w-full">
+                        <VoiceRoomBar
+                          roomId={remoteBingo.getActiveBingoVoiceRoomId()}
+                          isHost={!isRemoteParticipant}
+                          hostKey={remoteBingo.getHostKeyForService()}
+                          compact
+                          theme="amber"
+                        />
+                      </div>
+                    )}
+
                     {/* Compact Mobile Bottom Quick Dock */}
                     <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-40 w-[96%] max-w-md px-2 py-1.5 rounded-2xl bg-black/95 backdrop-blur-md border border-amber-400/45 shadow-2xl flex items-center justify-between gap-1.5">
                       {/* Compact Live Ball Readout inside bottom dock */}
@@ -4128,6 +4206,17 @@ export default function App() {
                         layout="row"
                       />
                     </div>
+                    {remoteBingo.getActiveBingoVoiceRoomId() && (
+                      <div className="w-full">
+                        <VoiceRoomBar
+                          roomId={remoteBingo.getActiveBingoVoiceRoomId()}
+                          isHost={!isRemoteParticipant}
+                          hostKey={remoteBingo.getHostKeyForService()}
+                          compact
+                          theme="amber"
+                        />
+                      </div>
+                    )}
                     {standingsSection}
                   </div>
                 );
@@ -4165,6 +4254,17 @@ export default function App() {
 
                     {/* Milepæler & Rop BINGO! directly attached below Trommelen in left rail (never overlaps Bingo Card!) */}
                     {milestonePanel}
+
+                    {/* Inline Live Voice Chat directly in left rail for active Bingo room */}
+                    {remoteBingo.getActiveBingoVoiceRoomId() && (
+                      <VoiceRoomBar
+                        roomId={remoteBingo.getActiveBingoVoiceRoomId()}
+                        isHost={!isRemoteParticipant}
+                        hostKey={remoteBingo.getHostKeyForService()}
+                        compact
+                        theme="amber"
+                      />
+                    )}
 
                     {/* Physical Confirmation Feedback inside left rail so it never obscures the board */}
                     {actionNoticeBox}
@@ -4543,13 +4643,13 @@ export default function App() {
           setIsEventTimeoutOpen(false);
           if (sessionTimer.wasLastExpiredInvitedPass()) {
             setPaymentRequiredBanner(
-              'Prøvetiden for denne delte lenken er utløpt. Velg en pakke og betal nedenfor for å fortsette.'
+              'Prøvetiden for denne delte lenken er utløpt. Logg inn og velg en spilletidspakke for å fortsette.'
             );
           }
           if (sessionTimer.hasTimedOut()) {
             sessionTimer.resetToUnpaid();
           }
-          setIsVippsModalOpen(true);
+          handleOpenPaymentGuarded();
         }}
         onOpenFeedback={(passCode) => {
           setFeedbackPassCode(passCode);

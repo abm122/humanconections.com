@@ -129,12 +129,31 @@ class SoundEngine {
     }
 
     try {
-      i18n.subscribe(() => {
+      if (i18n.getLanguage() === 'ti') {
+        this.warmServerTts('ti');
+      }
+      i18n.subscribe((newLang) => {
         this.cancelSpeech();
+        if (newLang === 'ti') {
+          this.warmServerTts('ti');
+        }
       });
     } catch {
       // ignore
     }
+  }
+
+  private lastWarmRequestedAt = 0;
+  public warmServerTts(lang: SupportedLanguage = this.getActiveLanguage()) {
+    if (typeof window === 'undefined' || lang !== 'ti') return;
+    const now = Date.now();
+    if (now - this.lastWarmRequestedAt < 30000) return;
+    this.lastWarmRequestedAt = now;
+    fetch('/api/tts/warm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lang }),
+    }).catch(() => {});
   }
 
   public unlockAudio() {
@@ -974,7 +993,7 @@ class SoundEngine {
       await audio.play();
       this.pendingBlockedTts = null;
       return true;
-    } catch {
+    } catch (playErr) {
       this.pendingBlockedTts = {
         arrayBuffer,
         objectUrl,
@@ -982,9 +1001,12 @@ class SoundEngine {
         rate: clampedRate,
         seq,
       };
+      const isAutoplayBlocked =
+        (playErr instanceof DOMException && playErr.name === 'NotAllowedError') ||
+        /notallowed|interact|autoplay|gesture/i.test(String(playErr || ''));
       if (fallbackVoice && text && seq === this.speechSequence && this.getActiveLanguage() === lang) {
         this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
-      } else {
+      } else if (!isAutoplayBlocked) {
         this.emitSpeechNotice({
           type: 'error',
           message: getBingoUiTexts(lang).serverTtsErrorFallback,
@@ -1175,9 +1197,26 @@ class SoundEngine {
             errBody = null;
           }
 
+          if (
+            resp.status === 503 &&
+            attempt < 2 &&
+            !controller.signal.aborted &&
+            seq === this.speechSequence
+          ) {
+            const retrySec = Number(errBody?.retryAfterSec || 0);
+            const waitMs = Math.min(12000, Math.max(800, retrySec > 0 ? retrySec * 1000 + 200 : 1800));
+            await new Promise((r) => window.setTimeout(r, waitMs));
+            return this.speakViaServerTts(text, lang, seq, opts, fallbackVoice, attempt + 1);
+          }
+
           if (resp.status >= 500 && attempt === 0 && !controller.signal.aborted && seq === this.speechSequence) {
-            await new Promise((r) => window.setTimeout(r, 350));
+            await new Promise((r) => window.setTimeout(r, 500));
             return this.speakViaServerTts(text, lang, seq, opts, fallbackVoice, 1);
+          }
+
+          if (fallbackVoice && seq === this.speechSequence && this.getActiveLanguage() === lang) {
+            this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
+            return;
           }
 
           if (resp.status >= 500) {
@@ -1186,10 +1225,6 @@ class SoundEngine {
               type: 'error',
               message: errBody?.error || getBingoUiTexts(lang).serverTtsErrorFallback,
             });
-          }
-
-          if (fallbackVoice && seq === this.speechSequence && this.getActiveLanguage() === lang) {
-            this.trySpeakWithBrowserVoice(text, lang, fallbackVoice, seq, opts, false);
           }
           return;
         }

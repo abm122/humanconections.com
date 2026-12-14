@@ -473,7 +473,12 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
               const isDone = claimedMilestones.includes(tier);
               const winnerRaw = milestoneWinners?.[tier];
               const winnerName = winnerRaw ? localizeDefaultPlayerName(winnerRaw, lang) : '';
-              const isReady = eligibleClaim?.milestone === tier;
+              const isReady = !isDone && eligibleClaim?.milestone === tier;
+              const isCurrentOpenTarget =
+                !isDone &&
+                ((tier === 'line1' && !claimedMilestones.includes('line1')) ||
+                  (tier === 'line3' && claimedMilestones.includes('line1') && !claimedMilestones.includes('line3')) ||
+                  (tier === 'fullbrett' && claimedMilestones.includes('line3') && !claimedMilestones.includes('fullbrett')));
               const tierLabel = formatMilestoneLabel(tier, lang);
               const targetProgress =
                 tier === 'line1'
@@ -487,18 +492,22 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
                   key={tier}
                   className={`flex-1 min-w-[95px] px-2 py-1 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-1 ${
                     isDone
-                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                      ? 'bg-emerald-950/50 border-emerald-400/50 text-emerald-200/80 opacity-75 select-none'
                       : isReady
                       ? 'bg-amber-400/25 border-amber-300 text-amber-100 animate-pulse'
-                      : 'bg-black/45 border-white/10 text-amber-200/75'
+                      : isCurrentOpenTarget
+                      ? 'bg-amber-950/60 border-amber-400/60 text-amber-100'
+                      : 'bg-black/45 border-white/10 text-amber-200/70'
                   }`}
                 >
                   <span className="truncate flex items-center gap-1">
-                    <span>{isDone ? '✓' : isReady ? '🔔' : '•'}</span>
-                    <span className="truncate">{tierLabel}</span>
+                    <span>{isDone ? '🔒' : isReady ? '🔔' : isCurrentOpenTarget ? '🎯' : '•'}</span>
+                    <span className={`truncate ${isDone ? 'line-through decoration-emerald-400/60' : ''}`}>
+                      {tierLabel}
+                    </span>
                   </span>
-                  <span className="font-mono text-[10px] opacity-90 shrink-0 truncate max-w-[95px]">
-                    {isDone && winnerName ? `🏆 ${winnerName}` : isDone ? '✓' : targetProgress}
+                  <span className="font-mono text-[10px] opacity-90 shrink-0 truncate max-w-[100px]">
+                    {isDone && winnerName ? `✓ ${winnerName}` : isDone ? '✓' : targetProgress}
                   </span>
                 </div>
               );
@@ -507,11 +516,15 @@ export const BingoBoard: React.FC<BingoBoardProps> = ({
 
           <button
             type="button"
-            onClick={() => onShoutBingo()}
-            className={`w-full py-2.5 px-4 rounded-xl font-heading font-black text-xs sm:text-sm tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
+            disabled={!eligibleClaim}
+            onClick={() => {
+              if (!eligibleClaim) return;
+              onShoutBingo();
+            }}
+            className={`w-full py-2.5 px-4 rounded-xl font-heading font-black text-xs sm:text-sm tracking-wide transition-all flex items-center justify-center gap-2 ${
               eligibleClaim
-                ? 'bg-gradient-to-r from-amber-400 via-rose-500 to-amber-500 hover:brightness-110 text-white shadow-xl ring-2 ring-amber-200 animate-pulse'
-                : 'bg-white/5 hover:bg-white/10 border border-amber-500/30 text-amber-200/75'
+                ? 'bg-gradient-to-r from-amber-400 via-rose-500 to-amber-500 hover:brightness-110 text-white shadow-xl ring-2 ring-amber-200 animate-pulse cursor-pointer active:scale-[0.98]'
+                : 'bg-white/5 border border-amber-500/25 text-amber-200/50 cursor-not-allowed opacity-65'
             }`}
             title={eligibleClaim ? eligibleClaim.label : ui.noEligibleLineYet}
           >
