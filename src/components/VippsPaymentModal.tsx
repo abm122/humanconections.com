@@ -31,6 +31,7 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
   isOpen,
   onClose,
   paymentNotice,
+  onPaymentSuccess,
   onBackToAuth,
 }) => {
   const [monetizationSettings, setMonetizationSettings] = useState(() => monetization.getSettings());
@@ -456,8 +457,12 @@ export const VippsPaymentModal: React.FC<VippsPaymentModalProps> = ({
                     });
                     setFreePassCode('');
                     setTimeout(() => {
-                      handleClose();
-                    }, 700);
+                      if (onPaymentSuccess) {
+                        onPaymentSuccess();
+                      } else {
+                        handleClose();
+                      }
+                    }, 450);
                   } catch (err: any) {
                     setFreePassFeedbackMsg({
                       type: 'error',

@@ -31,7 +31,11 @@ import { IosInstallModal } from './components/IosInstallModal';
 import { EventTimeoutModal } from './components/EventTimeoutModal';
 import { VippsPaymentModal } from './components/VippsPaymentModal';
 import { OrganizerFeedbackModal } from './components/OrganizerFeedbackModal';
-import { freePassService } from './services/freePassService';
+import {
+  InvitedPassWelcomeModal,
+  InvitedPassPromptData,
+} from './components/InvitedPassWelcomeModal';
+import { freePassService, isPlaceholderOrganizerName } from './services/freePassService';
 import { BroadcastModal } from './components/BroadcastModal';
 import { ParticipantsModal } from './components/ParticipantsModal';
 import { GoldenCoinLogo } from './components/GoldenCoinLogo';
@@ -441,6 +445,7 @@ export default function App() {
   const [isOrganizerFeedbackOpen, setIsOrganizerFeedbackOpen] = useState(false);
   const [feedbackPassCode, setFeedbackPassCode] = useState<string | null>(null);
   const [invitedPassToast, setInvitedPassToast] = useState<{ type: 'success' | 'error'; title: string; subtitle: string } | null>(null);
+  const [invitedPassPrompt, setInvitedPassPrompt] = useState<InvitedPassPromptData | null>(null);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [isParticipantsOpen, setIsParticipantsOpen] = useState(false);
   const [isRemoteBingoOpen, setIsRemoteBingoOpen] = useState(false);
@@ -632,6 +637,8 @@ export default function App() {
         ).trim()
       )
   );
+  const handledInitialProvePassRef = useRef(false);
+  const invitedPassPromptActiveRef = useRef(false);
   const [stripePaymentNotice, setStripePaymentNotice] = useState<{
     isOpen: boolean;
     amount: number;
@@ -1093,7 +1100,7 @@ export default function App() {
       }
 
       // Automatisk utlogging når betalt/prøve pakketid har løpt ut til 00:00:00
-      if (redeemingProvePassRef.current) {
+      if (redeemingProvePassRef.current || invitedPassPromptActiveRef.current) {
         return;
       }
       if (sessionTimer.hasTimedOut()) {
@@ -1480,7 +1487,8 @@ export default function App() {
             editionParam === 'adult' ||
             editionParam === 'family' ||
             editionParam === 'christmas' ||
-            editionParam === 'senior'
+            editionParam === 'senior' ||
+            editionParam === 'tigrinya_kids'
               ? editionParam
               : 'family';
 
@@ -1550,17 +1558,29 @@ export default function App() {
       // Invitert arrangør med gratis prøvepass-lenke (?provepass=CODE&tp=TOKEN)
       const provePassRaw = urlParams.get('provepass') || urlParams.get('pass');
       const tpParam = urlParams.get('tp') || '';
-      if (provePassRaw && provePassRaw.trim()) {
-        redeemingProvePassRef.current = true;
-        ownerControl.suppressAutoUnlockForTrialPass();
-        setIsOwnerUnlocked(false);
-        const cleanPass = provePassRaw.trim().toUpperCase();
-        window.history.replaceState({}, document.title, '/');
-        void freePassService
-          .redeemPass(cleanPass, undefined, tpParam || undefined)
-          .then((pass) => {
+      if (!handledInitialProvePassRef.current) {
+        if (provePassRaw && provePassRaw.trim()) {
+          handledInitialProvePassRef.current = true;
+          redeemingProvePassRef.current = true;
+          invitedPassPromptActiveRef.current = true;
+          ownerControl.suppressAutoUnlockForTrialPass();
+          setIsOwnerUnlocked(false);
+          setIsEventTimeoutOpen(false);
+          setIsVippsModalOpen(false);
+          setIsAuthOpen(false);
+          setPaymentRequiredBanner(null);
+
+          const cleanPass = provePassRaw.trim().toUpperCase();
+          window.history.replaceState({}, document.title, '/');
+
+          const finishInvitedPassEntry = (pass: {
+            label: string;
+            organizerName?: string;
+          }) => {
             redeemingProvePassRef.current = false;
+            invitedPassPromptActiveRef.current = false;
             timeoutHandledRef.current = false;
+            setInvitedPassPrompt(null);
             setIsEventTimeoutOpen(false);
             setIsVippsModalOpen(false);
             setIsAuthOpen(false);
@@ -1575,14 +1595,24 @@ export default function App() {
               subtitle: `${curUi.trialPassWelcome}${pass.organizerName ? `, ${pass.organizerName}` : ''}! ${curUi.trialPassFeedHint}`,
             });
             setTimeout(() => setInvitedPassToast(null), 9500);
-          })
-          .catch((err: any) => {
+            // Åpne spillvelgeren automatisk så arrangøren kommer rett inn i appen
+            setIsGameSelectorOpen(true);
+          };
+
+          const handleProvePassDenied = (err: {
+            message?: string;
+            reason?: string;
+            requiresPayment?: boolean;
+            passLabel?: string;
+          }) => {
             redeemingProvePassRef.current = false;
+            invitedPassPromptActiveRef.current = false;
+            setInvitedPassPrompt(null);
             setIsOwnerUnlocked(ownerControl.isUnlocked());
             setAuthUser(authService.getCurrentUser());
             const curUi = getBingoUiTexts(lang);
             const requiresPayment = Boolean(
-              err?.requiresPayment || err?.reason === 'time_expired' || err?.reason === 'exhausted'
+              err?.requiresPayment || err?.reason === 'time_expired' || err?.reason === 'expired'
             );
             if (requiresPayment) {
               const curUser = authService.getCurrentUser();
@@ -1609,9 +1639,80 @@ export default function App() {
               });
               setTimeout(() => setInvitedPassToast(null), 7000);
             }
-          });
-      } else {
-        redeemingProvePassRef.current = false;
+          };
+
+          void freePassService
+            .previewPass(cleanPass, tpParam || undefined)
+            .then((preview) => {
+              if (!preview.valid || !preview.pass) {
+                if (preview.reason === 'temporary_unavailable') {
+                  // Ikke krev betaling eller avvis ved midlertidig nettverksfeil — la arrangøren prøve å skrive navnet sitt
+                  setInvitedPassPrompt({
+                    code: cleanPass,
+                    token: tpParam || undefined,
+                    label: 'Gratis prøvepass',
+                    initialError: preview.error,
+                  });
+                  return;
+                }
+                handleProvePassDenied({
+                  message: preview.error,
+                  reason: preview.reason,
+                  requiresPayment: preview.requiresPayment,
+                  passLabel: preview.passLabel,
+                });
+                return;
+              }
+
+              const curUser = authService.getCurrentUser();
+              const existingDevicePassCode =
+                sessionTimer.getActiveInvitedPassCode() || sessionTimer.getInvitedPassCode();
+              const existingDeviceName =
+                curUser.isAuthenticated &&
+                curUser.role !== 'owner' &&
+                !isPlaceholderOrganizerName(curUser.name) &&
+                existingDevicePassCode === preview.pass.code
+                  ? curUser.name
+                  : '';
+
+              // Hvis arrangøren allerede har skrevet inn navnet sitt på denne enheten for dette passet:
+              // gå rett inn i appen uten ekstra klikk!
+              if (existingDeviceName) {
+                void freePassService
+                  .redeemPass(cleanPass, existingDeviceName, tpParam || undefined)
+                  .then(finishInvitedPassEntry)
+                  .catch((err: any) => handleProvePassDenied(err));
+                return;
+              }
+
+              // Ellers: vis kun et enkelt navnefelt (ingen innlogging eller betaling) og send rett inn i appen
+              const suggestedName =
+                (!isPlaceholderOrganizerName(preview.pass.latestOrganizerName)
+                  ? preview.pass.latestOrganizerName
+                  : '') ||
+                (!isPlaceholderOrganizerName(preview.pass.organizerName)
+                  ? preview.pass.organizerName
+                  : '');
+              setInvitedPassPrompt({
+                code: preview.pass.code,
+                token: preview.signedToken || tpParam || undefined,
+                label: preview.pass.label,
+                eventTitle: preview.pass.eventTitle || undefined,
+                remainingMs: preview.pass.remainingMs,
+                suggestedName,
+              });
+            })
+            .catch(() => {
+              setInvitedPassPrompt({
+                code: cleanPass,
+                token: tpParam || undefined,
+                label: 'Gratis prøvepass',
+              });
+            });
+        } else {
+          handledInitialProvePassRef.current = true;
+          redeemingProvePassRef.current = false;
+        }
       }
 
       // Check for Stripe Checkout return
@@ -3121,6 +3222,18 @@ export default function App() {
                       >
                         <span className="text-base">👵</span>
                         <div>{ts.seniorQuizLabel}</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playClick();
+                          setIsPlayQuizMenuOpen(false);
+                          handleOpenQuiz('tigrinya_kids');
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-left text-xs text-cyan-100 hover:bg-cyan-500/25 font-bold flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <span className="text-base">🇪🇷</span>
+                        <div>{ts.tigrinyaKidsQuizLabel}</div>
                       </button>
                       <button
                         type="button"
@@ -4664,6 +4777,62 @@ export default function App() {
         passCode={feedbackPassCode}
       />
 
+      {/* Enkelt navnefelt for invitert arrangør med aktivt prøvepass (ingen betaling eller innlogging) */}
+      <InvitedPassWelcomeModal
+        prompt={invitedPassPrompt}
+        onSubmitName={async (organizerName) => {
+          const activePrompt = invitedPassPrompt;
+          if (!activePrompt) return;
+          try {
+            const pass = await freePassService.redeemPass(
+              activePrompt.code,
+              organizerName,
+              activePrompt.token
+            );
+            redeemingProvePassRef.current = false;
+            invitedPassPromptActiveRef.current = false;
+            timeoutHandledRef.current = false;
+            setInvitedPassPrompt(null);
+            setIsEventTimeoutOpen(false);
+            setIsVippsModalOpen(false);
+            setIsAuthOpen(false);
+            setPaymentRequiredBanner(null);
+            sounds.playBingoWin();
+            setIsOwnerUnlocked(ownerControl.isUnlocked());
+            setAuthUser(authService.getCurrentUser());
+            const curUi = getBingoUiTexts(lang);
+            setInvitedPassToast({
+              type: 'success',
+              title: `${curUi.trialPassActivatedPrefix} (${pass.label})`,
+              subtitle: `${curUi.trialPassWelcome}${pass.organizerName ? `, ${pass.organizerName}` : ''}! ${curUi.trialPassFeedHint}`,
+            });
+            setTimeout(() => setInvitedPassToast(null), 9500);
+            setIsGameSelectorOpen(true);
+          } catch (err: any) {
+            const requiresPayment = Boolean(
+              err?.requiresPayment || err?.reason === 'time_expired' || err?.reason === 'expired'
+            );
+            if (requiresPayment) {
+              redeemingProvePassRef.current = false;
+              invitedPassPromptActiveRef.current = false;
+              setInvitedPassPrompt(null);
+              const curUser = authService.getCurrentUser();
+              if (curUser.isAuthenticated && curUser.role !== 'owner') {
+                authService.logout();
+              }
+              sessionTimer.markInvitedPassExpiredRequiringPayment(activePrompt.code, err?.passLabel);
+              const paymentMsg =
+                err?.message ||
+                'Prøvetiden for denne delte lenken er utløpt. Du må logge inn og betale for spilletid for å fortsette.';
+              setPaymentRequiredBanner(paymentMsg);
+              handleOpenPaymentGuarded();
+              return;
+            }
+            throw err;
+          }
+        }}
+      />
+
       {/* Interaktiv Vipps Betalingsmodal (valg av spilletid for spillere og vert) */}
       <VippsPaymentModal
         isOpen={isVippsModalOpen}
@@ -4748,6 +4917,13 @@ export default function App() {
           setIsRemoteBingoOpen(false);
           setPendingGameStart(null);
           handleOpenQuiz('senior', 'host');
+        }}
+        onSelectTigrinyaKidsQuiz={() => {
+          setIsGameSelectorOpen(false);
+          setIsAudienceOpen(false);
+          setIsRemoteBingoOpen(false);
+          setPendingGameStart(null);
+          handleOpenQuiz('tigrinya_kids', 'host');
         }}
         onSelectMemory={() => {
           setIsGameSelectorOpen(false);

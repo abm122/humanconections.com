@@ -13,6 +13,8 @@ import {
   QuizEdition,
   QuizQuestion,
   QuizQuestionType,
+  TigrinyaImageKey,
+  TigrinyaVisualId,
   getQuestionsForEdition,
   isOpenTextAnswerCorrect,
 } from '../data/quizQuestions';
@@ -59,12 +61,24 @@ export interface QuizOpenTextEntry {
   submittedAt: number;
 }
 
+export type QuizAutoReadMode = 'host_only' | 'all' | 'off';
+
 export interface QuizPublicQuestion {
   id: string;
   category: string;
   questionType: QuizQuestionType;
   musicSongId?: string;
   musicHint?: string;
+  imageKey?: TigrinyaImageKey;
+  visualId?: TigrinyaVisualId;
+  visualBadge?: string;
+  visualFidel?: string[];
+  audioPromptText?: string;
+  audioPromptLang?: 'ti';
+  readOptionsAloud?: boolean;
+  optionsAudioLang?: 'ti' | 'match';
+  revealAudioText?: string;
+  revealAudioLang?: 'ti';
   question: string;
   options: [string, string, string, string];
   samplePlaceholder?: string;
@@ -103,6 +117,7 @@ export interface QuizRoomSnapshot {
   serverNow: number;
   showLiveAnswersOnScreen: boolean;
   showCodeOnScreen: boolean;
+  autoReadMode?: QuizAutoReadMode;
   teams: QuizTeamDef[];
   teamScores: Record<string, number>;
   participants: QuizParticipantInfo[];
@@ -133,6 +148,7 @@ class QuizService {
   private hostRoomCode: string = '';
   private tvWatchCode: string = '';
   private hostEdition: QuizEdition = 'adult';
+  private hostAutoReadMode: QuizAutoReadMode = 'host_only';
   private hostTeams: QuizTeamDef[] = DEFAULT_QUIZ_TEAMS.map((t) => ({ ...t }));
   private lastError: string | null = null;
   private listeners: Set<() => void> = new Set();
@@ -167,6 +183,7 @@ class QuizService {
               hostName: resolvedHostName,
               hostKey,
               edition: this.hostEdition,
+              autoReadMode: this.hostAutoReadMode,
               totalQuestions: questions.length,
               teams: this.hostTeams,
             });
@@ -272,12 +289,20 @@ class QuizService {
       sanitizedNext.edition === 'adult' ||
       sanitizedNext.edition === 'family' ||
       sanitizedNext.edition === 'christmas' ||
-      sanitizedNext.edition === 'senior'
+      sanitizedNext.edition === 'senior' ||
+      sanitizedNext.edition === 'tigrinya_kids'
     ) {
       this.hostEdition = sanitizedNext.edition;
     }
     if (Array.isArray(sanitizedNext.teams) && sanitizedNext.teams.length >= 2) {
       this.hostTeams = sanitizedNext.teams;
+    }
+    if (
+      sanitizedNext.autoReadMode === 'host_only' ||
+      sanitizedNext.autoReadMode === 'all' ||
+      sanitizedNext.autoReadMode === 'off'
+    ) {
+      this.hostAutoReadMode = sanitizedNext.autoReadMode;
     }
     if (this.isHost && !this.isRemoteParticipant && remoteBingo.canActAsHost()) {
       const isPublicReveal = sanitizedNext.phase === 'reveal' || sanitizedNext.phase === 'finished';
@@ -289,6 +314,16 @@ class QuizService {
             questionType: q.questionType,
             musicSongId: q.musicSongId,
             musicHint: q.musicHint,
+            imageKey: q.imageKey,
+            visualId: q.visualId,
+            visualBadge: q.visualBadge,
+            visualFidel: q.visualFidel,
+            audioPromptText: q.audioPromptText,
+            audioPromptLang: q.audioPromptLang,
+            readOptionsAloud: q.readOptionsAloud,
+            optionsAudioLang: q.optionsAudioLang,
+            revealAudioText: isPublicReveal ? q.revealAudioText : undefined,
+            revealAudioLang: isPublicReveal ? q.revealAudioLang : undefined,
             question: q.question,
             options: q.options,
             samplePlaceholder: q.samplePlaceholder,
@@ -314,6 +349,7 @@ class QuizService {
           durationSec: sanitizedNext.durationSec,
           showLiveAnswersOnScreen: sanitizedNext.showLiveAnswersOnScreen,
           showCodeOnScreen: sanitizedNext.showCodeOnScreen,
+          autoReadMode: sanitizedNext.autoReadMode || this.hostAutoReadMode,
           teams: sanitizedNext.teams,
           teamScores: sanitizedNext.teamScores,
           answeredTeamIds: sanitizedNext.answeredTeamIds,
@@ -404,7 +440,12 @@ class QuizService {
     return Math.max(0, Math.ceil((this.snapshot.durationSec || 60) - elapsedSec));
   }
 
-  public startHostSession(edition: QuizEdition, hostName?: string, customCode?: string) {
+  public startHostSession(
+    edition: QuizEdition,
+    hostName?: string,
+    customCode?: string,
+    totalQuestionsOverride?: number
+  ) {
     if (this.isRemoteParticipant || !remoteBingo.canActAsHost()) {
       this.isHost = false;
       this.notify();
@@ -421,6 +462,10 @@ class QuizService {
     const hostKey = remoteBingo.getHostKeyForService();
     const resolvedHostName = (hostName || remoteBingo.getHostName() || 'Arrangør').trim();
     const questions = getQuestionsForEdition(edition);
+    const resolvedTotal =
+      typeof totalQuestionsOverride === 'number' && totalQuestionsOverride > 0
+        ? totalQuestionsOverride
+        : questions.length;
 
     this.isHost = true;
     this.isRemoteParticipant = false;
@@ -437,7 +482,8 @@ class QuizService {
       hostName: resolvedHostName,
       hostKey,
       edition,
-      totalQuestions: questions.length,
+      autoReadMode: this.hostAutoReadMode,
+      totalQuestions: resolvedTotal,
       teams: this.hostTeams,
     });
 
@@ -459,13 +505,14 @@ class QuizService {
         edition,
         phase: 'lobby',
         questionIndex: 0,
-        totalQuestions: questions.length,
+        totalQuestions: resolvedTotal,
         currentQuestion: null,
         startedAt: 0,
         durationSec: 60,
         serverNow: Date.now(),
         showLiveAnswersOnScreen: true,
         showCodeOnScreen: remoteBingo.isShowCodeOnBigScreen(),
+        autoReadMode: this.hostAutoReadMode,
         teams: this.hostTeams,
         teamScores: this.hostTeams.reduce((acc, t) => ({ ...acc, [t.id]: 0 }), {}),
         participants: [],
@@ -480,14 +527,18 @@ class QuizService {
     this.notify();
   }
 
-  public switchEdition(edition: QuizEdition) {
-    this.performHostQuizReset(edition);
+  public switchEdition(edition: QuizEdition, totalQuestionsOverride?: number) {
+    this.performHostQuizReset(edition, totalQuestionsOverride);
   }
 
-  private performHostQuizReset(targetEdition: QuizEdition) {
+  private performHostQuizReset(targetEdition: QuizEdition, totalQuestionsOverride?: number) {
     if (!this.getIsHost()) return;
     this.hostEdition = targetEdition;
     const questions = getQuestionsForEdition(targetEdition);
+    const resolvedTotal =
+      typeof totalQuestionsOverride === 'number' && totalQuestionsOverride > 0
+        ? totalQuestionsOverride
+        : questions.length;
     const hostKey = remoteBingo.getHostKeyForService();
     const currentCode = this.resolveActiveRoomCode();
     const { prevCode, newCode } = remoteBingo.rotateHostCodeLocalForRound(currentCode);
@@ -499,6 +550,7 @@ class QuizService {
         roomCode: effectivePrev,
         newRoomCode: effectiveNew,
         edition: targetEdition,
+        totalQuestions: resolvedTotal,
         hostKey,
       });
     }
@@ -518,7 +570,7 @@ class QuizService {
         edition: targetEdition,
         phase: 'lobby',
         questionIndex: 0,
-        totalQuestions: questions.length,
+        totalQuestions: resolvedTotal,
         currentQuestion: null,
         startedAt: 0,
         answeredTeamIds: [],
@@ -551,9 +603,18 @@ class QuizService {
     }
   }
 
-  public startQuestion(questionIndex: number, question: QuizQuestion, durationSec = 60) {
+  public startQuestion(
+    questionIndex: number,
+    question: QuizQuestion,
+    durationSec = 60,
+    totalQuestionsOverride?: number
+  ) {
     if (!this.getIsHost()) return;
     const questions = getQuestionsForEdition(question.edition);
+    const resolvedTotal =
+      typeof totalQuestionsOverride === 'number' && totalQuestionsOverride > 0
+        ? totalQuestionsOverride
+        : questions.length;
     this.hostEdition = question.edition;
     const safeDuration = Math.min(180, Math.max(15, Math.trunc(Number(durationSec) || 60)));
     const qType = question.questionType || 'multiple_choice';
@@ -565,7 +626,7 @@ class QuizService {
       hostKey,
       edition: question.edition,
       questionIndex,
-      totalQuestions: questions.length,
+      totalQuestions: resolvedTotal,
       durationSec: safeDuration,
       question: {
         id: question.id,
@@ -573,6 +634,16 @@ class QuizService {
         questionType: qType,
         musicSongId: question.musicSongId,
         musicHint: question.musicHint,
+        imageKey: question.imageKey,
+        visualId: question.visualId,
+        visualBadge: question.visualBadge,
+        visualFidel: question.visualFidel,
+        audioPromptText: question.audioPromptText,
+        audioPromptLang: question.audioPromptLang,
+        readOptionsAloud: question.readOptionsAloud,
+        optionsAudioLang: question.optionsAudioLang,
+        revealAudioText: question.revealAudioText,
+        revealAudioLang: question.revealAudioLang,
         question: question.question,
         options: question.options,
         correctIndex: question.correctIndex,
@@ -590,13 +661,21 @@ class QuizService {
         edition: question.edition,
         phase: 'question',
         questionIndex,
-        totalQuestions: questions.length,
+        totalQuestions: resolvedTotal,
         currentQuestion: {
           id: question.id,
           category: question.category,
           questionType: qType,
           musicSongId: question.musicSongId,
           musicHint: question.musicHint,
+          imageKey: question.imageKey,
+          visualId: question.visualId,
+          visualBadge: question.visualBadge,
+          visualFidel: question.visualFidel,
+          audioPromptText: question.audioPromptText,
+          audioPromptLang: question.audioPromptLang,
+          readOptionsAloud: question.readOptionsAloud,
+          optionsAudioLang: question.optionsAudioLang,
           question: question.question,
           options: question.options,
           samplePlaceholder: question.samplePlaceholder,
@@ -640,6 +719,20 @@ class QuizService {
     }
   }
 
+  public setAutoReadMode(mode: QuizAutoReadMode) {
+    if (!this.getIsHost()) return;
+    this.hostAutoReadMode = mode;
+    const hostKey = remoteBingo.getHostKeyForService();
+    const roomCode = this.resolveActiveRoomCode();
+    socialSocket.send('quiz:set_auto_read', { roomCode, autoReadMode: mode, hostKey });
+    if (this.snapshot) {
+      this.broadcastLocalFallback({
+        ...this.snapshot,
+        autoReadMode: mode,
+      });
+    }
+  }
+
   private stopRemoteQuizSubscription() {
     if (this.remoteQuizUnsub) {
       try {
@@ -670,6 +763,19 @@ class QuizService {
           questionType: rawQ.questionType || 'multiple_choice',
           musicSongId: rawQ.musicSongId ? String(rawQ.musicSongId) : undefined,
           musicHint: rawQ.musicHint ? String(rawQ.musicHint) : undefined,
+          imageKey: rawQ.imageKey,
+          visualId: rawQ.visualId,
+          visualBadge: rawQ.visualBadge ? String(rawQ.visualBadge) : undefined,
+          visualFidel: Array.isArray(rawQ.visualFidel) ? rawQ.visualFidel.map(String) : undefined,
+          audioPromptText: rawQ.audioPromptText ? String(rawQ.audioPromptText) : undefined,
+          audioPromptLang: rawQ.audioPromptLang === 'ti' ? 'ti' : undefined,
+          readOptionsAloud: typeof rawQ.readOptionsAloud === 'boolean' ? rawQ.readOptionsAloud : undefined,
+          optionsAudioLang:
+            rawQ.optionsAudioLang === 'ti' || rawQ.optionsAudioLang === 'match'
+              ? rawQ.optionsAudioLang
+              : undefined,
+          revealAudioText: isReveal && rawQ.revealAudioText ? String(rawQ.revealAudioText) : undefined,
+          revealAudioLang: isReveal && rawQ.revealAudioLang === 'ti' ? 'ti' : undefined,
           question: String(rawQ.question || ''),
           options: Array.isArray(rawQ.options) && rawQ.options.length === 4 ? (rawQ.options as [string, string, string, string]) : ['', '', '', ''],
           samplePlaceholder: rawQ.samplePlaceholder,
@@ -680,6 +786,8 @@ class QuizService {
       : null;
 
     const showCode = qs.showCodeOnScreen !== false && rec.showCodeOnScreen !== false;
+    const autoReadMode: QuizAutoReadMode =
+      qs.autoReadMode === 'all' || qs.autoReadMode === 'off' ? qs.autoReadMode : 'host_only';
     const snap: QuizRoomSnapshot = {
       roomId: `joy-quiz-${cleanCode}`,
       roomCode: this.isTvViewerMode && !showCode ? '' : cleanCode,
@@ -694,6 +802,7 @@ class QuizService {
       serverNow: typeof qs.updatedAt === 'number' ? qs.updatedAt : rec.updatedAt || Date.now(),
       showLiveAnswersOnScreen: qs.showLiveAnswersOnScreen !== false,
       showCodeOnScreen: showCode,
+      autoReadMode,
       teams,
       teamScores: (qs.teamScores as Record<string, number>) || teams.reduce((acc, t) => ({ ...acc, [t.id]: 0 }), {}),
       participants: this.snapshot?.participants || [],
@@ -946,6 +1055,8 @@ class QuizService {
         liveOpenAnswers: updatedEntries,
         currentQuestion: {
           ...this.snapshot.currentQuestion,
+          revealAudioText: question.revealAudioText,
+          revealAudioLang: question.revealAudioLang,
           correctIndex: question.correctIndex,
           acceptedAnswers: question.acceptedAnswers,
           wordplayJoke: question.wordplayJoke,
@@ -965,6 +1076,8 @@ class QuizService {
         phase: 'question',
         currentQuestion: {
           ...this.snapshot.currentQuestion,
+          revealAudioText: undefined,
+          revealAudioLang: undefined,
           correctIndex: null,
           acceptedAnswers: undefined,
           wordplayJoke: null,
@@ -986,10 +1099,10 @@ class QuizService {
     }
   }
 
-  public resetGame(edition?: QuizEdition) {
+  public resetGame(edition?: QuizEdition, totalQuestionsOverride?: number) {
     if (!this.getIsHost()) return;
     const targetEdition = edition || this.getHostEdition();
-    this.performHostQuizReset(targetEdition);
+    this.performHostQuizReset(targetEdition, totalQuestionsOverride);
   }
 
   public async validateAndJoinQuizWithCode(

@@ -530,7 +530,7 @@ class FirebasePersistenceService {
     activeGame?: 'bingo' | 'quiz';
     hasBingo?: boolean;
     hasQuiz?: boolean;
-    edition?: 'adult' | 'family' | 'christmas' | 'senior';
+    edition?: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids';
     calledBallNumbers?: number[];
     playersSummary?: Array<{ name: string; linesCompleted: number; hasBingo: boolean }>;
     roundNumber?: number;
@@ -556,8 +556,11 @@ class FirebasePersistenceService {
     ).slice(0, 75);
 
     const activeGame: 'bingo' | 'quiz' = params.activeGame === 'quiz' ? 'quiz' : 'bingo';
-    const edition: 'adult' | 'family' | 'christmas' | 'senior' =
-      params.edition === 'family' || params.edition === 'christmas' || params.edition === 'senior'
+    const edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids' =
+      params.edition === 'family' ||
+      params.edition === 'christmas' ||
+      params.edition === 'senior' ||
+      params.edition === 'tigrinya_kids'
         ? params.edition
         : 'adult';
     const cleanHostName = (params.hostName || 'Arrangør').trim().slice(0, 60) || 'Arrangør';
@@ -667,7 +670,7 @@ class FirebasePersistenceService {
     activeGame: 'bingo' | 'quiz';
     hasBingo: boolean;
     hasQuiz: boolean;
-    edition: 'adult' | 'family' | 'christmas' | 'senior';
+    edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids';
     calledBallNumbers: number[];
     playersSummary?: Array<{
       id?: string;
@@ -717,7 +720,10 @@ class FirebasePersistenceService {
         hasBingo: d.hasBingo !== false,
         hasQuiz: d.hasQuiz !== false,
         edition:
-          d.edition === 'family' || d.edition === 'christmas' || d.edition === 'senior'
+          d.edition === 'family' ||
+          d.edition === 'christmas' ||
+          d.edition === 'senior' ||
+          d.edition === 'tigrinya_kids'
             ? d.edition
             : 'adult',
         calledBallNumbers: Array.isArray(d.calledBallNumbers)
@@ -753,7 +759,7 @@ class FirebasePersistenceService {
       activeGame: 'bingo' | 'quiz';
       hasBingo: boolean;
       hasQuiz: boolean;
-      edition: 'adult' | 'family' | 'christmas' | 'senior';
+      edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids';
       calledBallNumbers: number[];
       playersSummary?: Array<{
         id?: string;
@@ -806,7 +812,10 @@ class FirebasePersistenceService {
           hasBingo: d.hasBingo !== false,
           hasQuiz: d.hasQuiz !== false,
           edition:
-            d.edition === 'family' || d.edition === 'christmas' || d.edition === 'senior'
+            d.edition === 'family' ||
+            d.edition === 'christmas' ||
+            d.edition === 'senior' ||
+            d.edition === 'tigrinya_kids'
               ? d.edition
               : 'adult',
           calledBallNumbers: Array.isArray(d.calledBallNumbers)

@@ -22,6 +22,7 @@ import {
   type GroupGameRoomState,
   type GroupGameType,
 } from './src/types/groupGames.ts';
+import { buildTigrinyaPronunciationGuide } from './src/audio/tigrinyaPhonetics.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -159,6 +160,16 @@ interface QuizActiveQuestionPayload {
   questionType: 'multiple_choice' | 'open_text';
   musicSongId?: string;
   musicHint?: string;
+  imageKey?: string;
+  visualId?: string;
+  visualBadge?: string;
+  visualFidel?: string[];
+  audioPromptText?: string;
+  audioPromptLang?: 'ti';
+  readOptionsAloud?: boolean;
+  optionsAudioLang?: 'ti' | 'match';
+  revealAudioText?: string;
+  revealAudioLang?: 'ti';
   question: string;
   options: [string, string, string, string];
   correctIndex: number;
@@ -191,7 +202,7 @@ interface QuizRoomState {
   hostKey?: string;
   hostName: string;
   isHostActive: boolean;
-  edition: 'adult' | 'family' | 'christmas' | 'senior';
+  edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids';
   phase: 'lobby' | 'question' | 'reveal' | 'finished';
   questionIndex: number;
   totalQuestions: number;
@@ -200,6 +211,7 @@ interface QuizRoomState {
   durationSec: number;
   showLiveAnswersOnScreen: boolean;
   showCodeOnScreen: boolean;
+  autoReadMode: 'host_only' | 'all' | 'off';
   teams: QuizTeamDef[];
   teamScores: Record<string, number>;
   participants: QuizParticipantInfo[];
@@ -768,6 +780,7 @@ function getOrCreateQuizRoom(roomId: string): QuizRoomState {
       durationSec: 60,
       showLiveAnswersOnScreen: true,
       showCodeOnScreen: true,
+      autoReadMode: 'host_only',
       teams: DEFAULT_QUIZ_TEAMS.map((t) => ({ ...t })),
       teamScores: {
         'team-red': 0,
@@ -796,6 +809,16 @@ function serializeQuizRoomPublic(room: QuizRoomState, isTvViewer = false) {
         questionType: room.currentQuestion.questionType,
         musicSongId: room.currentQuestion.musicSongId,
         musicHint: room.currentQuestion.musicHint,
+        imageKey: room.currentQuestion.imageKey,
+        visualId: room.currentQuestion.visualId,
+        visualBadge: room.currentQuestion.visualBadge,
+        visualFidel: room.currentQuestion.visualFidel,
+        audioPromptText: room.currentQuestion.audioPromptText,
+        audioPromptLang: room.currentQuestion.audioPromptLang,
+        readOptionsAloud: room.currentQuestion.readOptionsAloud,
+        optionsAudioLang: room.currentQuestion.optionsAudioLang,
+        revealAudioText: isRevealed ? room.currentQuestion.revealAudioText : undefined,
+        revealAudioLang: isRevealed ? room.currentQuestion.revealAudioLang : undefined,
         question: room.currentQuestion.question,
         options: room.currentQuestion.options,
         samplePlaceholder: room.currentQuestion.samplePlaceholder,
@@ -822,6 +845,7 @@ function serializeQuizRoomPublic(room: QuizRoomState, isTvViewer = false) {
     serverNow: Date.now(),
     showLiveAnswersOnScreen: room.showLiveAnswersOnScreen,
     showCodeOnScreen: room.showCodeOnScreen,
+    autoReadMode: room.autoReadMode || 'host_only',
     teams: room.teams,
     teamScores: room.teamScores,
     participants: room.participants,
@@ -3081,9 +3105,17 @@ wss.on('connection', (ws) => {
             payload?.edition === 'adult' ||
             payload?.edition === 'family' ||
             payload?.edition === 'christmas' ||
-            payload?.edition === 'senior'
+            payload?.edition === 'senior' ||
+            payload?.edition === 'tigrinya_kids'
           ) {
             room.edition = payload.edition;
+          }
+          if (
+            payload?.autoReadMode === 'host_only' ||
+            payload?.autoReadMode === 'all' ||
+            payload?.autoReadMode === 'off'
+          ) {
+            room.autoReadMode = payload.autoReadMode;
           }
           if (typeof payload?.totalQuestions === 'number' && payload.totalQuestions > 0) {
             room.totalQuestions = payload.totalQuestions;
@@ -3216,7 +3248,8 @@ wss.on('connection', (ws) => {
             payload.edition === 'adult' ||
             payload.edition === 'family' ||
             payload.edition === 'christmas' ||
-            payload.edition === 'senior'
+            payload.edition === 'senior' ||
+            payload.edition === 'tigrinya_kids'
           ) {
             room.edition = payload.edition;
           }
@@ -3234,6 +3267,24 @@ wss.on('connection', (ws) => {
             questionType: payload.question.questionType === 'open_text' ? 'open_text' : 'multiple_choice',
             musicSongId: payload.question.musicSongId ? String(payload.question.musicSongId) : undefined,
             musicHint: payload.question.musicHint ? String(payload.question.musicHint) : undefined,
+            imageKey: payload.question.imageKey ? String(payload.question.imageKey) : undefined,
+            visualId: payload.question.visualId ? String(payload.question.visualId) : undefined,
+            visualBadge: payload.question.visualBadge ? String(payload.question.visualBadge) : undefined,
+            visualFidel: Array.isArray(payload.question.visualFidel)
+              ? payload.question.visualFidel.map((v: any) => String(v)).slice(0, 12)
+              : undefined,
+            audioPromptText: payload.question.audioPromptText ? String(payload.question.audioPromptText) : undefined,
+            audioPromptLang: payload.question.audioPromptLang === 'ti' ? 'ti' : undefined,
+            readOptionsAloud:
+              typeof payload.question.readOptionsAloud === 'boolean'
+                ? payload.question.readOptionsAloud
+                : undefined,
+            optionsAudioLang:
+              payload.question.optionsAudioLang === 'ti' || payload.question.optionsAudioLang === 'match'
+                ? payload.question.optionsAudioLang
+                : undefined,
+            revealAudioText: payload.question.revealAudioText ? String(payload.question.revealAudioText) : undefined,
+            revealAudioLang: payload.question.revealAudioLang === 'ti' ? 'ti' : undefined,
             question: String(payload.question.question || ''),
             options: Array.isArray(payload.question.options) ? payload.question.options : ['', '', '', ''],
             correctIndex: Number(payload.question.correctIndex ?? 0),
@@ -3271,6 +3322,21 @@ wss.on('connection', (ws) => {
           if (!isQuizRoomHost(room, currentClient.id, payload)) break;
           room.showCodeOnScreen = Boolean(payload?.showCodeOnScreen);
           broadcastQuizState(targetQuizRoomId, room);
+          break;
+        }
+
+        case 'quiz:set_auto_read': {
+          const targetQuizRoomId = resolveQuizRoomId(currentClient, payload);
+          const room = getOrCreateQuizRoom(targetQuizRoomId);
+          if (!isQuizRoomHost(room, currentClient.id, payload)) break;
+          if (
+            payload?.autoReadMode === 'host_only' ||
+            payload?.autoReadMode === 'all' ||
+            payload?.autoReadMode === 'off'
+          ) {
+            room.autoReadMode = payload.autoReadMode;
+            broadcastQuizState(targetQuizRoomId, room);
+          }
           break;
         }
 
@@ -3468,9 +3534,13 @@ wss.on('connection', (ws) => {
             payload?.edition === 'adult' ||
             payload?.edition === 'family' ||
             payload?.edition === 'christmas' ||
-            payload?.edition === 'senior'
+            payload?.edition === 'senior' ||
+            payload?.edition === 'tigrinya_kids'
           ) {
             room.edition = payload.edition;
+          }
+          if (typeof payload?.totalQuestions === 'number' && payload.totalQuestions > 0) {
+            room.totalQuestions = payload.totalQuestions;
           }
           room.phase = 'lobby';
           room.questionIndex = 0;
@@ -4723,8 +4793,13 @@ async function hydrateRoomFromFirestoreIfNeeded(rawCode: string, forceRefresh = 
     const hasBingo = decoded.hasBingo !== false;
     const hasQuiz = decoded.hasQuiz !== false;
     const activeGame = decoded.activeGame === 'quiz' ? 'quiz' : 'bingo';
-    const edition: 'adult' | 'family' | 'christmas' =
-      decoded.edition === 'family' || decoded.edition === 'christmas' ? decoded.edition : 'adult';
+    const edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids' =
+      decoded.edition === 'family' ||
+      decoded.edition === 'christmas' ||
+      decoded.edition === 'senior' ||
+      decoded.edition === 'tigrinya_kids'
+        ? decoded.edition
+        : 'adult';
     const showCodeOnScreen = decoded.showCodeOnScreen !== false;
     const ballNumbers: number[] = Array.isArray(decoded.calledBallNumbers)
       ? decoded.calledBallNumbers
@@ -4801,7 +4876,13 @@ async function hydrateRoomFromFirestoreIfNeeded(rawCode: string, forceRefresh = 
 
         const qs = decoded.quizState;
         if (qs && typeof qs === 'object') {
-          if (qs.edition === 'adult' || qs.edition === 'family' || qs.edition === 'christmas') {
+          if (
+            qs.edition === 'adult' ||
+            qs.edition === 'family' ||
+            qs.edition === 'christmas' ||
+            qs.edition === 'senior' ||
+            qs.edition === 'tigrinya_kids'
+          ) {
             qRoom.edition = qs.edition;
           }
           if (qs.phase === 'lobby' || qs.phase === 'question' || qs.phase === 'reveal' || qs.phase === 'finished') {
@@ -4825,6 +4906,9 @@ async function hydrateRoomFromFirestoreIfNeeded(rawCode: string, forceRefresh = 
           if (typeof qs.showLiveAnswersOnScreen === 'boolean') {
             qRoom.showLiveAnswersOnScreen = qs.showLiveAnswersOnScreen;
           }
+          if (qs.autoReadMode === 'host_only' || qs.autoReadMode === 'all' || qs.autoReadMode === 'off') {
+            qRoom.autoReadMode = qs.autoReadMode;
+          }
           if (Array.isArray(qs.teams) && qs.teams.length >= 2) {
             qRoom.teams = qs.teams.slice(0, 6).map((t: any) => ({
               id: String(t.id),
@@ -4843,6 +4927,20 @@ async function hydrateRoomFromFirestoreIfNeeded(rawCode: string, forceRefresh = 
               id: String(cq.id || `q-${qRoom.questionIndex}`),
               category: String(cq.category || 'Kultur'),
               questionType: cq.questionType === 'open_text' ? 'open_text' : 'multiple_choice',
+              imageKey: cq.imageKey ? String(cq.imageKey) : undefined,
+              visualId: cq.visualId ? String(cq.visualId) : undefined,
+              visualBadge: cq.visualBadge ? String(cq.visualBadge) : undefined,
+              visualFidel: Array.isArray(cq.visualFidel) ? cq.visualFidel.map((v: any) => String(v)) : undefined,
+              audioPromptText: cq.audioPromptText ? String(cq.audioPromptText) : undefined,
+              audioPromptLang: cq.audioPromptLang === 'ti' ? 'ti' : undefined,
+              readOptionsAloud:
+                typeof cq.readOptionsAloud === 'boolean' ? cq.readOptionsAloud : undefined,
+              optionsAudioLang:
+                cq.optionsAudioLang === 'ti' || cq.optionsAudioLang === 'match'
+                  ? cq.optionsAudioLang
+                  : undefined,
+              revealAudioText: cq.revealAudioText ? String(cq.revealAudioText) : undefined,
+              revealAudioLang: cq.revealAudioLang === 'ti' ? 'ti' : undefined,
               question: String(cq.question || ''),
               options: Array.isArray(cq.options) && cq.options.length === 4 ? cq.options : ['', '', '', ''],
               correctIndex: typeof cq.correctIndex === 'number' ? cq.correctIndex : -1,
@@ -6612,14 +6710,40 @@ app.post('/api/free-passes/status', (req, res) => {
       error: check.error,
     });
   }
+  const maxUses = Math.max(1, Number(pass.maxUses) || 1);
+  const usedCount = Math.max(0, Number(pass.usedCount) || 0);
+  const alreadySameDevice = Boolean(deviceId && Array.isArray(pass.deviceIds) && pass.deviceIds.includes(deviceId));
+  const hasActiveWindow = typeof check.accessExpiresAtMs === 'number' && now < check.accessExpiresAtMs;
+  // Multi-use pass with all slots consumed by other devices (and this device has no active slot)
+  if (!alreadySameDevice && !hasActiveWindow && maxUses > 1 && usedCount >= maxUses) {
+    return res.json({
+      success: true,
+      valid: false,
+      reason: 'exhausted',
+      requiresPayment: true,
+      passLabel: pass.label,
+      error: `Alle plassene på dette prøvepasset er brukt opp (${usedCount}/${maxUses}).`,
+    });
+  }
   const remainingMs =
     typeof check.accessExpiresAtMs === 'number'
       ? Math.max(0, check.accessExpiresAtMs - now)
       : Math.max(0, Math.min(pass.expiresAtMs - now, (Number(pass.durationMinutes) || 60) * 60 * 1000));
+  const redemptions = Array.isArray(pass.redemptions) ? pass.redemptions : [];
+  const lastRedemptionName =
+    redemptions.length > 0
+      ? stripOwnerDetailsFromPassField(redemptions[redemptions.length - 1]?.organizerName)
+      : '';
+  const cleanOrgName = stripOwnerDetailsFromPassField(pass.organizerName);
+  const latestOrganizerName =
+    (lastRedemptionName && lastRedemptionName !== 'Invitert arrangør' ? lastRedemptionName : '') ||
+    (cleanOrgName && cleanOrgName !== 'Invitert arrangør' ? cleanOrgName : '');
+
   return res.json({
     success: true,
     valid: true,
     serverNowMs: now,
+    alreadyActivated: Boolean(pass.firstActivatedAt || typeof pass.accessExpiresAtMs === 'number'),
     pass: {
       code: pass.code,
       label: pass.label,
@@ -6628,7 +6752,8 @@ app.post('/api/free-passes/status', (req, res) => {
       remainingMs,
       serverNowMs: now,
       eventTitle: stripOwnerDetailsFromPassField(pass.eventTitle),
-      organizerName: stripOwnerDetailsFromPassField(pass.organizerName),
+      organizerName: cleanOrgName,
+      latestOrganizerName,
     },
   });
 });
@@ -6637,7 +6762,6 @@ app.post('/api/free-passes/redeem', (req, res) => {
   const code = sanitizeFreePassCode(req.body?.code);
   const organizerNameInput = stripOwnerDetailsFromPassField(String(req.body?.organizerName || '')).slice(0, 80);
   const deviceId = String(req.body?.deviceId || '').trim().slice(0, 80);
-  const hasValidSignedLink = Boolean(verifyFreePassToken(req.body?.signedToken, code));
 
   if (!code || code.length < 4) {
     return res.status(400).json({
@@ -6683,11 +6807,14 @@ app.post('/api/free-passes/redeem', (req, res) => {
 
   const alreadySameDevice = Boolean(deviceId && pass.deviceIds.includes(deviceId));
   let activeExpiryMs = windowCheck.accessExpiresAtMs;
-  const stillWithinActiveSingleUseWindow =
-    hasValidSignedLink && typeof activeExpiryMs === 'number' && now < activeExpiryMs;
+  // Så lenge prøveperioden IKKE har løpt ut, skal arrangøren alltid slippe rett inn uten betalingskrav
+  // — også fra en annen nettleser, in-app browser eller ved manuell kodeinntasting uten &tp=.
+  const stillWithinActiveWindow =
+    typeof activeExpiryMs === 'number' && now < activeExpiryMs;
+  let didMutate = false;
 
   if (!alreadySameDevice) {
-    if (usedCount >= maxUses && !stillWithinActiveSingleUseWindow) {
+    if (usedCount >= maxUses && !stillWithinActiveWindow) {
       return res.status(403).json({
         success: false,
         reason: 'exhausted',
@@ -6726,8 +6853,7 @@ app.post('/api/free-passes/redeem', (req, res) => {
         redeemedAt: now,
       });
     }
-    pass.updatedAt = now;
-    saveTrialPassesStore(trialPassesStore);
+    didMutate = true;
   } else if (typeof activeExpiryMs !== 'number') {
     const computedExpiry = Math.min(pass.expiresAtMs, now + durationMinutes * 60 * 1000);
     if (!pass.firstActivatedAt) pass.firstActivatedAt = now;
@@ -6739,6 +6865,28 @@ app.post('/api/free-passes/redeem', (req, res) => {
       }
       pass.deviceExpiries[deviceId] = activeExpiryMs;
     }
+    didMutate = true;
+  }
+
+  // Oppdater plassholdernavn ('Invitert arrangør') hvis arrangøren skriver inn navnet sitt nå
+  if (organizerNameInput && organizerNameInput !== 'Invitert arrangør') {
+    const cleanExistingPassName = stripOwnerDetailsFromPassField(pass.organizerName);
+    if (!cleanExistingPassName || cleanExistingPassName === 'Invitert arrangør') {
+      pass.organizerName = organizerNameInput;
+      didMutate = true;
+    }
+    if (pass.redemptions.length > 0) {
+      const last = pass.redemptions[pass.redemptions.length - 1];
+      const lastName = stripOwnerDetailsFromPassField(last?.organizerName);
+      if (!lastName || lastName === 'Invitert arrangør') {
+        last.organizerName = organizerNameInput;
+        didMutate = true;
+      }
+    }
+  }
+
+  if (didMutate) {
+    pass.updatedAt = now;
     saveTrialPassesStore(trialPassesStore);
   }
 
@@ -6752,7 +6900,7 @@ app.post('/api/free-passes/redeem', (req, res) => {
 
   return res.json({
     success: true,
-    alreadyRedeemedBySameDevice: alreadySameDevice || stillWithinActiveSingleUseWindow,
+    alreadyRedeemedBySameDevice: alreadySameDevice || stillWithinActiveWindow,
     serverNowMs: now,
     pass: {
       code: pass.code,
@@ -7284,8 +7432,8 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
   },
   ti: {
     style:
-      'Speak ONLY in pure, native Eritrean Tigrinya (ትግርኛ, Asmara dialect) as a warm Bingo caller. Strictly pronounce Tigrinya pharyngeal consonants ሓ/ሐ [ħ], ዓ/ዐ [ʕ], and ejective/fricative ቐ [qʼ/χʼ] clearly and naturally in Eritrean Tigrinya phonology. NEVER use Amharic pronunciation, Amharic accent, Amharic vowel coloring, or English.',
-    voice: 'Kore',
+      'Speak ONLY in pure, native female Eritrean Tigrinya (ትግርኛ, Asmara dialect), warm and crystal clear for children under 14, with zero Amharic or foreign accent. Crisp pharyngeals ሓ/ሐ [ħ], ዓ/ዐ [ʕ], uvular ejectives ቀ [qʼ] & ቐ [χʼ], glottalized ጸ [t͡sʼ], ጠ [tʼ], ጨ [t͡ʃʼ], firm voiced /ɡ/, and clean 6th-order sadis consonants read straight without Amharic vowel coloring.',
+    voice: 'Aoede',
   },
   sv: {
     style: 'Speak strictly in clear, warm Swedish (sv-SE) as a Bingo caller reading the letter and Swedish number words aloud.',
@@ -7309,7 +7457,7 @@ const TTS_LANGUAGE_PROFILES: Record<string, { style: string; voice: string }> = 
   },
 };
 
-const TTS_CACHE_VERSION = 'v3';
+const TTS_CACHE_VERSION = 'v6';
 const TTS_CACHE_MAX_ENTRIES = 1200;
 const TTS_DISK_CACHE_DIR = path.join(ROOM_DATA_DIR, 'tts-cache');
 const ttsAudioCache = new Map<string, { buffer: Buffer; mimeType: string }>();
@@ -7321,11 +7469,11 @@ let ttsFlashCooldownUntil = 0;
 let ttsLiveCooldownUntil = 0;
 let ttsLastQuotaLogAt = 0;
 
-// Purge legacy Tigrinya cached audio files from earlier versions so stale/Amharic-accented clips are never served
+// Purge legacy cached audio files from earlier versions so stale/mispronounced/wrong-language clips are never served
 try {
   if (fs.existsSync(TTS_DISK_CACHE_DIR)) {
     for (const file of fs.readdirSync(TTS_DISK_CACHE_DIR)) {
-      if (file.startsWith('ti_') && !file.startsWith(`ti_${TTS_CACHE_VERSION}_`)) {
+      if (!file.includes(`_${TTS_CACHE_VERSION}_`)) {
         try {
           fs.unlinkSync(path.join(TTS_DISK_CACHE_DIR, file));
         } catch {
@@ -7596,28 +7744,87 @@ function enqueueGeminiTts<T>(fn: () => Promise<T>, minGapMs = 450): Promise<T> {
   return run;
 }
 
-let ttsLiveQueueTail: Promise<void> = Promise.resolve();
+type TtsPriority = 'high' | 'low';
+interface LiveQueueItem {
+  cacheKey?: string;
+  fn: () => Promise<unknown>;
+  minGapMs: number;
+  resolve: (val: unknown) => void;
+  reject: (err: unknown) => void;
+}
+const ttsLiveHighQueue: LiveQueueItem[] = [];
+const ttsLiveLowQueue: LiveQueueItem[] = [];
+let ttsLiveWorkerRunning = false;
 let lastGeminiLiveCallAt = 0;
 
-function enqueueGeminiLiveTts<T>(fn: () => Promise<T>, minGapMs = 120): Promise<T> {
-  const run = ttsLiveQueueTail.then(async () => {
-    const elapsed = Date.now() - lastGeminiLiveCallAt;
-    if (elapsed < minGapMs) {
-      await sleepMs(minGapMs - elapsed);
+async function drainGeminiLiveQueue(): Promise<void> {
+  if (ttsLiveWorkerRunning) return;
+  ttsLiveWorkerRunning = true;
+  try {
+    while (ttsLiveHighQueue.length > 0 || ttsLiveLowQueue.length > 0) {
+      const next = ttsLiveHighQueue.shift() || ttsLiveLowQueue.shift();
+      if (!next) continue;
+      const elapsed = Date.now() - lastGeminiLiveCallAt;
+      if (elapsed < next.minGapMs) {
+        await sleepMs(next.minGapMs - elapsed);
+      }
+      lastGeminiLiveCallAt = Date.now();
+      try {
+        const res = await next.fn();
+        next.resolve(res);
+      } catch (err) {
+        next.reject(err);
+      }
     }
-    lastGeminiLiveCallAt = Date.now();
-    return fn();
+  } finally {
+    ttsLiveWorkerRunning = false;
+    if (ttsLiveHighQueue.length > 0 || ttsLiveLowQueue.length > 0) {
+      void drainGeminiLiveQueue();
+    }
+  }
+}
+
+function promoteLiveTtsKey(cacheKey?: string, minGapMs = 80): boolean {
+  if (!cacheKey) return false;
+  const lowIdx = ttsLiveLowQueue.findIndex((q) => q.cacheKey === cacheKey);
+  if (lowIdx === -1) return false;
+  const [promoted] = ttsLiveLowQueue.splice(lowIdx, 1);
+  promoted.minGapMs = Math.min(promoted.minGapMs, minGapMs);
+  ttsLiveHighQueue.push(promoted);
+  void drainGeminiLiveQueue();
+  return true;
+}
+
+function enqueueGeminiLiveTts<T>(
+  fn: () => Promise<T>,
+  minGapMs = 100,
+  priority: TtsPriority = 'high',
+  cacheKey?: string
+): Promise<T> {
+  if (priority === 'high' && cacheKey) {
+    promoteLiveTtsKey(cacheKey, minGapMs);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const item: LiveQueueItem = {
+      cacheKey,
+      fn: fn as () => Promise<unknown>,
+      minGapMs,
+      resolve: resolve as (val: unknown) => void,
+      reject,
+    };
+    if (priority === 'high') {
+      ttsLiveHighQueue.push(item);
+    } else {
+      ttsLiveLowQueue.push(item);
+    }
+    void drainGeminiLiveQueue();
   });
-  ttsLiveQueueTail = run.then(
-    () => undefined,
-    () => undefined
-  );
-  return run;
 }
 
 async function synthesizeWithGeminiLive(
   text: string,
-  lang: string
+  lang: string,
+  priority: TtsPriority = 'high'
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   const ai = getGeminiTtsClient();
   if (!ai) {
@@ -7660,6 +7867,22 @@ async function synthesizeWithGeminiLive(
         };
       });
 
+      const normalizedSpeechText =
+        lang === 'ti'
+          ? cleanText.replace(/[·•]/g, '፣ ').replace(/[«»]/g, '').replace(/\s+/g, ' ').trim()
+          : cleanText;
+      const tiGuide = lang === 'ti' ? buildTigrinyaPronunciationGuide(normalizedSpeechText) : null;
+      const liveSystemInstruction =
+        lang === 'ti'
+          ? 'You are a female native Eritrean Tigrinya elementary teacher born and raised in Asmara, Eritrea. ' +
+            'Speak ONLY in pure, clear, warm Asmara Eritrean Tigrinya for children under 14 — NEVER use Amharic, Ethiopian, Arabic, or any foreign accent or cadence. ' +
+            'Read EVERY SINGLE WORD AND LETTER inside « » aloud from start to finish in exact order — NEVER skip, drop, shorten, or omit any word or letter. ' +
+            'Speak at a clear, natural, unhurried child-friendly pace with pure Eritrean pharyngeals ሐ/ሓ [ħ] and ዓ/ዐ [ʕ], ejectives ጸ [t͡sʼ], ጠ [tʼ], ጨ [t͡ʃʼ], ቀ [qʼ], uvular ቐ [χʼ], firm hard /ɡ/ (e.g. ንግሆ = [nɨɡ.ho] "ngho"), and crisp 6th-order sadis consonants. ' +
+            'Follow any silent [GUIDE: ...] strictly for phonology and NEVER speak the guide or any extra words aloud.'
+          : `${profile.style} You are a verbatim text-to-speech engine. ` +
+            'Read ONLY the exact target text between « and » aloud once in that language. ' +
+            'Never add greetings, translations, commentary, or extra words.';
+
       let liveErr: unknown = null;
       let session: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
       try {
@@ -7667,16 +7890,15 @@ async function synthesizeWithGeminiLive(
           model: 'gemini-4-live',
           config: {
             responseModalities: [Modality.AUDIO],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: {
+              thinkingLevel: lang === 'ti' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+            },
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: { voiceName: profile.voice },
               },
             },
-            systemInstruction:
-              `${profile.style} You are a verbatim text-to-speech engine. ` +
-              'Read ONLY the exact target text between « and » aloud once in that language. ' +
-              'Never add greetings, translations, commentary, or extra words.',
+            systemInstruction: liveSystemInstruction,
           },
           callbacks: {
             onmessage: (msg) => {
@@ -7706,15 +7928,21 @@ async function synthesizeWithGeminiLive(
 
         await Promise.race([setupPromise, sleepMs(2500)]);
         const userPrompt =
-          attemptIdx === 0
-            ? `Pronounce aloud once: «${cleanText}»`
-            : `Speak this exact phrase aloud now without skipping: «${cleanText}»`;
+          lang === 'ti'
+            ? attemptIdx === 0
+              ? `Pronounce EVERY word and letter once: «${normalizedSpeechText}» [GUIDE: ${tiGuide}]`
+              : `Speak EVERY word of this exact Eritrean Tigrinya text aloud now without skipping any word: «${normalizedSpeechText}» [GUIDE: ${tiGuide}]`
+            : attemptIdx === 0
+            ? `Pronounce aloud once: «${normalizedSpeechText}»`
+            : `Speak this exact phrase aloud now without skipping: «${normalizedSpeechText}»`;
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: userPrompt }] }],
           turnComplete: true,
         });
 
-        await Promise.race([turnPromise, sleepMs(9000)]);
+        const liveTimeoutMs =
+          lang === 'ti' ? Math.min(22000, Math.max(9500, normalizedSpeechText.length * 150)) : 9000;
+        await Promise.race([turnPromise, sleepMs(liveTimeoutMs)]);
       } finally {
         try {
           session?.close();
@@ -7752,7 +7980,7 @@ async function synthesizeWithGeminiLive(
     cacheTtsAudio(cacheKey, entry);
     writeTtsDiskCache(lang, cacheKey, wavBuffer, 'audio/wav');
     return entry;
-  }).catch((err) => {
+  }, priority === 'high' ? 80 : 320, priority, cacheKey).catch((err) => {
     const parsed = parseGeminiTtsError(err);
     if (parsed.isQuota || parsed.isAuth) {
       ttsLiveCooldownUntil =
@@ -7817,7 +8045,8 @@ function extractTigrinyaTokens(text: string): string[] {
 
 async function synthesizeTigrinyaWithGemini(
   text: string,
-  allowShortRetryWait = true
+  allowShortRetryWait = true,
+  priority: TtsPriority = 'high'
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   const cleanText = text.trim();
   const cacheKey = `${TTS_CACHE_VERSION}:ti:${cleanText}`;
@@ -7829,6 +8058,8 @@ async function synthesizeTigrinyaWithGemini(
 
   const ai = getGeminiTtsClient();
   const profile = TTS_LANGUAGE_PROFILES.ti;
+  const tiPhoneticGuide = buildTigrinyaPronunciationGuide(cleanText);
+  const tiStylePrompt = `${profile.style} Pronunciation cue: ${tiPhoneticGuide}`;
 
   const tryGeminiModel = async (
     client: GoogleGenAI,
@@ -7843,7 +8074,7 @@ async function synthesizeTigrinyaWithGemini(
             {
               text: cleanText,
               speechMetadata: {
-                style: profile.style,
+                style: tiStylePrompt,
               },
             },
           ],
@@ -7905,12 +8136,21 @@ async function synthesizeTigrinyaWithGemini(
   };
 
   if (ai) {
+    // Primary for Eritrean Tigrinya: gemini-4-live (Aoede female voice + ThinkingLevel.LOW + silent IPA/phonetic guide),
+    // giving consistent accent-free Asmara Tigrinya for kids across all words without burning the 10/day 3.8 TTS quota.
+    if (Date.now() >= ttsLiveCooldownUntil) {
+      try {
+        return await synthesizeWithGeminiLive(cleanText, 'ti', priority);
+      } catch (liveErr) {
+        console.warn('gemini-4-live Tigrinya TTS error:', (liveErr as Error)?.message || liveErr);
+      }
+    }
+
     const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
-    // Prefer authentic native Eritrean Tigrinya phonology on flash-tts first, failing over seamlessly to flash-lite-tts
     if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
     if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
 
-    // If both Gemini TTS models are temporarily in cooldown, immediately stitch from cached native tokens if possible
+    // If Live failed and both 3.8 TTS models are temporarily in cooldown, immediately stitch cached native tokens if possible
     if (modelsToTry.length === 0) {
       const stitchedNow = tryStitchTokens();
       if (stitchedNow) return stitchedNow;
@@ -7946,16 +8186,7 @@ async function synthesizeTigrinyaWithGemini(
     const stitchedCached = tryStitchTokens();
     if (stitchedCached) return stitchedCached;
 
-    // Seamless native Eritrean Tigrinya failover via gemini-4-live (24kHz PCM -> WAV, disk cached)
-    if (Date.now() >= ttsLiveCooldownUntil) {
-      try {
-        return await synthesizeWithGeminiLive(cleanText, 'ti');
-      } catch (liveErr) {
-        console.warn('gemini-4-live Tigrinya TTS error:', (liveErr as Error)?.message || liveErr);
-      }
-    }
-
-    // If short cooldown remains (<= 16s) across TTS / Live models, wait briefly and retry
+    // If short cooldown remains (<= 16s) across Live / TTS models, wait briefly and retry
     const earliestCooldownUntil = Math.min(ttsLiteCooldownUntil, ttsFlashCooldownUntil, ttsLiveCooldownUntil);
     const remainingCooldownMs = Math.max(0, earliestCooldownUntil - Date.now() + 250);
     if (allowShortRetryWait && remainingCooldownMs <= 16500) {
@@ -7972,7 +8203,7 @@ async function synthesizeTigrinyaWithGemini(
 
       if (Date.now() >= ttsLiveCooldownUntil) {
         try {
-          return await synthesizeWithGeminiLive(cleanText, 'ti');
+          return await synthesizeWithGeminiLive(cleanText, 'ti', priority);
         } catch {
           // continue to try 3.8 models if open
         }
@@ -8049,7 +8280,7 @@ async function runTigrinyaCoreWarmup(): Promise<void> {
         await sleepMs(Math.min(earliestWait + 400, 18000));
       }
       try {
-        await synthesizeTigrinyaWithGemini(phrase, false);
+        await synthesizeTigrinyaWithGemini(phrase, false, 'low');
       } catch {
         await sleepMs(9000);
       }
@@ -8063,26 +8294,30 @@ async function runTigrinyaCoreWarmup(): Promise<void> {
 
 setTimeout(() => {
   void runTigrinyaCoreWarmup();
-}, 10000);
+}, 15000);
 
 app.post('/api/tts/warm', (req, res) => {
   const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'ti';
-  if (rawLang === 'ti') {
+  const mode = typeof req.body?.mode === 'string' ? req.body.mode.trim().toLowerCase() : 'bingo';
+  if (rawLang === 'ti' && mode !== 'quiz') {
     void runTigrinyaCoreWarmup();
   }
-  return res.json({ ok: true, warming: rawLang === 'ti' });
+  return res.json({ ok: true, warming: rawLang === 'ti' && mode !== 'quiz' });
 });
 
 app.post('/api/tts/speak', async (req, res) => {
   const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'nb';
   const lang = Object.prototype.hasOwnProperty.call(TTS_LANGUAGE_PROFILES, rawLang) ? rawLang : 'nb';
+  const priority: TtsPriority = req.body?.priority === 'low' ? 'low' : 'high';
 
   if (!rawText || rawText.length > 1200) {
     return res.status(400).json({ error: 'Invalid TTS text.' });
   }
 
-  lastLiveTtsRequestAt = Date.now();
+  if (priority === 'high') {
+    lastLiveTtsRequestAt = Date.now();
+  }
   const cacheKey = `${TTS_CACHE_VERSION}:${lang}:${rawText}`;
   const cached = ttsAudioCache.get(cacheKey) || readTtsDiskCache(lang, cacheKey);
   if (cached) {
@@ -8155,8 +8390,21 @@ app.post('/api/tts/speak', async (req, res) => {
 
   const runGenerateAudio = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
     if (lang === 'ti') {
-      void runTigrinyaCoreWarmup();
-      return synthesizeTigrinyaWithGemini(rawText, true);
+      return synthesizeTigrinyaWithGemini(rawText, true, priority);
+    }
+
+    // For all languages supported by deterministic native HTTP TTS (nb, sv, ar, en, de, es, fr),
+    // synthesize directly with verbatim native speech first — gemini-4-live can hallucinate
+    // words or drift into unrelated languages on short prompts.
+    if (FALLBACK_TTS_LOCALE_MAP[lang]) {
+      try {
+        const fb = await synthesizeFallbackTts(rawText, lang);
+        cacheTtsAudio(cacheKey, fb);
+        writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
+        return fb;
+      } catch (fbErr) {
+        console.warn(`Native HTTP TTS error (${lang}), failing over to 3.8 TTS:`, (fbErr as Error)?.message || fbErr);
+      }
     }
 
     const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
@@ -8189,23 +8437,13 @@ app.post('/api/tts/speak', async (req, res) => {
       }
     }
 
-    // Fail over to gemini-4-live neural speech for any language (cached on disk once generated)
-    if (ai && Date.now() >= ttsLiveCooldownUntil) {
-      try {
-        return await synthesizeWithGeminiLive(rawText, lang);
-      } catch (liveErr) {
-        console.warn(`gemini-4-live TTS error (${lang}):`, (liveErr as Error)?.message || liveErr);
-      }
-    }
-
-    // Automatic real speech HTTP fallback for languages with native HTTP fallback locale.
-    const fb = await synthesizeFallbackTts(rawText, lang);
-    cacheTtsAudio(cacheKey, fb);
-    writeTtsDiskCache(lang, cacheKey, fb.buffer, fb.mimeType);
-    return fb;
+    throw new Error(`Unable to synthesize verbatim ${lang} audio.`);
   };
 
   try {
+    if (priority === 'high') {
+      promoteLiveTtsKey(cacheKey, 80);
+    }
     let pending = ttsInFlight.get(cacheKey);
     if (!pending) {
       pending = runGenerateAudio();
@@ -8332,6 +8570,22 @@ async function translateLinesBatchGtx(
   return result;
 }
 
+const QUIZ_TI_FOREIGN_SCRIPT_RE =
+  /[\u0590-\u06FF\u0750-\u077F\u08A0-\u08FF\u0900-\u11FF\u1380-\u1FFF\u2E00-\u9FFF\uA000-\uFFFF]/;
+
+function payloadContainsForeignScript(obj: Record<string, unknown>): boolean {
+  const vals: string[] = [];
+  for (const v of Object.values(obj)) {
+    if (typeof v === 'string') vals.push(v);
+    else if (Array.isArray(v)) {
+      v.forEach((item) => {
+        if (typeof item === 'string') vals.push(item);
+      });
+    }
+  }
+  return vals.some((s) => QUIZ_TI_FOREIGN_SCRIPT_RE.test(s));
+}
+
 app.post('/api/quiz/translate', async (req, res) => {
   const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.trim().toLowerCase() : 'nb';
   const lang = Object.prototype.hasOwnProperty.call(TARGET_LANG_NAMES, rawLang) ? rawLang : 'nb';
@@ -8367,10 +8621,10 @@ app.post('/api/quiz/translate', async (req, res) => {
     mimeTip,
     mimeCategory,
   });
-  const cacheKey = `${lang}:${signature}`;
+  const cacheKey = `v3:${lang}:${signature}`;
 
   const cached = quizTranslationMemoryCache.get(cacheKey) || readQuizI18nDiskCache(lang, cacheKey);
-  if (cached) {
+  if (cached && !(lang === 'ti' && payloadContainsForeignScript(cached))) {
     quizTranslationMemoryCache.set(cacheKey, cached);
     return res.json({ ok: true, translated: cached });
   }
@@ -8378,49 +8632,77 @@ app.post('/api/quiz/translate', async (req, res) => {
   const runTranslate = async (): Promise<Record<string, unknown>> => {
     const ai = getGeminiTtsClient();
     if (ai) {
-      try {
-        const targetName = TARGET_LANG_NAMES[lang];
-        const promptPayload = {
-          question,
-          options,
-          musicHint,
-          wordplayJoke,
-          hostAnswerNote,
-          samplePlaceholder,
-          mimeWord,
-          mimeTip,
-          mimeCategory,
-        };
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Translate all non-empty Norwegian string values in this JSON object accurately and naturally into ${targetName}. Keep proper nouns (like city names Skien, Porsgrunn, people names, song/movie titles) recognizable. Preserve array order and JSON keys strictly. Return valid JSON only.\n\n${JSON.stringify(
-                    promptPayload
-                  )}`,
-                },
-              ],
+      const targetName = TARGET_LANG_NAMES[lang];
+      const promptPayload = {
+        question,
+        options,
+        musicHint,
+        wordplayJoke,
+        hostAnswerNote,
+        samplePlaceholder,
+        mimeWord,
+        mimeTip,
+        mimeCategory,
+      };
+      const tiExtraInstruction =
+        lang === 'ti'
+          ? ' Write strictly in natural, kid-friendly Eritrean Tigrinya (Asmara dialect, pure Ge\'ez script \\u1200-\\u137F only — NEVER use Arabic, Hebrew, Oriya, Hindi, Tamil, Khmer, Norwegian, English, or Amharic-only vocabulary). Keep all existing Ge\'ez Fidel characters and Tigrinya words (like ስ, ሽ, ንግሆ, ኣንበሳ) strictly verbatim, replace "·" between Fidel letters with Tigrinya commas "፣ ", and keep any option that is already pure Ge\'ez unchanged.'
+          : '';
+      const modelsToTry = lang === 'ti' ? ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'] : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      for (const modelName of modelsToTry) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Translate all non-empty Norwegian string values in this JSON object accurately and naturally into ${targetName}.${tiExtraInstruction} Keep proper nouns recognizable. Preserve array order and JSON keys strictly. Return valid JSON only.\n\n${JSON.stringify(
+                      promptPayload
+                    )}`,
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseMimeType: 'application/json',
+              temperature: 0.1,
             },
-          ],
-          config: {
-            responseMimeType: 'application/json',
-          },
-        });
-        const rawJson = response.text || '';
-        if (rawJson) {
-          const parsed = JSON.parse(rawJson) as Record<string, unknown>;
-          if (parsed && typeof parsed === 'object') {
-            quizTranslationMemoryCache.set(cacheKey, parsed);
-            writeQuizI18nDiskCache(lang, cacheKey, parsed);
-            return parsed;
+          });
+          const rawJson = response.text || '';
+          if (rawJson) {
+            const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object') {
+              if (lang === 'ti' && Array.isArray(parsed.options)) {
+                parsed.options = parsed.options.map((opt, idx) => {
+                  const origOpt = options[idx] || '';
+                  if (origOpt && /^[\u1200-\u137F\s፣።?!«»"'-]+$/.test(origOpt)) {
+                    return origOpt;
+                  }
+                  return typeof opt === 'string' ? opt.replace(/[·•]/g, '፣ ').trim() : opt;
+                });
+              }
+              if (lang === 'ti' && typeof parsed.question === 'string') {
+                parsed.question = parsed.question.replace(/[·•]/g, '፣ ').trim();
+              }
+              if (lang === 'ti' && payloadContainsForeignScript(parsed)) {
+                continue;
+              }
+              quizTranslationMemoryCache.set(cacheKey, parsed);
+              writeQuizI18nDiskCache(lang, cacheKey, parsed);
+              return parsed;
+            }
           }
+        } catch {
+          // Try next model
         }
-      } catch {
-        // Fallback to batch translator below
       }
+    }
+
+    // NEVER fall back to Google Translate GTX for Tigrinya: GTX corrupts mixed Ge'ez input into Arabic/Tamil/Hebrew/Khmer.
+    if (lang === 'ti') {
+      throw new Error('Strict Tigrinya translation unavailable cleanly.');
     }
 
     const lines = [
@@ -8471,7 +8753,7 @@ app.post('/api/quiz/translate', async (req, res) => {
     const translated = await pending;
     return res.json({ ok: true, translated });
   } catch {
-    // Graceful fallback: return original fields rather than failing UI
+    // Graceful fallback: return original fields rather than corrupting UI
     return res.json({ ok: true, translated: fields, fallback: true });
   }
 });
@@ -8624,16 +8906,27 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 // Vite middleware in dev or static files in production
 async function startServer() {
   const args = process.argv.slice(2);
-  const portIdx = args.indexOf('--port');
-  const hostIdx = args.indexOf('--host');
-  const cliPort = portIdx !== -1 && args[portIdx + 1] ? Number(args[portIdx + 1]) : null;
-  const cliHost = hostIdx !== -1 && args[hostIdx + 1] ? args[hostIdx + 1] : null;
+  const readCliArg = (flag: string): string | null => {
+    const eqPrefix = `${flag}=`;
+    const eqMatch = args.find((a) => a.startsWith(eqPrefix));
+    if (eqMatch) return eqMatch.slice(eqPrefix.length).trim() || null;
+    const idx = args.indexOf(flag);
+    if (idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('--')) {
+      return args[idx + 1].trim() || null;
+    }
+    return null;
+  };
+  const cliPortRaw = readCliArg('--port');
+  const cliPort = cliPortRaw ? Number(cliPortRaw) : null;
+  const cliHost = readCliArg('--host');
 
   // In development, default to port 3000 as required by the runtime environment.
   // In production, respect process.env.PORT if provided.
   const isProd = process.env.NODE_ENV === 'production';
   const port = cliPort || (isProd ? (Number(process.env.PORT) || 3000) : 3000);
   const host = cliHost || process.env.HOST || '0.0.0.0';
+
+  let startViteInBackground: (() => void) | null = null;
 
   if (isProd) {
     app.use(
@@ -8654,39 +8947,57 @@ async function startServer() {
       res.sendFile(path.join(__dirname, 'dist', 'index.html'));
     });
   } else {
-    // Mount Vite middlewares in development with HMR & extra WS server disabled to avoid port 24678 conflicts.
-    // Initialize asynchronously so server.listen binds port 3000 immediately and avoids startup probe timeouts.
+    // Mount Vite middlewares in development with HMR, extra WS server, and file watching disabled.
+    // Initialize asynchronously AFTER server.listen binds port 3000 so startup probes succeed immediately.
     let viteMiddleware: any = null;
-    const viteReadyPromise = import('vite')
-      .then(({ createServer: createViteServer }) =>
-        createViteServer({
-          server: {
-            middlewareMode: true,
-            hmr: false,
-            ws: false,
-          },
-          appType: 'spa',
-        })
-      )
-      .then((vite) => {
-        viteMiddleware = vite.middlewares;
-        return vite.middlewares;
-      })
-      .catch((err) => {
-        console.error('Failed to initialize Vite dev middleware:', err);
-        throw err;
+    let viteReadyPromise: Promise<any> | null = null;
+
+    const ensureViteReady = () => {
+      if (!viteReadyPromise) {
+        viteReadyPromise = import('vite')
+          .then(({ createServer: createViteServer }) =>
+            createViteServer({
+              server: {
+                middlewareMode: true,
+                hmr: false,
+                ws: false,
+                watch: null,
+              },
+              appType: 'spa',
+            })
+          )
+          .then((vite) => {
+            viteMiddleware = vite.middlewares;
+            return vite.middlewares;
+          })
+          .catch((err) => {
+            console.error('Failed to initialize Vite dev middleware:', err);
+            viteReadyPromise = null;
+            throw err;
+          });
+      }
+      return viteReadyPromise;
+    };
+
+    startViteInBackground = () => {
+      setImmediate(() => {
+        void ensureViteReady().catch(() => {});
       });
+    };
 
     app.use((req, res, next) => {
       if (viteMiddleware) {
         return viteMiddleware(req, res, next);
       }
-      viteReadyPromise.then((mw) => mw(req, res, next)).catch(next);
+      ensureViteReady().then((mw) => mw(req, res, next)).catch(next);
     });
   }
 
   server.listen(port, host, () => {
     console.log(`JoyPulse Bingo server running on http://${host}:${port}`);
+    if (startViteInBackground) {
+      startViteInBackground();
+    }
     void syncPublicConfigFromFirestore(true);
   });
 }

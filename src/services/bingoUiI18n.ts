@@ -217,6 +217,8 @@ export interface BingoUiTexts {
     quizChristmasDesc: string;
     quizSeniorTitle: string;
     quizSeniorDesc: string;
+    quizTigrinyaKidsTitle: string;
+    quizTigrinyaKidsDesc: string;
     memoryTitle: string;
     memoryDesc: string;
   };
@@ -532,6 +534,8 @@ const NB: BingoUiTexts = {
     quizChristmasDesc: '300 julespørsmål og 80 morsomme mimekort',
     quizSeniorTitle: 'Senior Grenland Quiz',
     quizSeniorDesc: 'Musikk-gjetting, lokalhistorie og hyggelige minner',
+    quizTigrinyaKidsTitle: 'Tigrinja Barnequiz (< 14 år)',
+    quizTigrinyaKidsDesc: 'Lær eritreisk alfabet (ስ/ሽ), lytt og svar, synonymer/motsetninger, byer & bilder',
     memoryTitle: 'Memory (Bildespill)',
     memoryDesc: '30 bildekort / 15 par med lagpoeng og samarbeid',
   },
@@ -849,6 +853,8 @@ const EN: BingoUiTexts = {
     quizChristmasDesc: '300 holiday questions and 80 playful mime cards',
     quizSeniorTitle: 'Senior Grenland Quiz',
     quizSeniorDesc: 'Music guessing, local history & warm memories',
+    quizTigrinyaKidsTitle: 'Tigrinya Kids Quiz (< 14)',
+    quizTigrinyaKidsDesc: 'Learn Ge’ez Fidel alphabet, listen & answer, synonyms/opposites, Eritrean cities & pictures',
     memoryTitle: 'Memory (Picture Matching)',
     memoryDesc: '30 picture cards / 15 pairs with team scoring',
   },
@@ -1166,6 +1172,8 @@ const TI: BingoUiTexts = {
     quizChristmasDesc: '300 ሕቶታት ልደትን 80 መዛነዪ ካርድታትን',
     quizSeniorTitle: 'ሲኒየር ግሬንላንድ ኩዊዝ',
     quizSeniorDesc: 'ግምታ ሙዚቃ፡ ታሪኽ ከባቢን ጽቡቕ ዝኽርታትን',
+    quizTigrinyaKidsTitle: 'ናይ ቆልዑ ፊደላት ትግርኛ (< 14)',
+    quizTigrinyaKidsDesc: 'ፊደላት ግዕዝ (ስ/ሽ)፣ ስምዕካ መልስ፣ ቃላት፣ ከተማታትን ስእልታትን ኤርትራ',
     memoryTitle: 'ሜሞሪ (ጸወታ ስእሊ)',
     memoryDesc: '30 ስእላዊ ካርድታት / 15 ጽምዲ ብሓባራዊ ነጥቢ',
   },
@@ -1483,6 +1491,8 @@ const SV: BingoUiTexts = {
     quizChristmasDesc: '300 julfrågor och 80 roliga charadkort',
     quizSeniorTitle: 'Senior Grenland Quiz',
     quizSeniorDesc: 'Musikgissning, lokalhistoria & fina minnen',
+    quizTigrinyaKidsTitle: 'Tigrinja Barnquiz (< 14 år)',
+    quizTigrinyaKidsDesc: 'Lär dig Fidel-alfabetet, lyssna & svara, ord, städer & bilder från Eritrea',
     memoryTitle: 'Memory (Bildspel)',
     memoryDesc: '30 bildkort / 15 par med lagpoäng och samarbete',
   },
@@ -1800,6 +1810,8 @@ const DE: BingoUiTexts = {
     quizChristmasDesc: '300 Weihnachtsfragen und 80 Pantomimekarten',
     quizSeniorTitle: 'Senior Grenland Quiz',
     quizSeniorDesc: 'Musikraten, Heimatgeschichte & schöne Erinnerungen',
+    quizTigrinyaKidsTitle: 'Tigrinya Kinderquiz (< 14 J.)',
+    quizTigrinyaKidsDesc: 'Fidel-Alphabet lernen, Hören & Antworten, Wörter, Städte & Bilder aus Eritrea',
     memoryTitle: 'Memory (Bilderspiel)',
     memoryDesc: '30 Bildkarten / 15 Paare mit Teamwertung',
   },
@@ -2117,6 +2129,8 @@ const ES: BingoUiTexts = {
     quizChristmasDesc: '300 preguntas navideñas y 80 tarjetas de mímica',
     quizSeniorTitle: 'Quiz Sénior Grenland',
     quizSeniorDesc: 'Adivinar música, historia local y bonitos recuerdos',
+    quizTigrinyaKidsTitle: 'Quiz Tigrinya Niños (< 14)',
+    quizTigrinyaKidsDesc: 'Aprende el alfabeto Fidel, escucha y responde, palabras y ciudades de Eritrea',
     memoryTitle: 'Memory (Parejas de imágenes)',
     memoryDesc: '30 cartas / 15 parejas con puntos por equipo',
   },
@@ -2434,6 +2448,8 @@ const FR: BingoUiTexts = {
     quizChristmasDesc: '300 questions de fête et 80 cartes de mime',
     quizSeniorTitle: 'Quiz Senior Grenland',
     quizSeniorDesc: 'Devinettes musicales, histoire locale et beaux souvenirs',
+    quizTigrinyaKidsTitle: 'Quiz Tigrinya Enfants (< 14)',
+    quizTigrinyaKidsDesc: 'Apprends l’alphabet Fidel, écoute et réponds, mots, villes et images d’Érythrée',
     memoryTitle: 'Memory (Jeu de paires)',
     memoryDesc: '30 cartes / 15 paires avec score d’équipe',
   },
@@ -2751,6 +2767,8 @@ const AR: BingoUiTexts = {
     quizChristmasDesc: '300 سؤال و80 بطاقة تمثيل صامت ممتعة',
     quizSeniorTitle: 'مسابقة كبار السن غرينلاند',
     quizSeniorDesc: 'تخمين موسيقى، تاريخ محلي وذكريات دافئة',
+    quizTigrinyaKidsTitle: 'مسابقة التغرينية للأطفال (< 14)',
+    quizTigrinyaKidsDesc: 'تعلّم أبجدية فيديل، استمع وأجب، مرادفات وأضداد، مدن وصور إريتريا',
     memoryTitle: 'ميموري (تطابق الصور)',
     memoryDesc: '30 بطاقة صور / 15 زوجًا بنقاط وتعاون جماعي',
   },

@@ -27,8 +27,9 @@ import {
   getCachedBingoPromptTranslation,
   translateBingoPromptsBatch,
 } from '../services/bingoPromptTranslator';
-import { translateQuizQuestion } from '../services/quizTranslator';
-import { localizeQuizCategory, localizeQuizTeamName } from '../services/quizUiI18n';
+import { resolveTigrinyaQuizSpeechData, translateQuizQuestion } from '../services/quizTranslator';
+import { getQuizUiTexts, localizeQuizCategory, localizeQuizTeamName } from '../services/quizUiI18n';
+import { TigrinyaQuizVisual } from './TigrinyaQuizVisual';
 import {
   DEFAULT_QUIZ_TEAMS,
   QuizPublicQuestion,
@@ -64,6 +65,7 @@ interface TvExtraTexts {
   tvHeaderAdultQuiz: string;
   tvHeaderFamilyQuiz: string;
   tvHeaderSeniorQuiz: string;
+  tvHeaderTigrinyaKidsQuiz: string;
   tvHeaderChristmasQuiz: string;
   tvHeaderBingo: string;
   quizMimeRoundPrefix: string;
@@ -76,6 +78,7 @@ interface TvExtraTexts {
   quizMimingNow: string;
   quizSecretWordWas: string;
   quizWelcomeSenior: string;
+  quizWelcomeTigrinyaKids: string;
   quizWelcomeDefault: string;
   quizConnectCodePrefix: string;
   quizHostControlsNote: string;
@@ -122,6 +125,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'QUIZ · STORSKJERM / TV',
     tvHeaderFamilyQuiz: 'FAMILIEQUIZ · STORSKJERM / TV',
     tvHeaderSeniorQuiz: 'SENIOR GRENLAND QUIZ · STORSKJERM / TV',
+    tvHeaderTigrinyaKidsQuiz: 'TIGRINJA BARNEQUIZ (< 14 ÅR) · STORSKJERM / TV',
     tvHeaderChristmasQuiz: 'JULEQUIZ · STORSKJERM / TV',
     tvHeaderBingo: 'INJOY TOGETHER · STORSKJERM / TV',
     quizMimeRoundPrefix: '🎭 Jule-Mimelek · Runde',
@@ -134,6 +138,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'mimer nå!',
     quizSecretWordWas: 'Hemmelig mimeord var:',
     quizWelcomeSenior: 'Velkommen til Senior Grenland Quiz (Musikk & Lokalquiz)!',
+    quizWelcomeTigrinyaKids: 'Velkommen til Tigrinja Barnequiz (< 14 år) — Alfabet, Lytt & Eritrea!',
     quizWelcomeDefault: 'Velkommen til Quizen!',
     quizConnectCodePrefix: 'Koble til med koden',
     quizHostControlsNote: 'Arrangøren har åpnet quizrommet og styrer når første spørsmål og fasit deles til skjermen.',
@@ -178,6 +183,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'QUIZ · BIG SCREEN / TV',
     tvHeaderFamilyQuiz: 'FAMILY QUIZ · BIG SCREEN / TV',
     tvHeaderSeniorQuiz: 'SENIOR GRENLAND QUIZ · BIG SCREEN / TV',
+    tvHeaderTigrinyaKidsQuiz: 'TIGRINYA KIDS QUIZ (< 14) · BIG SCREEN / TV',
     tvHeaderChristmasQuiz: 'CHRISTMAS QUIZ · BIG SCREEN / TV',
     tvHeaderBingo: 'INJOY TOGETHER · BIG SCREEN / TV',
     quizMimeRoundPrefix: '🎭 Holiday Mime · Round',
@@ -190,6 +196,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'is miming now!',
     quizSecretWordWas: 'Secret mime word was:',
     quizWelcomeSenior: 'Welcome to Senior Grenland Quiz (Music & Local Quiz)!',
+    quizWelcomeTigrinyaKids: 'Welcome to Tigrinya Kids Quiz (< 14) — Fidel Alphabet, Listen & Eritrea!',
     quizWelcomeDefault: 'Welcome to the Quiz!',
     quizConnectCodePrefix: 'Join with code',
     quizHostControlsNote: 'The host has opened the quiz room and controls when questions and answers appear.',
@@ -234,6 +241,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'QUIZ · STORBILD / TV',
     tvHeaderFamilyQuiz: 'FAMILJEQUIZ · STORBILD / TV',
     tvHeaderSeniorQuiz: 'SENIOR GRENLAND QUIZ · STORBILD / TV',
+    tvHeaderTigrinyaKidsQuiz: 'TIGRINJA BARNQUIZ (< 14 ÅR) · STORBILD / TV',
     tvHeaderChristmasQuiz: 'JULQUIZ · STORBILD / TV',
     tvHeaderBingo: 'INJOY TOGETHER · STORBILD / TV',
     quizMimeRoundPrefix: '🎭 Julmim · Runda',
@@ -246,6 +254,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'mimar nu!',
     quizSecretWordWas: 'Hemligt mimord var:',
     quizWelcomeSenior: 'Välkommen till Senior Grenland Quiz!',
+    quizWelcomeTigrinyaKids: 'Välkommen till Tigrinja Barnquiz (< 14 år)!',
     quizWelcomeDefault: 'Välkommen till Quizen!',
     quizConnectCodePrefix: 'Anslut med koden',
     quizHostControlsNote: 'Värden har öppnat quizrummet och styr när frågor och facit visas.',
@@ -290,6 +299,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'QUIZ · GROSSBILDSCHIRM / TV',
     tvHeaderFamilyQuiz: 'FAMILIENQUIZ · GROSSBILDSCHIRM / TV',
     tvHeaderSeniorQuiz: 'SENIOR GRENLAND QUIZ · TV',
+    tvHeaderTigrinyaKidsQuiz: 'TIGRINYA KINDERQUIZ (< 14 J.) · TV',
     tvHeaderChristmasQuiz: 'WEIHNACHTSQUIZ · TV',
     tvHeaderBingo: 'INJOY TOGETHER · GROSSBILDSCHIRM / TV',
     quizMimeRoundPrefix: '🎭 Pantomime · Runde',
@@ -302,6 +312,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'spielt Pantomime!',
     quizSecretWordWas: 'Geheimes Wort war:',
     quizWelcomeSenior: 'Willkommen beim Senior Grenland Quiz!',
+    quizWelcomeTigrinyaKids: 'Willkommen beim Tigrinya Kinderquiz (< 14 J.)!',
     quizWelcomeDefault: 'Willkommen beim Quiz!',
     quizConnectCodePrefix: 'Beitreten mit Code',
     quizHostControlsNote: 'Der Gastgeber steuert Fragen und Lösungen.',
@@ -346,6 +357,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'QUIZ · PANTALLA GRANDE / TV',
     tvHeaderFamilyQuiz: 'QUIZ FAMILIAR · TV',
     tvHeaderSeniorQuiz: 'SENIOR GRENLAND QUIZ · TV',
+    tvHeaderTigrinyaKidsQuiz: 'QUIZ TIGRINYA NIÑOS (< 14) · TV',
     tvHeaderChristmasQuiz: 'QUIZ DE NAVIDAD · TV',
     tvHeaderBingo: 'INJOY TOGETHER · PANTALLA GRANDE / TV',
     quizMimeRoundPrefix: '🎭 Mímica · Ronda',
@@ -358,6 +370,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'está haciendo mímica!',
     quizSecretWordWas: 'La palabra secreta era:',
     quizWelcomeSenior: '¡Bienvenidos al Quiz Senior Grenland!',
+    quizWelcomeTigrinyaKids: '¡Bienvenidos al Quiz Tigrinya Infantil (< 14)!',
     quizWelcomeDefault: '¡Bienvenidos al Quiz!',
     quizConnectCodePrefix: 'Únete con el código',
     quizHostControlsNote: 'El anfitrión controla cuándo se muestran preguntas y respuestas.',
@@ -402,6 +415,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'QUIZ · GRAND ÉCRAN / TV',
     tvHeaderFamilyQuiz: 'QUIZ FAMILLE · GRAND ÉCRAN / TV',
     tvHeaderSeniorQuiz: 'SENIOR GRENLAND QUIZ · TV',
+    tvHeaderTigrinyaKidsQuiz: 'QUIZ TIGRINYA ENFANTS (< 14) · TV',
     tvHeaderChristmasQuiz: 'QUIZ DE NOËL · TV',
     tvHeaderBingo: 'INJOY TOGETHER · GRAND ÉCRAN / TV',
     quizMimeRoundPrefix: '🎭 Mime · Manche',
@@ -414,6 +428,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'mime maintenant !',
     quizSecretWordWas: 'Le mot secret était :',
     quizWelcomeSenior: 'Bienvenue au Quiz Senior Grenland !',
+    quizWelcomeTigrinyaKids: 'Bienvenue au Quiz Tigrinya Enfants (< 14 ans) !',
     quizWelcomeDefault: 'Bienvenue au Quiz !',
     quizConnectCodePrefix: 'Rejoindre avec le code',
     quizHostControlsNote: 'L’hôte contrôle l’affichage des questions et réponses.',
@@ -458,6 +473,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'ኩዊዝ · ዓቢ ስክሪን / ቲቪ',
     tvHeaderFamilyQuiz: 'ኩዊዝ ስድራ · ቲቪ',
     tvHeaderSeniorQuiz: 'ሲኒየር ግሬንላንድ ኩዊዝ · ቲቪ',
+    tvHeaderTigrinyaKidsQuiz: 'ናይ ቆልዑ ፈተነ ትግርኛ (< 14) · ቲቪ',
     tvHeaderChristmasQuiz: 'ኩዊዝ ልደት · ቲቪ',
     tvHeaderBingo: 'INJOY TOGETHER · ዓቢ ስክሪን / ቲቪ',
     quizMimeRoundPrefix: '🎭 ማይም · ዙር',
@@ -470,6 +486,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'ሕጂ የርኢ ኣሎ!',
     quizSecretWordWas: 'ሕቡእ ቃል:',
     quizWelcomeSenior: 'እንቋዕ ናብ ሲኒየር ግሬንላንድ ኩዊዝ ብደሓን መጻእኩም!',
+    quizWelcomeTigrinyaKids: 'እንቋዕ ናብ ናይ ቆልዑ ትግርኛ ፈተነ (< 14 ዓመት) ብደሓን መጻእኩም!',
     quizWelcomeDefault: 'እንቋዕ ናብ ኩዊዝ ብደሓን መጻእኩም!',
     quizConnectCodePrefix: 'ብኮድ ተጸንበሩ',
     quizHostControlsNote: 'መራሒ ሕቶታትን መልስታትን የመሓድር።',
@@ -514,6 +531,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     tvHeaderAdultQuiz: 'كويز · الشاشة الكبيرة / TV',
     tvHeaderFamilyQuiz: 'كويز العائلة · الشاشة الكبيرة / TV',
     tvHeaderSeniorQuiz: 'كويز سينيور غرينلاند · TV',
+    tvHeaderTigrinyaKidsQuiz: 'مسابقة التغرينية للأطفال (< 14) · TV',
     tvHeaderChristmasQuiz: 'كويز الأعياد · TV',
     tvHeaderBingo: 'INJOY TOGETHER · الشاشة الكبيرة / TV',
     quizMimeRoundPrefix: '🎭 التمثيل الصامت · جولة',
@@ -526,6 +544,7 @@ const TV_EXTRA: Record<SupportedLanguage, TvExtraTexts> = {
     quizMimingNow: 'يمثل الآن!',
     quizSecretWordWas: 'الكلمة السرية كانت:',
     quizWelcomeSenior: 'مرحبًا بكم في كويز سينيور غرينلاند!',
+    quizWelcomeTigrinyaKids: 'مرحبًا بكم في مسابقة التغرينية للأطفال (< 14)!',
     quizWelcomeDefault: 'مرحبًا بكم في الكويز!',
     quizConnectCodePrefix: 'انضم بالرمز',
     quizHostControlsNote: 'يتحكم المنظم في وقت عرض الأسئلة والإجابات.',
@@ -619,6 +638,8 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
   const [remainingSec, setRemainingSec] = useState<number>(60);
   const tvSpeechSeededRef = useRef<boolean>(false);
   const prevTvBallCountRef = useRef<number>(0);
+  const lastTvQuizSpeechKeyRef = useRef<string>('');
+  const qt = getQuizUiTexts(lang);
 
   const connectToRoomAsTv = async (
     rawCode: string,
@@ -834,6 +855,89 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
     quizSnapshot?.currentQuestion?.wordplayJoke,
   ]);
 
+  // Warm Tigrinya TTS and pre-translate/pre-synth active Tigrinya Kids question on TV
+  useEffect(() => {
+    if (activeGame !== 'quiz' || quizSnapshot?.edition !== 'tigrinya_kids') return;
+    sounds.warmServerTts('ti', 'quiz');
+    const rawQ = quizSnapshot?.currentQuestion;
+    if (rawQ) {
+      let cancelled = false;
+      void resolveTigrinyaQuizSpeechData(rawQ).then((tiData) => {
+        if (cancelled) return;
+        void sounds.warmQuizQuestionAudio({
+          question: tiData.question,
+          audioPromptText: rawQ.audioPromptText,
+          options: rawQ.questionType !== 'open_text' ? tiData.options : [],
+          skipQuestionText: Boolean(rawQ.musicSongId),
+        });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [activeGame, quizSnapshot?.edition, quizSnapshot?.currentQuestion?.id]);
+
+  useEffect(() => {
+    const rawQ = quizSnapshot?.currentQuestion || null;
+    const autoReadMode = quizSnapshot?.autoReadMode || 'host_only';
+    if (autoReadMode === 'off') {
+      lastTvQuizSpeechKeyRef.current = '';
+      sounds.cancelSpeech();
+      return;
+    }
+    if (activeGame !== 'quiz' || quizSnapshot?.phase !== 'question' || !rawQ) {
+      return;
+    }
+    const isTigrinya = quizSnapshot?.edition === 'tigrinya_kids' || rawQ.id.startsWith('tk-');
+    const speechKey = `${rawQ.id}:${quizSnapshot?.questionIndex ?? 0}:${quizSnapshot?.startedAt ?? 0}:${autoReadMode}`;
+    if (lastTvQuizSpeechKeyRef.current === speechKey) return;
+    lastTvQuizSpeechKeyRef.current = speechKey;
+
+    if (isTigrinya && !rawQ.musicSongId) {
+      void resolveTigrinyaQuizSpeechData(rawQ).then((tiData) => {
+        if (lastTvQuizSpeechKeyRef.current !== speechKey) return;
+        sounds.speakQuizQuestionAndOptions({
+          question: tiData.question,
+          audioPromptText: rawQ.audioPromptText,
+          audioPromptLang: rawQ.audioPromptLang || 'ti',
+          options: tiData.options,
+          readOptionsAloud: rawQ.questionType !== 'open_text' && tiData.options.length > 0,
+          optionsAudioLang: 'ti',
+          skipQuestionText: Boolean(rawQ.musicSongId),
+          forceLang: 'ti',
+        });
+      });
+      return;
+    }
+
+    if (rawQ.audioPromptText || rawQ.readOptionsAloud) {
+      sounds.speakQuizQuestionAndOptions({
+        question: rawQ.question,
+        audioPromptText: rawQ.audioPromptText,
+        audioPromptLang: rawQ.audioPromptLang,
+        options: rawQ.options,
+        readOptionsAloud: rawQ.readOptionsAloud,
+        optionsAudioLang: rawQ.optionsAudioLang,
+        skipQuestionText: Boolean(rawQ.musicSongId),
+      });
+    }
+  }, [
+    activeGame,
+    quizSnapshot?.edition,
+    quizSnapshot?.autoReadMode,
+    quizSnapshot?.phase,
+    quizSnapshot?.currentQuestion?.id,
+    quizSnapshot?.currentQuestion?.question,
+    quizSnapshot?.currentQuestion?.musicSongId,
+    quizSnapshot?.currentQuestion?.audioPromptText,
+    quizSnapshot?.currentQuestion?.audioPromptLang,
+    quizSnapshot?.currentQuestion?.readOptionsAloud,
+    quizSnapshot?.currentQuestion?.optionsAudioLang,
+    quizSnapshot?.currentQuestion?.options?.join('|'),
+    quizSnapshot?.questionIndex,
+    quizSnapshot?.startedAt,
+  ]);
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -1006,6 +1110,8 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                 ? '🎈'
                 : quizEdition === 'senior'
                 ? '👵'
+                : quizEdition === 'tigrinya_kids'
+                ? '🇪🇷'
                 : '🎭'
               : '📺'}
           </div>
@@ -1019,6 +1125,8 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                     ? ex.tvHeaderFamilyQuiz
                     : quizEdition === 'senior'
                     ? ex.tvHeaderSeniorQuiz
+                    : quizEdition === 'tigrinya_kids'
+                    ? ex.tvHeaderTigrinyaKidsQuiz
                     : ex.tvHeaderChristmasQuiz
                   : ex.tvHeaderBingo}
               </h1>
@@ -1369,8 +1477,8 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
 
       {/* QUIZ & MIMELEK STORSKJERM / TV MODE */}
       {activeGame === 'quiz' && (
-        <main className="flex-1 max-w-[1800px] mx-auto w-full py-4">
-          <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-[#231932] via-[#140e1d] to-[#0a070f] border-2 border-amber-400/40 space-y-6 shadow-2xl">
+        <main className="flex-1 max-w-[1800px] mx-auto w-full py-2 sm:py-4">
+          <div className="p-4 sm:p-6 lg:p-8 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#231932] via-[#140e1d] to-[#0a070f] border-2 border-amber-400/40 space-y-4 sm:space-y-6 shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
               <div>
                 <div className="text-sm font-black text-amber-300">
@@ -1459,11 +1567,15 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                         ? '🎉'
                         : quizEdition === 'senior'
                         ? '👵'
+                        : quizEdition === 'tigrinya_kids'
+                        ? '🇪🇷'
                         : '🎄'}
                     </div>
                     <h2 className="font-heading font-black text-3xl text-white">
                       {quizEdition === 'senior'
                         ? ex.quizWelcomeSenior
+                        : quizEdition === 'tigrinya_kids'
+                        ? ex.quizWelcomeTigrinyaKids
                         : ex.quizWelcomeDefault}
                     </h2>
                     <p className="text-base text-slate-200 max-w-xl mx-auto">
@@ -1508,7 +1620,34 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            sounds.speakText(publicQuestion.question);
+                            const sourceQ = quizSnapshot?.currentQuestion || publicQuestion;
+                            const isTigrinyaQ =
+                              quizEdition === 'tigrinya_kids' || sourceQ.id.startsWith('tk-');
+                            if (isTigrinyaQ) {
+                              void resolveTigrinyaQuizSpeechData(sourceQ).then((tiData) => {
+                                sounds.speakQuizQuestionAndOptions({
+                                  question: tiData.question,
+                                  audioPromptText: sourceQ.audioPromptText,
+                                  audioPromptLang: sourceQ.audioPromptLang || 'ti',
+                                  options: tiData.options,
+                                  readOptionsAloud:
+                                    sourceQ.questionType !== 'open_text' && tiData.options.length > 0,
+                                  optionsAudioLang: 'ti',
+                                  skipQuestionText: Boolean(sourceQ.musicSongId),
+                                  forceLang: 'ti',
+                                });
+                              });
+                              return;
+                            }
+                            sounds.speakQuizQuestionAndOptions({
+                              question: publicQuestion.question,
+                              audioPromptText: publicQuestion.audioPromptText,
+                              audioPromptLang: publicQuestion.audioPromptLang,
+                              options: publicQuestion.options,
+                              readOptionsAloud: publicQuestion.readOptionsAloud,
+                              optionsAudioLang: publicQuestion.optionsAudioLang,
+                              skipQuestionText: Boolean(publicQuestion.musicSongId),
+                            });
                           }}
                           className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/50 text-amber-100 text-[11px] font-bold cursor-pointer"
                         >
@@ -1541,9 +1680,23 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                       );
                     })()}
 
-                    <h2 className="font-heading font-black text-2xl sm:text-4xl text-white leading-snug">
+                    <h2 className="font-heading font-black text-xl sm:text-3xl lg:text-4xl text-white leading-snug break-words">
                       {publicQuestion.question}
                     </h2>
+
+                    <TigrinyaQuizVisual
+                      imageKey={publicQuestion.imageKey}
+                      visualId={publicQuestion.visualId}
+                      visualBadge={publicQuestion.visualBadge}
+                      visualFidel={publicQuestion.visualFidel}
+                      audioPromptText={publicQuestion.audioPromptText}
+                      audioPromptLang={publicQuestion.audioPromptLang}
+                      revealAudioText={publicQuestion.revealAudioText}
+                      revealAudioLang={publicQuestion.revealAudioLang}
+                      isReveal={quizPhase === 'reveal'}
+                      listenButtonLabel={qt.listenTigrinyaBtn}
+                      revealButtonLabel={qt.revealListenBtn}
+                    />
 
                     {publicQuestion.questionType === 'open_text' ? (
                       <div className="space-y-4">
@@ -1598,33 +1751,61 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
                         )}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        {publicQuestion.options.map((opt, idx) => {
-                          const isRevealed = quizPhase === 'reveal';
-                          const isCorrect = isRevealed && publicQuestion.correctIndex === idx;
-                          return (
-                            <div
-                              key={idx}
-                              className={`p-5 rounded-2xl border-2 text-lg sm:text-xl font-bold flex items-center justify-between gap-3 ${
-                                isCorrect
-                                  ? 'bg-emerald-500/25 border-emerald-400 text-white'
-                                  : isRevealed
-                                  ? 'bg-black/40 border-white/10 text-slate-400 opacity-75'
-                                  : 'bg-white/5 border-white/20 text-white'
-                              }`}
+                      <div className="space-y-2.5">
+                        {(publicQuestion.readOptionsAloud || quizEdition === 'tigrinya_kids') &&
+                          publicQuestion.options.length > 0 && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const sourceQ = quizSnapshot?.currentQuestion || publicQuestion;
+                                const isTigrinyaQ =
+                                  quizEdition === 'tigrinya_kids' || sourceQ.id.startsWith('tk-');
+                                if (isTigrinyaQ) {
+                                  void resolveTigrinyaQuizSpeechData(sourceQ).then((tiData) => {
+                                    sounds.speakQuizOptionsOnly(tiData.options, 'ti', 'ti');
+                                  });
+                                  return;
+                                }
+                                sounds.speakQuizOptionsOnly(
+                                  publicQuestion.options,
+                                  publicQuestion.optionsAudioLang || 'match'
+                                );
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/50 text-amber-100 text-xs font-black cursor-pointer transition-colors"
                             >
-                              <span>
-                                <span className="font-mono text-amber-300 mr-2.5">
-                                  {OPTION_LETTERS[idx]}.
+                              {qt.readOptionsBtn}
+                            </button>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                          {publicQuestion.options.map((opt, idx) => {
+                            const isRevealed = quizPhase === 'reveal';
+                            const isCorrect = isRevealed && publicQuestion.correctIndex === idx;
+                            return (
+                              <div
+                                key={idx}
+                                className={`p-3.5 sm:p-5 rounded-xl sm:rounded-2xl border-2 text-base sm:text-lg lg:text-xl font-bold flex items-center justify-between gap-2.5 sm:gap-3 break-words ${
+                                  isCorrect
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-white'
+                                    : isRevealed
+                                    ? 'bg-black/40 border-white/10 text-slate-400 opacity-75'
+                                    : 'bg-white/5 border-white/20 text-white'
+                                }`}
+                              >
+                                <span>
+                                  <span className="font-mono text-amber-300 mr-2.5">
+                                    {OPTION_LETTERS[idx]}.
+                                  </span>
+                                  {opt}
                                 </span>
-                                {opt}
-                              </span>
-                              {isCorrect && (
-                                <span className="text-emerald-300 font-black">{ex.quizCorrectBadge}</span>
-                              )}
-                            </div>
-                          );
-                        })}
+                                {isCorrect && (
+                                  <span className="text-emerald-300 font-black">{ex.quizCorrectBadge}</span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 

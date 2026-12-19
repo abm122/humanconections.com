@@ -244,6 +244,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [localCollapsedSections, setLocalCollapsedSections] = useState<string[]>(() =>
     normalizeLayoutPrefs(ownerProfile.layoutPrefs).collapsedSections
   );
+  const [isPlayersExpanded, setIsPlayersExpanded] = useState<boolean>(false);
   const [isSavingOwnerSetup, setIsSavingOwnerSetup] = useState<boolean>(false);
   const [ownerEditFeedback, setOwnerEditFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -946,6 +947,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                           <span>👵</span>
                           <span>{ts.seniorQuizLabel}</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sounds.playClick();
+                            setIsQuizMenuOpen(false);
+                            onOpenQuiz('tigrinya_kids', hasPaidSession ? 'host' : 'join');
+                          }}
+                          className="w-full px-3 py-2 rounded-xl text-xs font-black text-cyan-200 hover:bg-cyan-500/25 flex items-center gap-2 cursor-pointer"
+                          title={ts.tigrinyaKidsQuizTitle}
+                        >
+                          <span>🇪🇷</span>
+                          <span>{ts.tigrinyaKidsQuizLabel}</span>
+                        </button>
                       </>
                     )}
                     {onOpenMemory && (
@@ -1595,25 +1609,21 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           content: React.ReactNode
         ) => {
           const meta = SECTION_META[sectionId] || { label: sectionId, collapsible: true };
-          const isCollapsed = localCollapsedSections.includes(sectionId);
+          const isCollapsed = isOwnerEditMode
+            ? localCollapsedSections.includes(sectionId)
+            : false;
           const isDefaultCollapsed = editLayoutPrefs.collapsedSections.includes(sectionId);
-          const showControls = isOwnerEditMode || meta.collapsible !== false;
+          const showControls = isOwnerEditMode;
           const cardWrapClass = isInRightContainer
             ? ''
             : ALL_RIGHT_DEFAULT.includes(sectionId)
-              ? 'p-3.5 rounded-2xl bg-amber-950/60 border border-amber-500/30 shadow-xl'
+              ? 'p-3.5 rounded-2xl bg-[#1b1109]/80 border border-amber-500/25 shadow-lg'
               : '';
 
           return (
-            <div key={sectionId} className={`space-y-1 ${cardWrapClass}`}>
+            <div key={sectionId} className={`space-y-1.5 ${cardWrapClass}`}>
               {showControls && (
-                <div
-                  className={`flex items-center justify-between gap-2 px-2 py-1 rounded-xl text-[11px] ${
-                    isOwnerEditMode
-                      ? 'bg-emerald-950/75 border border-emerald-400/50 text-emerald-100'
-                      : 'bg-black/25 border border-amber-500/15 text-amber-200/80'
-                  }`}
-                >
+                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl text-[11px] bg-emerald-950/75 border border-emerald-400/50 text-emerald-100">
                   <button
                     type="button"
                     onClick={() => handleToggleLocalCollapseSection(sectionId)}
@@ -1628,57 +1638,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </button>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    {isOwnerEditMode && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={colIdx === 0}
-                          onClick={() => handleMoveLayoutSection(sectionId, 'up')}
-                          className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold disabled:opacity-30 cursor-pointer"
-                          title={tx.moveUpTitle}
-                        >
-                          ▲
-                        </button>
-                        <button
-                          type="button"
-                          disabled={colIdx === colLen - 1}
-                          onClick={() => handleMoveLayoutSection(sectionId, 'down')}
-                          className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold disabled:opacity-30 cursor-pointer"
-                          title={tx.moveDownTitle}
-                        >
-                          ▼
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveLayoutSection(sectionId, 'swap')}
-                          className="px-1.5 py-0.5 rounded bg-amber-400/25 hover:bg-amber-400/40 text-amber-200 text-[10px] font-bold cursor-pointer"
-                          title={tx.swapColTitle}
-                        >
-                          ⇄
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleDefaultCollapseSection(sectionId)}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                            isDefaultCollapsed
-                              ? 'bg-emerald-400 text-slate-950 font-black'
-                              : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                          }`}
-                          title={tx.defaultCollapseTitle}
-                        >
-                          📦 {isDefaultCollapsed ? tx.hiddenDefaultTag : tx.openDefaultTag}
-                        </button>
-                      </>
-                    )}
-                    {!isOwnerEditMode && meta.collapsible !== false && (
-                      <button
-                        type="button"
-                        onClick={() => handleToggleLocalCollapseSection(sectionId)}
-                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[10px] font-bold text-amber-200/80 cursor-pointer"
-                      >
-                        {isCollapsed ? tx.expandShort : tx.minimizeShort}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={colIdx === 0}
+                      onClick={() => handleMoveLayoutSection(sectionId, 'up')}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold disabled:opacity-30 cursor-pointer"
+                      title={tx.moveUpTitle}
+                    >
+                      ▲
+                    </button>
+                    <button
+                      type="button"
+                      disabled={colIdx === colLen - 1}
+                      onClick={() => handleMoveLayoutSection(sectionId, 'down')}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold disabled:opacity-30 cursor-pointer"
+                      title={tx.moveDownTitle}
+                    >
+                      ▼
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveLayoutSection(sectionId, 'swap')}
+                      className="px-1.5 py-0.5 rounded bg-amber-400/25 hover:bg-amber-400/40 text-amber-200 text-[10px] font-bold cursor-pointer"
+                      title={tx.swapColTitle}
+                    >
+                      ⇄
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDefaultCollapseSection(sectionId)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                        isDefaultCollapsed
+                          ? 'bg-emerald-400 text-slate-950 font-black'
+                          : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                      }`}
+                      title={tx.defaultCollapseTitle}
+                    >
+                      📦 {isDefaultCollapsed ? tx.hiddenDefaultTag : tx.openDefaultTag}
+                    </button>
                   </div>
                 </div>
               )}
@@ -1688,16 +1685,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         };
 
         const renderHeroSection = () => (
-          <div className="flex items-center gap-3.5 p-3 sm:p-4 rounded-2xl bg-black/35 border border-amber-500/20">
-            <GoldenCoinLogo size="lg" showGlow onClick={handleLogoSecretClick} />
+          <div className="flex items-center gap-3 px-1 py-1">
+            <GoldenCoinLogo size="md" showGlow onClick={handleLogoSecretClick} />
             <div className="text-left min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="font-display font-black text-2xl sm:text-3xl text-transparent bg-clip-text bg-gradient-to-r from-amber-100 via-amber-200 to-amber-400 leading-none">
-                  {displayedAppTitle}
-                </h1>
-                <span className="text-xs font-bold text-emerald-300">· {ts.heroBadge}</span>
-              </div>
-              <p className="text-xs sm:text-sm text-amber-200/85 leading-snug mt-1">
+              <h1 className="font-display font-black text-2xl sm:text-[28px] text-transparent bg-clip-text bg-gradient-to-r from-amber-100 via-amber-200 to-amber-400 leading-tight truncate">
+                {displayedAppTitle}
+              </h1>
+              <p className="text-xs text-amber-200/75 leading-snug truncate">
                 {displayedAppSubtitle}
               </p>
             </div>
@@ -1709,29 +1703,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             return null;
           }
           return (
-            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-950/90 via-[#2a1909] to-amber-950/85 border border-amber-400/60 shadow-xl space-y-2.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <span className="text-lg">🔑</span>
-                  <span className="text-xs font-black text-amber-100 uppercase tracking-wider">
-                    {ts.activeRoomCodeTitle}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-lg bg-black/80 border border-amber-400 font-mono font-black text-base text-amber-300 tracking-widest select-all">
-                    {activeHostCode || '----'}
-                  </span>
-                </div>
-                <span className="text-[11px] font-bold text-emerald-300">
-                  {remoteBingo.isCloudRoomSynced()
-                    ? ts.openEverywhereBadge
-                    : isServerActive
-                    ? ts.openForMobileTvBadge
-                    : ts.activatingBadge}
+            <div className="px-3 py-2 rounded-xl bg-amber-950/65 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-bold text-amber-200/85 whitespace-nowrap">Romkode</span>
+                <span className="px-2 py-0.5 rounded-lg bg-black/75 border border-amber-400/60 font-mono font-black text-sm text-amber-300 tracking-widest select-all">
+                  {activeHostCode || '----'}
                 </span>
               </div>
-              <p className="text-[11px] text-amber-200/80 leading-snug">
-                {ts.roomCodeOpenInfo}
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -1743,7 +1722,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       setTimeout(() => setCopiedHostCode(false), 1800);
                     }
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer shadow transition-all"
+                  className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer whitespace-nowrap"
                 >
                   {copiedHostCode ? ts.copiedBtn : ts.copyCodeBtn}
                 </button>
@@ -1759,7 +1738,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       setTimeout(() => setCopiedHostLink(false), 2000);
                     }
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 font-bold text-xs cursor-pointer transition-all"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 font-bold text-xs cursor-pointer whitespace-nowrap"
                 >
                   {copiedHostLink ? ts.copiedLinkBtn : ts.copyInviteLinkBtn}
                 </button>
@@ -1769,10 +1748,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     sounds.playClick();
                     remoteBingo.reactivateCurrentHostCode();
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-amber-200 font-bold text-xs cursor-pointer transition-all"
+                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-bold cursor-pointer"
                   title={ts.reactivateCodeBtn}
                 >
-                  🔄 {ts.reactivateCodeBtn}
+                  ↻
                 </button>
               </div>
             </div>
@@ -1780,34 +1759,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         };
 
         const renderKahootJoinSection = () => (
-          <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-emerald-950/90 via-[#0d241c] to-cyan-950/85 border border-emerald-400/60 shadow-xl space-y-2.5">
-            <div className="flex items-start gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-400 text-slate-950 flex items-center justify-center text-lg font-black shadow shrink-0">
-                🎯
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-heading font-black text-xs sm:text-sm text-white">
-                    {ts.kahootJoinTitle}
-                  </h2>
-                  <span className="text-[11px] font-bold text-emerald-300">
-                    · {ts.kahootJoinBadge}
-                  </span>
-                </div>
-                <p className="text-[11px] text-emerald-100/85 mt-0.5 leading-snug">
-                  {ts.kahootJoinDesc}
-                </p>
-              </div>
+          <div className="p-3 rounded-2xl bg-[#0b1f19]/90 border border-emerald-400/35 shadow-lg space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-heading font-bold text-xs sm:text-sm text-emerald-100 truncate">
+                {ts.kahootJoinTitle}
+              </h2>
+              <span className="text-[11px] font-medium text-emerald-300/80 whitespace-nowrap">
+                {ts.kahootJoinBadge}
+              </span>
             </div>
 
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <input
                 type="text"
                 maxLength={8}
                 value={quickJoinCode}
                 onChange={(e) => setQuickJoinCode(e.target.value.toUpperCase())}
                 placeholder={ts.kahootCodePlaceholder}
-                className="w-full sm:w-32 px-3 py-2 rounded-xl bg-black/70 border border-emerald-400/50 focus:border-emerald-300 text-xs sm:text-sm font-mono font-black tracking-wider text-amber-200 placeholder-emerald-200/40 outline-none text-center"
+                className="w-28 sm:w-32 px-2.5 py-2 rounded-xl bg-black/65 border border-emerald-400/40 focus:border-emerald-300 text-xs sm:text-sm font-mono font-black tracking-wider text-amber-200 placeholder-emerald-200/40 outline-none text-center shrink-0"
               />
               <button
                 type="button"
@@ -1819,9 +1788,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     onOpenQuiz('family', 'join');
                   }
                 }}
-                className="flex-1 px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-md transition-all active:scale-95 whitespace-nowrap"
+                className="flex-1 px-2.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs cursor-pointer transition-colors whitespace-nowrap"
               >
-                🎯 {ts.kahootJoinQuizBtn}
+                {ts.kahootJoinQuizBtn}
               </button>
               <button
                 type="button"
@@ -1833,89 +1802,64 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     onOpenRemoteBingo();
                   }
                 }}
-                className="flex-1 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-400 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-md transition-all active:scale-95 whitespace-nowrap"
+                className="flex-1 px-2.5 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs cursor-pointer transition-colors whitespace-nowrap"
               >
-                🎲 {ts.kahootJoinBingoBtn}
+                {ts.kahootJoinBingoBtn}
               </button>
             </div>
 
             {(onOpenHintQuiz || onOpenStoryTwister || onOpenEscapeRoom || onOpenIqTest) && (
-              <div className="pt-2 border-t border-emerald-400/20 space-y-1.5">
-                <div className="text-[11px] font-bold text-cyan-200/90">
-                  Nye lagspill, mysterier &amp; hjernetrim (arrangør eller spiller med romkode):
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {onOpenHintQuiz && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playClick();
-                        onOpenHintQuiz();
-                      }}
-                      className="px-2.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>🕵️</span>
-                      <span>Hint-Quiz</span>
-                    </button>
-                  )}
-                  {onOpenStoryTwister && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playClick();
-                        onOpenStoryTwister();
-                      }}
-                      className="px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>📖</span>
-                      <span>Historie-Tvister</span>
-                    </button>
-                  )}
-                  {onOpenEscapeRoom && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playClick();
-                        onOpenEscapeRoom();
-                      }}
-                      className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>🔐</span>
-                      <span>Escape Room</span>
-                    </button>
-                  )}
-                  {onOpenIqTest && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playClick();
-                        onOpenIqTest();
-                      }}
-                      className="px-2.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-100 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>🧠</span>
-                      <span>IQ-Test</span>
-                    </button>
-                  )}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 border-t border-emerald-400/15">
+                {onOpenHintQuiz && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      onOpenHintQuiz();
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-cyan-100 font-semibold text-[11px] cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    Hint-Quiz
+                  </button>
+                )}
+                {onOpenStoryTwister && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      onOpenStoryTwister();
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-amber-500/20 text-amber-100 font-semibold text-[11px] cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    Historie-Tvister
+                  </button>
+                )}
+                {onOpenEscapeRoom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      onOpenEscapeRoom();
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-emerald-500/20 text-emerald-100 font-semibold text-[11px] cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    Escape Room
+                  </button>
+                )}
+                {onOpenIqTest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      onOpenIqTest();
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-sky-500/20 text-sky-100 font-semibold text-[11px] cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    IQ-Test
+                  </button>
+                )}
               </div>
             )}
-
-            <div className="pt-2 border-t border-emerald-400/20 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-200/90">
-              <span className="font-semibold">🛡️ {ts.kahootSafetyBadges}</span>
-              {onOpenPrivacy && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sounds.playClick();
-                    onOpenPrivacy();
-                  }}
-                  className="underline font-bold text-amber-200 hover:text-white cursor-pointer"
-                >
-                  📜 {ts.privacyBtn}
-                </button>
-              )}
-            </div>
           </div>
         );
 
@@ -2012,44 +1956,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           return renderWrappedSection(sectionId, idx, len, inRightContainer, node);
         };
 
-        // OBLIGATORISK INNLOGGING & BETALINGSBANNER
+        // KOMPAKT 1-LINJES KONTO- & STATUSRAD (RYDDIG OG SPILLEVENNLIG)
         const renderStatusBannerSection = () => (
         !authUser.isAuthenticated ? (
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-purple-950/90 via-[#25101e] to-black/90 border-2 border-purple-500 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-purple-600 text-white flex items-center justify-center text-xl shrink-0 shadow-lg ring-2 ring-white/20">
-                🔒
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-heading font-black text-sm sm:text-base text-purple-200 uppercase tracking-wide">
-                    {ts.lockBannerTitle}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-300 border border-rose-500/50 text-[10px] font-black uppercase">
-                    {ts.lockBadge}
-                  </span>
-                </div>
-                <p className="text-2xs sm:text-xs text-purple-200/90 leading-relaxed mt-1">{ts.lockBannerDesc}</p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="px-3 py-2 rounded-xl bg-white/5 border border-amber-400/25 flex flex-wrap items-center justify-between gap-2 text-left">
+            <span className="text-xs font-semibold text-amber-100 truncate">
+              🔒 {ts.lockBannerTitle}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
               {canShowTrial ? (
                 <button
                   type="button"
                   onClick={handleStartTrialGame}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm cursor-pointer shadow-lg transition-all active:scale-95 flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs cursor-pointer transition-colors whitespace-nowrap"
                 >
-                  <span>🎮</span>
-                  <span>{ts.try5MinFree}</span>
+                  {ts.try5MinFree}
                 </button>
               ) : isTrialCooldown ? (
-                <div className="px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/40 text-amber-200 font-bold text-xs flex items-center gap-1.5">
-                  <span>⏳</span>
-                  <span>
-                    {ts.trialCooldownWait}{' '}
-                    <span className="font-mono font-black text-amber-300">{trialCooldownRemaining}</span>
-                  </span>
-                </div>
+                <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap">
+                  ⏳ {trialCooldownRemaining}
+                </span>
               ) : null}
               <button
                 type="button"
@@ -2057,54 +1983,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   sounds.playClick();
                   if (onOpenAuth) onOpenAuth();
                 }}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 via-fuchsia-500 to-amber-500 hover:brightness-110 text-white font-black text-xs sm:text-sm cursor-pointer shadow-lg transition-all active:scale-95 flex items-center gap-1.5"
+                className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer transition-colors whitespace-nowrap"
               >
-                <span>🔑</span>
-                <span>{ts.loginAndPayBtn}</span>
+                {ts.loginAndPayBtn}
               </button>
             </div>
           </div>
         ) : !hasPaidSession ? (
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-950/80 via-[#241308] to-black/90 border-2 border-amber-400 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 flex items-center justify-center font-black text-2xl shrink-0 shadow-lg ring-2 ring-white/30">
-                💳
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-heading font-black text-sm sm:text-base text-white tracking-wide">
-                    {ts.payBannerTitle}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-500/30 text-amber-200 border border-amber-400/50 text-[10px] font-black uppercase">
-                    {ts.payMethodBadge}
-                  </span>
-                </div>
-                <p className="text-2xs sm:text-xs text-amber-200/90 leading-relaxed mt-1">
-                  {ts.payLoggedInAs} <strong>{authUser.name}</strong> (
-                  {authUser.role === 'host' ? ts.payRoleHost : ts.payRolePlayer}). {ts.payBannerTextAfterRole} (
-                  {monetizationSettings.price20MinTrial ?? 19},- / {monetizationSettings.price1Hour ?? 49},- /{' '}
-                  {monetizationSettings.price2Hours ?? 89},-)
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center justify-between gap-2 text-left">
+            <span className="text-xs text-amber-100 truncate">
+              <strong>{authUser.name}</strong> · <span className="text-amber-300">{ts.payBannerTitle}</span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
               {canShowTrial ? (
                 <button
                   type="button"
                   onClick={handleStartTrialGame}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-xl transition-all active:scale-95 flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs cursor-pointer transition-colors whitespace-nowrap"
                 >
-                  <span>🎮</span>
-                  <span>{ts.try5MinFree}</span>
+                  {ts.try5MinFree}
                 </button>
               ) : isTrialCooldown ? (
-                <div className="px-3.5 py-2 rounded-xl bg-black/60 border border-amber-500/40 text-amber-200 font-bold text-xs shrink-0 flex items-center gap-1.5">
-                  <span>⏳</span>
-                  <span>
-                    {ts.trialCooldownWait}{' '}
-                    <span className="font-mono font-black text-amber-300">{trialCooldownRemaining}</span>
-                  </span>
-                </div>
+                <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap">
+                  ⏳ {trialCooldownRemaining}
+                </span>
               ) : null}
               <button
                 type="button"
@@ -2112,32 +2014,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   sounds.playClick();
                   if (onOpenVippsModal) onOpenVippsModal();
                 }}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-xl transition-all active:scale-95 flex items-center gap-1.5"
+                className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer transition-colors whitespace-nowrap"
               >
-                <span>💳</span>
-                <span>{ts.chooseAndPayBtn}</span>
+                {ts.chooseAndPayBtn}
               </button>
             </div>
           </div>
         ) : !hasFullPaid ? (
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-950/90 via-[#2a1708] to-black/90 border-2 border-amber-400 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 flex items-center justify-center font-black text-2xl shrink-0 shadow-lg ring-2 ring-amber-200">
-                🎮
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-heading font-black text-sm sm:text-base text-amber-100 tracking-wide">
-                    {ts.trialBannerTitle}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-500/30 text-amber-200 border border-amber-400/50 text-[10px] font-black font-mono">
-                    {sessionRemaining}
-                  </span>
-                </div>
-                <p className="text-2xs sm:text-xs text-amber-200/90 leading-relaxed mt-1">{ts.trialBannerDesc}</p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-left">
+            <span className="text-xs font-semibold text-amber-100 truncate tabular-nums">
+              {ts.trialBannerTitle} · <span className="font-mono font-black text-amber-300">{sessionRemaining}</span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
               {onOpenGameSelector && (
                 <button
                   type="button"
@@ -2145,19 +2033,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     sounds.playClick();
                     onOpenGameSelector();
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-lg flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer whitespace-nowrap"
                 >
-                  <span>🎲</span>
-                  <span>{ts.choose4Games}</span>
+                  {ts.choose4Games}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={handleStartGameClick}
-                className="px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-100 font-black text-xs cursor-pointer shadow-lg"
-              >
-                {ts.resumeTrialBtn}
-              </button>
               {onOpenVippsModal && (
                 <button
                   type="button"
@@ -2165,7 +2045,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     sounds.playClick();
                     onOpenVippsModal();
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-lg"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs cursor-pointer whitespace-nowrap"
                 >
                   {ts.buyFullTimeBtn}
                 </button>
@@ -2173,90 +2053,69 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </div>
           </div>
         ) : (
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-950/80 via-[#0a2016] to-black/90 border-2 border-emerald-400 shadow-2xl flex flex-col gap-3 text-left overflow-hidden">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-slate-950 flex items-center justify-center font-black text-2xl shrink-0 shadow-lg ring-2 ring-emerald-300">
-                  🎉
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-heading font-black text-sm sm:text-base text-white tracking-wide">
-                      {isOwnerUser
-                        ? ts.ownerModeActiveTitle
-                        : sessionTimer.getActiveInvitedPassCode()
-                        ? '🎟️ Gratis prøvepass er aktivt!'
-                        : ts.paidPackageActiveTitle}
-                    </span>
-                    <span className="text-[11px] font-black uppercase text-emerald-300 font-mono tabular-nums">
-                      ·{' '}
-                      {isOwnerUser
-                        ? ts.ownerInfiniteBadge
-                        : sessionTimer.getActiveInvitedPassCode()
-                        ? 'Gratis tilgang innen tiden'
-                        : ts.freeFlowBadge}
-                    </span>
-                  </div>
-                  <p className="text-2xs sm:text-xs text-emerald-200/90 leading-relaxed mt-1">
-                    {ts.payLoggedInAs} <strong>{authUser.name}</strong> · {ts.activePlaytimeLabel}{' '}
-                    <strong>{isOwnerUser ? ts.unlimitedOwner : sessionRemaining}</strong>. {ts.paidPackageDescSuffix}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end">
-                {isOwnerUser && (
-                  <button
-                    type="button"
-                    onClick={handleToggleOwnerEditMode}
-                    className={`px-3 py-2 rounded-xl font-black text-xs cursor-pointer shadow-lg transition-all active:scale-95 flex items-center gap-1.5 border whitespace-nowrap ${
-                      isOwnerEditMode
-                        ? 'bg-emerald-400 text-slate-950 border-emerald-200'
-                        : 'bg-white/10 hover:bg-white/20 text-emerald-100 border-emerald-400/50'
-                    }`}
-                  >
-                    <span>{isOwnerEditMode ? '✅' : '✏️'}</span>
-                    <span>{isOwnerEditMode ? ts.doneEditing : ts.editStartPanel}</span>
-                  </button>
-                )}
-                {isOwnerUser && onOpenOwnerControl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playClick();
-                      onOpenOwnerControl();
-                    }}
-                    className="px-3 py-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-amber-500 hover:brightness-110 text-slate-950 font-black text-xs cursor-pointer shadow-lg transition-all active:scale-95 flex items-center gap-1.5 ring-1 ring-amber-200/70 whitespace-nowrap"
-                    title={ts.openOwnerPanel}
-                  >
-                    <span>👑</span>
-                    <span>{ts.openOwnerPanel}</span>
-                  </button>
-                )}
-                {onOpenGameSelector && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenGameSelector()}
-                    className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 font-bold text-xs cursor-pointer shadow transition-all active:scale-95 flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <span>🎲</span>
-                    <span>{ts.all4Games}</span>
-                  </button>
-                )}
-              </div>
+          <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-400/35 flex flex-wrap items-center justify-between gap-2 text-left">
+            <span className="text-xs text-emerald-100 truncate tabular-nums">
+              <strong>{authUser.name}</strong> ·{' '}
+              <span className="font-semibold text-emerald-300">
+                {isOwnerUser
+                  ? ts.unlimitedOwner
+                  : sessionTimer.getActiveInvitedPassCode()
+                  ? `Prøvepass ${sessionRemaining}`
+                  : sessionRemaining}
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isOwnerUser && (
+                <button
+                  type="button"
+                  onClick={handleToggleOwnerEditMode}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs cursor-pointer transition-colors whitespace-nowrap ${
+                    isOwnerEditMode
+                      ? 'bg-emerald-400 text-slate-950 font-black'
+                      : 'bg-white/10 hover:bg-white/20 text-emerald-100'
+                  }`}
+                >
+                  {isOwnerEditMode ? ts.doneEditing : ts.editStartPanel}
+                </button>
+              )}
+              {isOwnerUser && onOpenOwnerControl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onOpenOwnerControl();
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer whitespace-nowrap"
+                  title={ts.openOwnerPanel}
+                >
+                  {ts.openOwnerPanel}
+                </button>
+              )}
+              {onOpenGameSelector && (
+                <button
+                  type="button"
+                  onClick={() => onOpenGameSelector()}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 font-bold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  {ts.all4Games}
+                </button>
+              )}
             </div>
           </div>
         ));
 
-        // 1. KATEGORI & INNHOLD SOM RULLEGARDIN
+        // 1. KATEGORI & INNHOLD (KOMPAKT, UTEN EKSTRA SAMMENDRAGSBOKS)
         const renderCategorySection = () => (
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-            <label htmlFor="theme-select" className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <span>📂</span>
-              <span>{ts.sec1Title}</span>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="theme-select" className="text-xs font-bold text-amber-300">
+              {ts.sec1Title}
             </label>
-            <span className="text-2xs text-amber-300/70 font-semibold">{ts.sec1Sub}</span>
+            {selectedTheme === 'ril' && (
+              <span className="text-[11px] font-semibold text-rose-300">
+                {ts.musicSongActive}
+              </span>
+            )}
           </div>
 
           <div className="relative">
@@ -2268,7 +2127,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 if (!isOwnerEditMode) userEditedSetupRef.current = true;
                 setSelectedTheme(e.target.value as BingoTheme);
               }}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-black/80 border-2 border-amber-400/60 focus:border-amber-300 text-xs sm:text-sm text-amber-100 font-bold outline-none cursor-pointer shadow-lg appearance-none pr-10"
+              className="w-full px-3 py-2.5 rounded-xl bg-black/65 border border-amber-400/45 focus:border-amber-300 text-xs sm:text-sm text-amber-100 font-bold outline-none cursor-pointer appearance-none pr-9"
             >
               {activeCategoryOrder.map((catKey, idx) => {
                 const item = CATEGORY_DETAILS[catKey] || CATEGORY_DETAILS.classic_joy;
@@ -2280,46 +2139,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 );
               })}
             </select>
-            <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-amber-300 font-bold text-xs">
-              ▼
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-amber-300 font-bold text-xs">
+              ▾
             </div>
           </div>
 
-          {/* Aktiv kategori-sammendrag boks */}
-          <div className="mt-2 p-2.5 rounded-xl bg-black/40 border border-amber-500/25 flex flex-wrap items-center justify-between gap-3 text-left">
-            <div className="flex items-center gap-2.5">
-              <span className="text-2xl shrink-0">{currentCategory.icon}</span>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-heading font-black text-amber-200">{currentCategory.label}</span>
-                  <span className="px-2 py-0.2 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[9px] font-bold">
-                    {ts.activeCategoryBadge}
-                  </span>
-                </div>
-                <div className="text-[11px] text-amber-200/70 leading-snug">
-                  {currentCategory.subcategory} — {currentCategory.description}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {selectedTheme === 'ril' && (
-                <span className="px-2 py-1 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-300 text-[10px] font-bold shrink-0">
-                  {ts.musicSongActive}
-                </span>
-              )}
-              {isOwnerUser && isOwnerEditMode && (
-                <button
-                  type="button"
-                  onClick={() => handleMoveCategory(selectedTheme, 'top')}
-                  disabled={activeCategoryOrder[0] === selectedTheme}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[10px] font-black cursor-pointer disabled:opacity-50"
-                >
-                  {activeCategoryOrder[0] === selectedTheme ? ts.isFavorite1 : `⭐ ${ts.setAsFavorite1}`}
-                </button>
-              )}
-            </div>
-          </div>
+          <p className="text-[11px] text-amber-200/70 leading-snug px-0.5 truncate">
+            {currentCategory.subcategory} · {currentCategory.description}
+          </p>
 
           {/* Eier: direkte kategorirekkefølge i redigeringsmodus */}
           {isOwnerUser && isOwnerEditMode && (
@@ -2362,18 +2189,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
         );
 
-        // 2. SPILLMODUS
+        // 2. SPILLMODUS (KOMPAKT)
         const renderModeSection = () => (
-        <div className="pt-2 border-t border-amber-500/15">
-          <div className="text-xs font-bold uppercase tracking-wider text-amber-300/80 mb-1.5 text-left">
+        <div className="pt-2.5 border-t border-white/10 space-y-1.5">
+          <div className="text-xs font-bold text-amber-300/90 text-left">
             {ts.sec2Title}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             {[
-              { id: 'ALL_IN_ONE', title: ts.modeAllTitle, desc: ts.modeAllDesc, icon: '✨' },
-              { id: 'HUMAN_BINGO', title: ts.modeBoardTitle, desc: ts.modeBoardDesc, icon: '📋' },
-              { id: 'CALLER_CAGE', title: ts.modeCallerTitle, desc: ts.modeCallerDesc, icon: '🎲' },
-              { id: 'PASS_PLAY', title: ts.modePassTitle, desc: ts.modePassDesc, icon: '🤝' },
+              { id: 'ALL_IN_ONE', title: ts.modeAllTitle, icon: '✨' },
+              { id: 'HUMAN_BINGO', title: ts.modeBoardTitle, icon: '📋' },
+              { id: 'CALLER_CAGE', title: ts.modeCallerTitle, icon: '🎲' },
+              { id: 'PASS_PLAY', title: ts.modePassTitle, icon: '🤝' },
             ].map((m) => (
               <button
                 key={m.id}
@@ -2383,44 +2210,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   if (!isOwnerEditMode) userEditedSetupRef.current = true;
                   setSelectedMode(m.id as GameMode);
                 }}
-                className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                className={`px-2.5 py-2 rounded-xl text-center transition-colors cursor-pointer whitespace-nowrap text-xs font-bold ${
                   selectedMode === m.id
-                    ? 'bg-amber-400 text-slate-950 font-black ring-2 ring-white shadow-md'
-                    : 'bg-black/40 border-amber-500/20 text-amber-200/80 hover:bg-black/60'
+                    ? 'bg-amber-400 text-slate-950 font-black shadow'
+                    : 'bg-white/5 text-amber-100/85 hover:bg-white/10'
                 }`}
               >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <span>{m.icon}</span>
-                  <span>{m.title}</span>
-                </div>
-                <div className={`text-[10px] leading-tight ${selectedMode === m.id ? 'text-slate-950/80' : 'text-amber-200/60'}`}>
-                  {m.desc}
-                </div>
+                <span className="mr-1">{m.icon}</span>
+                <span>{m.title}</span>
               </button>
             ))}
           </div>
         </div>
         );
 
-        // 3. KORTFORMAT PÅ BRETTET
+        // 3. KORTFORMAT PÅ BRETTET (KOMPAKT)
         const renderCardFormatSection = () => (
-        <div className="pt-2 border-t border-amber-500/15">
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-300/80">{ts.sec3Title}</span>
-            <span className="text-2xs text-amber-400 font-mono font-bold">
-              {cardDisplayMode === 'both'
-                ? ts.fmtBothShort
-                : cardDisplayMode === 'numbers'
-                ? ts.fmtNumbersShort
-                : ts.fmtPromptsShort}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
+        <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold text-amber-300/90">{ts.sec3Title}</span>
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-black/45">
             {[
-              { id: 'both', label: ts.fmtBothLabel, icon: '🌟' },
-              { id: 'numbers', label: ts.fmtNumbersLabel, icon: '🔢' },
-              { id: 'prompts', label: ts.fmtPromptsLabel, icon: '🔤' },
+              { id: 'both', label: ts.fmtBothLabel },
+              { id: 'numbers', label: ts.fmtNumbersLabel },
+              { id: 'prompts', label: ts.fmtPromptsLabel },
             ].map((fmt) => (
               <button
                 key={fmt.id}
@@ -2430,156 +2242,176 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   if (!isOwnerEditMode) userEditedSetupRef.current = true;
                   setCardDisplayMode(fmt.id as CardDisplayMode);
                 }}
-                className={`p-2 rounded-xl border text-center transition-all cursor-pointer text-xs font-bold ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
                   cardDisplayMode === fmt.id
-                    ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 font-black ring-2 ring-white shadow-md'
-                    : 'bg-black/40 border-amber-500/20 text-amber-200/80 hover:bg-black/60'
+                    ? 'bg-amber-400 text-slate-950 font-black shadow'
+                    : 'text-amber-100/75 hover:text-white'
                 }`}
               >
-                <span className="mr-1">{fmt.icon}</span>
-                <span>{fmt.label}</span>
+                {fmt.label}
               </button>
             ))}
           </div>
         </div>
         );
 
-        // 4. ANTALL SPILLERE & NAVN
+        // 4. SPILLERE & KORT (SAMMENSLÅTT TIL 1 RYDDIG LINJE SOM KAN UTVIDES)
         const renderPlayersSection = () => {
           if (selectedMode === 'CALLER_CAGE') return null;
+          const expanded = isPlayersExpanded || isOwnerEditMode;
           return (
-          <div className="pt-2 border-t border-amber-500/15">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-300/90">{ts.sec4Title}</span>
-                <span className="px-2 py-0.2 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 text-xs font-mono font-black">
-                  {playerNames.length} {playerNames.length === 1 ? ts.playerSingular : ts.playerPlural}
+          <div className="pt-2.5 border-t border-white/10">
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick();
+                setIsPlayersExpanded((v) => !v);
+              }}
+              className="w-full flex items-center justify-between gap-2 py-1 text-left cursor-pointer group"
+            >
+              <span className="text-xs font-bold text-amber-300/90 group-hover:text-amber-200">
+                {ts.sec4Title} &amp; {ts.cardsPerPlayerLabel.toLowerCase()}
+              </span>
+              <span className="text-xs text-amber-200/80 font-semibold tabular-nums flex items-center gap-1.5">
+                <span>
+                  {playerNames.length} {playerNames.length === 1 ? ts.playerSingular : ts.playerPlural} · {numCardsPerPlayer} kort
                 </span>
-              </div>
+                <span className="text-amber-300">{expanded ? '▴' : '▾'}</span>
+              </span>
+            </button>
 
-              <div className="flex items-center gap-1.5 bg-black/60 px-2 py-1 rounded-xl border border-amber-500/30">
-                <span className="text-2xs text-amber-300 font-bold">{ts.setCountLabel}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={customCountInput}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setCustomCountInput(raw);
-                    const n = parseInt(raw, 10);
-                    if (!isNaN(n) && n > 0 && n <= 100) {
-                      handleSetPlayerCount(n);
-                    }
-                  }}
-                  className="w-14 px-1.5 py-0.5 rounded-lg bg-black/80 border border-amber-500/50 text-center font-mono font-bold text-xs text-amber-200 outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 mb-2.5">
-              {[1, 2, 4, 6, 8, 12, 16, 25].map((cnt) => (
-                <button
-                  key={cnt}
-                  type="button"
-                  onClick={() => handleSetPlayerCount(cnt)}
-                  className={`py-1 rounded-lg text-xs font-bold transition-all cursor-pointer text-center ${
-                    playerNames.length === cnt
-                      ? 'bg-amber-400 text-slate-950 font-black ring-1 ring-white shadow'
-                      : 'bg-black/40 text-amber-200/80 hover:bg-black/60 border border-amber-500/20'
-                  }`}
-                >
-                  {cnt === 1 ? ts.soloLabel : `${cnt} ${ts.pcsSuffix}`}
-                </button>
-              ))}
-            </div>
-
-            <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1 bg-black/30 p-2 rounded-xl border border-amber-500/15">
-              {playerNames.map((pName, idx) => {
-                const colors = ['#f59e0b', '#059669', '#7c3aed', '#0284c7', '#ec4899', '#14b8a6', '#f97316', '#8b5cf6'];
-                return (
-                  <div key={idx} className="flex items-center gap-2">
-                    <span
-                      className="w-5 h-5 rounded-md font-bold text-white text-[10px] flex items-center justify-center shrink-0 shadow"
-                      style={{ backgroundColor: colors[idx % colors.length] }}
-                    >
-                      {idx + 1}
-                    </span>
-                    <input
-                      type="text"
-                      value={pName}
-                      onChange={(e) => {
-                        const updated = [...playerNames];
-                        updated[idx] = e.target.value;
-                        setPlayerNames(updated);
-                      }}
-                      placeholder={`${ts.playerPlaceholder} ${idx + 1}...`}
-                      className="flex-1 px-2.5 py-1 rounded-lg bg-black/60 border border-amber-500/30 focus:border-amber-400 text-xs text-amber-100 font-bold outline-none"
-                    />
-                    {playerNames.length > 1 && (
+            {expanded && (
+              <div className="mt-2.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[1, 2, 4, 6, 8, 12, 16, 25].map((cnt) => (
                       <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => handleSetPlayerCount(cnt)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          playerNames.length === cnt
+                            ? 'bg-amber-400 text-slate-950 font-black'
+                            : 'bg-white/5 text-amber-100/80 hover:bg-white/10'
+                        }`}
+                      >
+                        {cnt === 1 ? ts.soloLabel : cnt}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-amber-200/70">{ts.setCountLabel}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={customCountInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCustomCountInput(raw);
+                        const n = parseInt(raw, 10);
+                        if (!isNaN(n) && n > 0 && n <= 100) {
+                          handleSetPlayerCount(n);
+                        }
+                      }}
+                      className="w-12 px-1.5 py-0.5 rounded-lg bg-black/60 border border-amber-500/35 text-center font-mono font-bold text-xs text-amber-200 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                  {playerNames.map((pName, idx) => {
+                    const colors = ['#f59e0b', '#059669', '#7c3aed', '#0284c7', '#ec4899', '#14b8a6', '#f97316', '#8b5cf6'];
+                    return (
+                      <div key={idx} className="flex items-center gap-2">
+                        <span
+                          className="w-5 h-5 rounded-md font-bold text-white text-[10px] flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: colors[idx % colors.length] }}
+                        >
+                          {idx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          value={pName}
+                          onChange={(e) => {
+                            const updated = [...playerNames];
+                            updated[idx] = e.target.value;
+                            setPlayerNames(updated);
+                          }}
+                          placeholder={`${ts.playerPlaceholder} ${idx + 1}...`}
+                          className="flex-1 px-2.5 py-1 rounded-lg bg-black/50 border border-white/15 focus:border-amber-400 text-xs text-amber-100 font-semibold outline-none"
+                        />
+                        {playerNames.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              userEditedSetupRef.current = true;
+                              const updated = playerNames.filter((_, i) => i !== idx);
+                              setPlayerNames(updated);
+                              setCustomCountInput(String(updated.length));
+                            }}
+                            className="p-1 rounded text-slate-400 hover:text-rose-400 text-xs cursor-pointer"
+                            title={ts.removePlayer}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playClick();
+                      userEditedSetupRef.current = true;
+                      const updated = [...playerNames, `${ui.player} ${playerNames.length + 1}`];
+                      setPlayerNames(updated);
+                      setCustomCountInput(String(updated.length));
+                    }}
+                    className="font-bold text-amber-300 hover:text-amber-100 cursor-pointer"
+                  >
+                    + {ts.addOnePlayer}
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <span className="text-amber-200/70 mr-1">{ts.cardsPerPlayerLabel}:</span>
+                    {[1, 2, 3, 4, 6].map((cnt) => (
+                      <button
+                        key={cnt}
                         type="button"
                         onClick={() => {
                           sounds.playClick();
-                          userEditedSetupRef.current = true;
-                          const updated = playerNames.filter((_, i) => i !== idx);
-                          setPlayerNames(updated);
-                          setCustomCountInput(String(updated.length));
+                          if (!isOwnerEditMode) userEditedSetupRef.current = true;
+                          setNumCardsPerPlayer(cnt);
                         }}
-                        className="p-1 rounded text-slate-400 hover:text-rose-400 text-xs cursor-pointer"
-                        title={ts.removePlayer}
+                        className={`w-6 h-6 rounded-md text-[11px] font-bold flex items-center justify-center cursor-pointer transition-colors ${
+                          numCardsPerPlayer === cnt
+                            ? 'bg-amber-400 text-slate-950 font-black'
+                            : 'bg-white/5 text-amber-100/80 hover:bg-white/10'
+                        }`}
                       >
-                        ✕
+                        {cnt}
                       </button>
-                    )}
+                    ))}
                   </div>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between mt-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  sounds.playClick();
-                  userEditedSetupRef.current = true;
-                  const updated = [...playerNames, `${ui.player} ${playerNames.length + 1}`];
-                  setPlayerNames(updated);
-                  setCustomCountInput(String(updated.length));
-                }}
-                className="text-xs font-bold text-amber-300 hover:text-amber-100 cursor-pointer flex items-center gap-1"
-              >
-                <span>➕</span>
-                <span>{ts.addOnePlayer}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  sounds.playClick();
-                  const parts = dailySchedule.getParticipants();
-                  if (parts.length > 0) {
-                    const names = parts.map((p) => p.name);
-                    setPlayerNames(names);
-                    setCustomCountInput(String(names.length));
-                  }
-                }}
-                className="text-[11px] text-amber-300/80 hover:text-amber-200 underline cursor-pointer"
-              >
-                {ts.useScheduleNames}
-              </button>
-            </div>
+                </div>
+              </div>
+            )}
           </div>
           );
         };
 
-        // 5. ANTALL KORT & SKJERMFORMAT
-        const renderCardsScreenSection = () => (
-        <div className="pt-2 border-t border-amber-500/15 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-300/80">
-              {ts.cardsPerPlayerLabel}
-            </span>
+        // 5. ANTALL KORT (KUN VIST SEPARAT I EIER-REDIGERING ELLER CALLER_CAGE)
+        const renderCardsScreenSection = () => {
+          if (!isOwnerEditMode && selectedMode !== 'CALLER_CAGE') return null;
+          return (
+          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-amber-300/85">{ts.cardsPerPlayerLabel}</span>
             <div className="flex items-center gap-1">
               {[1, 2, 3, 4, 6].map((cnt) => (
                 <button
@@ -2590,10 +2422,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     if (!isOwnerEditMode) userEditedSetupRef.current = true;
                     setNumCardsPerPlayer(cnt);
                   }}
-                  className={`w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center cursor-pointer transition-all ${
+                  className={`w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center cursor-pointer ${
                     numCardsPerPlayer === cnt
-                      ? 'bg-amber-400 text-slate-950 font-black shadow'
-                      : 'bg-black/40 text-amber-200/80 border border-amber-500/20'
+                      ? 'bg-amber-400 text-slate-950 font-black'
+                      : 'bg-white/5 text-amber-100/80 hover:bg-white/10'
                   }`}
                 >
                   {cnt}
@@ -2601,78 +2433,25 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               ))}
             </div>
           </div>
+          );
+        };
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-300/80">{ts.screenLabel}</span>
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => selectScreenPreset('mobile')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                  screenDevice === 'mobile'
-                    ? 'bg-amber-400 text-slate-950 font-black shadow'
-                    : 'bg-black/40 text-amber-200/80 border border-amber-500/20'
-                }`}
-              >
-                {ts.screenMobile}
-              </button>
-              <button
-                type="button"
-                onClick={() => selectScreenPreset('desktop')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                  screenDevice === 'desktop'
-                    ? 'bg-amber-400 text-slate-950 font-black shadow'
-                    : 'bg-black/40 text-amber-200/80 border border-amber-500/20'
-                }`}
-              >
-                {ts.screenDesktop}
-              </button>
-              <button
-                type="button"
-                onClick={() => selectScreenPreset('big_screen')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                  screenDevice === 'big_screen'
-                    ? 'bg-amber-400 text-slate-950 font-black shadow'
-                    : 'bg-black/40 text-amber-200/80 border border-amber-500/20'
-                }`}
-              >
-                {ts.screenBigScreen}
-              </button>
-            </div>
-          </div>
-        </div>
-        );
-
-        // AVSTANDSBINGO: DELTA FRA MOBILEN MED SPILLKODE
+        // AVSTANDSBINGO: ROLIG 1-LINJES HURTIGLENKE (INGEN STOR DUPLIKAT-BOKS)
         const renderRemoteStripSection = () => {
           if (!onOpenRemoteBingo) return null;
           return (
-          <div className="p-3.5 rounded-xl bg-gradient-to-r from-cyan-950/70 via-[#0a202d] to-black/80 border border-cyan-500/40 flex flex-col sm:flex-row items-center justify-between gap-3 text-left">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400 text-cyan-200 text-xl flex items-center justify-center shrink-0">
-                📡
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-heading font-black text-xs sm:text-sm text-cyan-200">{ts.remoteTitle}</span>
-                  <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 text-[10px] font-bold">
-                    {ts.remoteBadge}
-                  </span>
-                </div>
-                <p className="text-[11px] text-cyan-200/80 leading-tight mt-0.5">{ts.remoteDesc}</p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+          <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-cyan-200/80 font-medium">{ts.remoteTitle}</span>
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
                   sounds.playClick();
                   onOpenRemoteBingo();
                 }}
-                className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-slate-950 font-black text-xs shrink-0 cursor-pointer shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 font-bold cursor-pointer whitespace-nowrap transition-colors"
               >
-                <span>📡</span>
-                <span>{ts.remoteBtn}</span>
+                {ts.remoteBtn}
               </button>
               {onOpenQuiz && (
                 <button
@@ -2681,10 +2460,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     sounds.playClick();
                     onOpenQuiz('adult', 'join');
                   }}
-                  className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-gradient-to-r from-purple-400 to-emerald-400 hover:brightness-110 text-slate-950 font-black text-xs shrink-0 cursor-pointer shadow-md transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 font-bold cursor-pointer whitespace-nowrap transition-colors"
                 >
-                  <span>🎯</span>
-                  <span>{ts.joinQuizBtn}</span>
+                  {ts.joinQuizBtn}
                 </button>
               )}
             </div>

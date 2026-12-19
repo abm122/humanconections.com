@@ -21,6 +21,7 @@ interface GameModeSelectorModalProps {
   onSelectFamilyQuiz?: () => void;
   onSelectChristmasQuiz?: () => void;
   onSelectSeniorQuiz?: () => void;
+  onSelectTigrinyaKidsQuiz?: () => void;
   onSelectMemory?: () => void;
   onSelectHintQuiz?: () => void;
   onSelectStoryTwister?: () => void;
@@ -39,6 +40,7 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
   onSelectFamilyQuiz,
   onSelectChristmasQuiz,
   onSelectSeniorQuiz,
+  onSelectTigrinyaKidsQuiz,
   onSelectMemory,
   onSelectHintQuiz,
   onSelectStoryTwister,
@@ -340,6 +342,38 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
                     onSelectSeniorQuiz();
                   }}
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-emerald-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>{ui.selectorSelectBtn}</span>
+                  <span>➔</span>
+                </button>
+              </div>
+            )}
+
+            {/* TIGRINJA BARNEQUIZ (< 14 ÅR) */}
+            {onSelectTigrinyaKidsQuiz && (
+              <div className="lg:col-span-2 p-4 rounded-2xl bg-gradient-to-r from-[#092128] via-[#101c1a] to-[#0a1d26] border-2 border-cyan-400/70 hover:border-cyan-300 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg group">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-cyan-400/20 border border-cyan-400/60 text-cyan-200 flex items-center justify-center text-2xl shrink-0">
+                    🇪🇷
+                  </div>
+                  <div>
+                    <h4 className="font-heading font-black text-sm sm:text-base text-cyan-100">
+                      {ui.selectorGames.quizTigrinyaKidsTitle}
+                    </h4>
+                    <p className="text-xs text-cyan-100/85 mt-0.5 leading-relaxed">
+                      {ui.selectorGames.quizTigrinyaKidsDesc}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onSelectTigrinyaKidsQuiz();
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-xs sm:text-sm shrink-0 cursor-pointer shadow-lg transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <span>{ui.selectorSelectBtn}</span>
                   <span>➔</span>

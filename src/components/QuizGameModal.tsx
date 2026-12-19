@@ -26,6 +26,7 @@ import {
 } from '../data/quizQuestions';
 import {
   DEFAULT_QUIZ_TEAMS,
+  QuizAutoReadMode,
   QuizPublicQuestion,
   QuizRoomSnapshot,
   QuizTeamColor,
@@ -39,7 +40,12 @@ import {
   localizeQuizCategory,
   localizeQuizTeamName,
 } from '../services/quizUiI18n';
-import { translateMimeCard, translateQuizQuestion } from '../services/quizTranslator';
+import {
+  resolveTigrinyaQuizSpeechData,
+  translateMimeCard,
+  translateQuizQuestion,
+} from '../services/quizTranslator';
+import { TigrinyaQuizVisual } from './TigrinyaQuizVisual';
 
 interface QuizGameModalProps {
   isOpen: boolean;
@@ -90,6 +96,26 @@ const TEAM_STYLE: Record<
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
 
+function pickNextRandomQuestionIdx(
+  targetEdition: QuizEdition,
+  filterMode: 'all' | 'open_text' | 'multiple_choice' | 'music',
+  excludeIds: string[]
+): number | null {
+  const editionQuestions = getQuestionsForEdition(targetEdition);
+  const matchingEntries = editionQuestions
+    .map((q, idx) => ({ q, idx }))
+    .filter(({ q }) => {
+      if (filterMode === 'open_text') return q.questionType === 'open_text';
+      if (filterMode === 'multiple_choice') return (q.questionType || 'multiple_choice') === 'multiple_choice';
+      if (filterMode === 'music') return Boolean(q.musicSongId);
+      return true;
+    });
+  if (matchingEntries.length === 0) return null;
+  let unused = matchingEntries.filter(({ q }) => !excludeIds.includes(q.id));
+  if (unused.length === 0) unused = matchingEntries;
+  return shuffleQuizItems(unused)[0]?.idx ?? null;
+}
+
 export const QuizGameModal: React.FC<QuizGameModalProps> = ({
   isOpen,
   initialEdition = 'adult',
@@ -112,13 +138,21 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     initialTab || 'host'
   );
   const [snapshot, setSnapshot] = useState<QuizRoomSnapshot | null>(() => quizService.getSnapshot());
-  const [autoReadQuiz, setAutoReadQuiz] = useState<boolean>(true);
+  const [localAutoReadMode, setLocalAutoReadMode] = useState<QuizAutoReadMode>(
+    () => quizService.getSnapshot()?.autoReadMode || 'host_only'
+  );
   const [isTranslatingQuiz, setIsTranslatingQuiz] = useState<boolean>(false);
   const [translatedHostQ, setTranslatedHostQ] = useState<QuizQuestion | null>(null);
   const [translatedPublicQ, setTranslatedPublicQ] = useState<QuizPublicQuestion | null>(null);
   const [translatedMimeCard, setTranslatedMimeCard] = useState<QuizMimeCard | null>(null);
   const [translatedMimeCandidates, setTranslatedMimeCandidates] = useState<Record<string, QuizMimeCard>>({});
   const lastSpokenQuizKeyRef = useRef<string>('');
+  const lastSpokenMetaRef = useRef<{ baseKey: string; startedAt: number }>({
+    baseKey: '',
+    startedAt: 0,
+  });
+  const lastEnabledAutoReadModeRef = useRef<'host_only' | 'all'>('host_only');
+  const effectiveAutoReadModeRef = useRef<QuizAutoReadMode>('host_only');
   const [remainingSec, setRemainingSec] = useState<number>(60);
   const [sessionRemaining, setSessionRemaining] = useState<string>(() =>
     sessionTimer.getFormattedRemaining()
@@ -134,6 +168,14 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
   const [drawnQuestionIds, setDrawnQuestionIds] = useState<string[]>(() =>
     loadDrawnIdsForEdition(initialEdition)
   );
+  const [upcomingRandomIdx, setUpcomingRandomIdx] = useState<number | null>(() => {
+    const initialDrawn = loadDrawnIdsForEdition(initialEdition);
+    return pickNextRandomQuestionIdx(initialEdition, 'all', initialDrawn);
+  });
+  const [hostQuestionLimit, setHostQuestionLimit] = useState<number | null>(() =>
+    initialEdition === 'tigrinya_kids' ? 10 : null
+  );
+  const [roundAskedIds, setRoundAskedIds] = useState<string[]>([]);
   const [showQuestionList, setShowQuestionList] = useState<boolean>(false);
   const [typeFilter, setTypeFilter] = useState<'all' | QuizQuestionType>('all');
   const [categoryFilter, setCategoryFilter] = useState<'Alle' | QuizCategory>('Alle');
@@ -463,7 +505,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     setHostDurationSec(initialEdition === 'senior' ? 90 : 60);
     setCategoryFilter('Alle');
     setRandomOrderEnabled(true);
-    setDrawnQuestionIds(loadDrawnIdsForEdition(initialEdition));
+    const initialDrawn = loadDrawnIdsForEdition(initialEdition);
+    setDrawnQuestionIds(initialDrawn);
+    setUpcomingRandomIdx(pickNextRandomQuestionIdx(initialEdition, 'all', initialDrawn));
+    const defaultLimit = initialEdition === 'tigrinya_kids' ? 10 : null;
+    setHostQuestionLimit(defaultLimit);
+    setRoundAskedIds([]);
     if (initialJoinCode && initialJoinCode.trim()) {
       setJoinCode(initialJoinCode.trim().toUpperCase());
       setJoinError(null);
@@ -483,7 +530,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
         (user.name && user.name !== 'Gjest' ? user.name : '') ||
         remoteBingo.getHostName();
       remoteBingo.activateHostSession(undefined, hostName);
-      quizService.startHostSession(initialEdition, hostName);
+      const editionCount = getQuestionsForEdition(initialEdition).length;
+      quizService.startHostSession(
+        initialEdition,
+        hostName,
+        undefined,
+        defaultLimit ? Math.min(defaultLimit, editionCount) : undefined
+      );
       setActiveTab(initialTab || 'host');
     } else {
       setActiveTab('join');
@@ -503,6 +556,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           return next.edition;
         });
         setEditingTeams(next.teams);
+        if (
+          next.autoReadMode === 'host_only' ||
+          next.autoReadMode === 'all' ||
+          next.autoReadMode === 'off'
+        ) {
+          setLocalAutoReadMode(next.autoReadMode);
+        }
       }
     });
 
@@ -563,12 +623,89 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
   const hookQuestions = getQuestionsForEdition(hookEdition);
   const hookPhase = snapshot?.phase || 'lobby';
   const hookHostQIdx = hookPhase === 'lobby' ? selectedQuestionIdx : (snapshot?.questionIndex ?? selectedQuestionIdx);
-  const hookFallbackHostQ = hookQuestions[hookHostQIdx] || hookQuestions[0];
+  const hookMatchedById =
+    hookPhase !== 'lobby' && snapshot?.currentQuestion?.id
+      ? hookQuestions.find((q) => q.id === snapshot.currentQuestion!.id)
+      : undefined;
+  const hookFallbackHostQ = hookMatchedById || hookQuestions[hookHostQIdx] || hookQuestions[0];
   const hookActiveHostQ: QuizQuestion | undefined =
     activePreparedQ && hookFallbackHostQ && activePreparedQ.id === hookFallbackHostQ.id
       ? activePreparedQ
       : hookFallbackHostQ;
   const hookPublicQ = snapshot?.currentQuestion || null;
+
+  const effectiveAutoReadMode: QuizAutoReadMode = snapshot?.autoReadMode || localAutoReadMode;
+  effectiveAutoReadModeRef.current = effectiveAutoReadMode;
+
+  useEffect(() => {
+    if (!isOpen || hookEdition !== 'tigrinya_kids') return;
+    if (!quizService.getIsRemoteParticipant() && activeTab !== 'host') {
+      const u = authService.getCurrentUser();
+      const canActHost =
+        u.role === 'owner' ||
+        ownerControl.isUnlocked() ||
+        (u.isAuthenticated && hasFullPaid);
+      if (canActHost) {
+        setActiveTab('host');
+      }
+    } else if (quizService.getIsRemoteParticipant() && activeTab === 'big_screen') {
+      setActiveTab('team_play');
+    }
+  }, [isOpen, hookEdition, activeTab, hasFullPaid]);
+
+  useEffect(() => {
+    if (!isOpen || hookEdition !== 'tigrinya_kids') return;
+    const isRemote = quizService.getIsRemoteParticipant() && !ownerControl.isUnlocked();
+    if (isRemote && effectiveAutoReadMode !== 'all') return;
+
+    let cancelled = false;
+    // Pre-warm crisp Latin option letters A-D only (never flood live TTS queue during an active question!)
+    sounds.warmServerTts('ti', 'quiz');
+    if (hookPhase === 'question') {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const warmTargets: Array<QuizQuestion | QuizPublicQuestion> = [];
+    if (!isRemote) {
+      const nextUpcoming =
+        hookPhase === 'lobby' && hookActiveHostQ
+          ? hookActiveHostQ
+          : randomOrderEnabled && upcomingRandomIdx !== null
+            ? hookQuestions[upcomingRandomIdx]
+            : hookQuestions[hookHostQIdx + 1];
+      if (nextUpcoming) {
+        warmTargets.push(nextUpcoming);
+      }
+    }
+
+    void (async () => {
+      for (const target of warmTargets) {
+        if (cancelled) return;
+        const tiData = await resolveTigrinyaQuizSpeechData(target);
+        if (cancelled) return;
+        await sounds.warmQuizQuestionAudio({
+          question: tiData.question,
+          audioPromptText: target.audioPromptText,
+          skipQuestionText: Boolean(target.musicSongId),
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    hookEdition,
+    hookPhase,
+    effectiveAutoReadMode,
+    hookActiveHostQ?.id,
+    randomOrderEnabled,
+    upcomingRandomIdx,
+    hookHostQIdx,
+  ]);
 
   // Translate host active question when language !== 'nb'
   useEffect(() => {
@@ -633,39 +770,156 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     };
   }, [isOpen, lang, hookEdition, hostActivityMode, selectedMimeCard?.id, mimeCandidateCards.map((c) => c.id).join(',')]);
 
-  // Auto-read active quiz question in exact selected language (skipped for music clips)
+  effectiveAutoReadModeRef.current = effectiveAutoReadMode;
+
+  useEffect(() => {
+    if (effectiveAutoReadMode === 'host_only' || effectiveAutoReadMode === 'all') {
+      lastEnabledAutoReadModeRef.current = effectiveAutoReadMode;
+    }
+  }, [effectiveAutoReadMode]);
+
+  const handleSetAutoReadMode = (mode: QuizAutoReadMode) => {
+    if (mode === 'off') {
+      sounds.cancelSpeech();
+    } else {
+      lastEnabledAutoReadModeRef.current = mode;
+    }
+    setLocalAutoReadMode(mode);
+    quizService.setAutoReadMode(mode);
+  };
+
+  const handleToggleAutoReadOnOff = () => {
+    if (effectiveAutoReadMode === 'off') {
+      handleSetAutoReadMode(lastEnabledAutoReadModeRef.current || 'host_only');
+    } else {
+      handleSetAutoReadMode('off');
+    }
+  };
+
+  const speakQuizItem = async (
+    q: QuizQuestion | QuizPublicQuestion,
+    opts?: { optionsOnly?: boolean; speechGuardKey?: string }
+  ) => {
+    const isTigrinyaQ =
+      hookEdition === 'tigrinya_kids' ||
+      snapshot?.edition === 'tigrinya_kids' ||
+      q.id.startsWith('tk-');
+
+    if (isTigrinyaQ) {
+      const tiData = await resolveTigrinyaQuizSpeechData(q);
+      if (
+        opts?.speechGuardKey &&
+        (lastSpokenQuizKeyRef.current !== opts.speechGuardKey ||
+          effectiveAutoReadModeRef.current === 'off')
+      ) {
+        return;
+      }
+      if (opts?.optionsOnly) {
+        sounds.speakQuizOptionsOnly(tiData.options, 'ti', 'ti');
+        return;
+      }
+      sounds.speakQuizQuestionAndOptions({
+        question: tiData.question,
+        audioPromptText: q.audioPromptText,
+        audioPromptLang: q.audioPromptLang || 'ti',
+        options: tiData.options,
+        readOptionsAloud: q.questionType !== 'open_text' && tiData.options.length > 0,
+        optionsAudioLang: 'ti',
+        skipQuestionText: Boolean(q.musicSongId),
+        forceLang: 'ti',
+      });
+      return;
+    }
+
+    if (
+      opts?.speechGuardKey &&
+      (lastSpokenQuizKeyRef.current !== opts.speechGuardKey ||
+        effectiveAutoReadModeRef.current === 'off')
+    ) {
+      return;
+    }
+    if (opts?.optionsOnly) {
+      sounds.speakQuizOptionsOnly(q.options, q.optionsAudioLang || 'match');
+      return;
+    }
+    sounds.speakQuizQuestionAndOptions({
+      question: q.question,
+      audioPromptText: q.audioPromptText,
+      audioPromptLang: q.audioPromptLang,
+      options: q.options,
+      readOptionsAloud: q.readOptionsAloud,
+      optionsAudioLang: q.optionsAudioLang,
+      skipQuestionText: Boolean(q.musicSongId),
+    });
+  };
+
+  // Auto-read active quiz question or Tigrinya audio prompt depending on organizer's audience setting
   useEffect(() => {
     if (!isOpen) {
       lastSpokenQuizKeyRef.current = '';
+      lastSpokenMetaRef.current = { baseKey: '', startedAt: 0 };
       return;
     }
-    if (!autoReadQuiz || hostActivityMode !== 'quiz' || hookPhase !== 'question' || !hookPublicQ) {
+    if (effectiveAutoReadMode === 'off') {
+      lastSpokenQuizKeyRef.current = '';
+      lastSpokenMetaRef.current = { baseKey: '', startedAt: 0 };
+      sounds.cancelSpeech();
       return;
     }
-    if (activeTab !== 'host' && activeTab !== 'big_screen') return;
+    if (hostActivityMode !== 'quiz' || hookPhase !== 'question' || !hookPublicQ) {
+      return;
+    }
+    const allowHere =
+      activeTab === 'host' ||
+      activeTab === 'big_screen' ||
+      (activeTab === 'team_play' && effectiveAutoReadMode === 'all');
+    if (!allowHere) return;
     if (hookPublicQ.musicSongId) return;
 
-    const targetQ =
-      lang === 'nb'
+    const isTigrinyaActive =
+      hookEdition === 'tigrinya_kids' ||
+      snapshot?.edition === 'tigrinya_kids' ||
+      hookPublicQ.id.startsWith('tk-');
+
+    const targetQ = isTigrinyaActive
+      ? lang === 'ti' && translatedPublicQ && translatedPublicQ.id === hookPublicQ.id
+        ? translatedPublicQ
+        : hookPublicQ
+      : lang === 'nb'
         ? hookPublicQ
         : translatedPublicQ && translatedPublicQ.id === hookPublicQ.id
           ? translatedPublicQ
           : null;
     if (!targetQ || !targetQ.question) return;
 
-    const key = `${lang}:${hookPublicQ.id}:${snapshot?.questionIndex ?? 0}:${snapshot?.startedAt ?? 0}`;
-    if (lastSpokenQuizKeyRef.current === key) return;
+    const baseKey = `${isTigrinyaActive ? 'ti' : lang}:${hookPublicQ.id}:${snapshot?.questionIndex ?? 0}:${activeTab}:${effectiveAutoReadMode}`;
+    const snapStartedAt = snapshot?.startedAt ?? 0;
+    if (
+      lastSpokenMetaRef.current.baseKey === baseKey &&
+      Math.abs(snapStartedAt - lastSpokenMetaRef.current.startedAt) < 2500
+    ) {
+      return;
+    }
+    const key = `${baseKey}:${snapStartedAt}`;
     lastSpokenQuizKeyRef.current = key;
-    sounds.speakText(targetQ.question);
+    lastSpokenMetaRef.current = { baseKey, startedAt: snapStartedAt };
+    void speakQuizItem(targetQ, { speechGuardKey: key });
   }, [
     isOpen,
-    autoReadQuiz,
+    hookEdition,
+    snapshot?.edition,
+    effectiveAutoReadMode,
     hostActivityMode,
     hookPhase,
     activeTab,
     lang,
     hookPublicQ?.id,
     hookPublicQ?.musicSongId,
+    hookPublicQ?.audioPromptText,
+    hookPublicQ?.audioPromptLang,
+    hookPublicQ?.readOptionsAloud,
+    hookPublicQ?.optionsAudioLang,
+    hookPublicQ?.options?.join('|'),
     translatedPublicQ?.id,
     translatedPublicQ?.question,
     snapshot?.questionIndex,
@@ -794,18 +1048,35 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     quizService.startMimeChoose(nextIdx, nextRound);
   };
 
+  const effectiveTotalQuestions =
+    hostQuestionLimit !== null
+      ? Math.min(hostQuestionLimit, questions.length)
+      : questions.length;
+
   const handleEditionSwitch = (nextEd: QuizEdition) => {
     sounds.playClick();
     musicClipPlayer.stop();
+    const nextLimit = nextEd === 'tigrinya_kids' ? 10 : null;
+    const nextPoolCount = getQuestionsForEdition(nextEd).length;
     setEdition(nextEd);
     setSelectedQuestionIdx(0);
     setActivePreparedQ(null);
     setCategoryFilter('Alle');
     setHostDurationSec(nextEd === 'senior' ? 90 : 60);
-    setDrawnQuestionIds(loadDrawnIdsForEdition(nextEd));
+    const nextDrawn = loadDrawnIdsForEdition(nextEd);
+    setDrawnQuestionIds(nextDrawn);
+    setUpcomingRandomIdx(pickNextRandomQuestionIdx(nextEd, 'all', nextDrawn));
+    setHostQuestionLimit(nextLimit);
+    setRoundAskedIds([]);
     setRandomOrderEnabled(true);
     setHostActivityMode('quiz');
-    quizService.switchEdition(nextEd);
+    if (nextEd === 'tigrinya_kids' && isHost) {
+      setActiveTab('host');
+    }
+    quizService.switchEdition(
+      nextEd,
+      nextLimit !== null ? Math.min(nextLimit, nextPoolCount) : nextPoolCount
+    );
   };
 
   const handleStartQuestion = (idx: number, edOverride?: QuizEdition) => {
@@ -815,8 +1086,21 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     const editionQuestions = getQuestionsForEdition(targetEd);
     const rawQ = editionQuestions[idx] || editionQuestions[0];
     const prepared = randomOrderEnabled ? shuffleQuestionOptions(rawQ) : rawQ;
+    const nextRoundAsked = roundAskedIds.includes(rawQ.id)
+      ? roundAskedIds
+      : [...roundAskedIds, rawQ.id];
+    const resolvedTotal =
+      targetEd === activeEdition && hostQuestionLimit !== null
+        ? Math.min(hostQuestionLimit, editionQuestions.length)
+        : editionQuestions.length;
+    const displayRoundIdx =
+      randomOrderEnabled || hostQuestionLimit !== null
+        ? Math.max(0, nextRoundAsked.length - 1)
+        : idx;
+
     setSelectedQuestionIdx(idx);
     setActivePreparedQ(prepared);
+    setRoundAskedIds(nextRoundAsked);
     setDrawnQuestionIds((prev) => {
       const next = prev.includes(rawQ.id) ? prev : [...prev, rawQ.id];
       saveDrawnIdsForEdition(targetEd, next);
@@ -832,20 +1116,27 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     } else {
       musicClipPlayer.stop();
     }
-    quizService.startQuestion(idx, prepared, hostDurationSec);
+    quizService.startQuestion(displayRoundIdx, prepared, hostDurationSec, resolvedTotal);
   };
 
   const handleReveal = () => {
     sounds.playLineComplete();
+    const matchedById = snapshot?.currentQuestion?.id
+      ? questions.find((q) => q.id === snapshot.currentQuestion!.id)
+      : undefined;
+    const preparedMatches =
+      activePreparedQ && (!matchedById || activePreparedQ.id === matchedById.id)
+        ? activePreparedQ
+        : null;
     const activeQ =
-      activePreparedQ || questions[snapshot?.questionIndex ?? selectedQuestionIdx] || hostQuestion;
+      preparedMatches || matchedById || questions[selectedQuestionIdx] || hostQuestion;
     quizService.revealAnswer(activeQ);
   };
 
   const handleRandomQuestion = (filterMode: 'all' | 'open_text' | 'multiple_choice' | 'music' | boolean = 'all') => {
     const resolvedFilter: 'all' | 'open_text' | 'multiple_choice' | 'music' =
       filterMode === true ? 'open_text' : filterMode === false ? 'all' : filterMode;
-    const currentIdx = snapshot?.questionIndex ?? selectedQuestionIdx;
+    const currentId = snapshot?.currentQuestion?.id || questions[selectedQuestionIdx]?.id;
     // Hent strengt kun fra valgt quiz-utgave (aldri blandet mellom forskjellige quizer)
     const editionQuestions = getQuestionsForEdition(activeEdition);
     const matchingEntries = editionQuestions
@@ -859,7 +1150,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     if (matchingEntries.length === 0) return;
 
     let unused = matchingEntries.filter(
-      ({ q, idx }) => !drawnQuestionIds.includes(q.id) && idx !== currentIdx
+      ({ q }) => !drawnQuestionIds.includes(q.id) && q.id !== currentId
     );
     if (unused.length === 0) {
       // Bunken for dette filteret i denne quizen er brukt opp -> stokk kun denne quizen på nytt
@@ -867,20 +1158,37 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
       const cleared = drawnQuestionIds.filter((id) => !matchingIds.has(id));
       setDrawnQuestionIds(cleared);
       saveDrawnIdsForEdition(activeEdition, cleared);
-      unused = matchingEntries.filter(({ idx }) => idx !== currentIdx);
+      unused = matchingEntries.filter(({ q }) => q.id !== currentId);
       if (unused.length === 0) unused = matchingEntries;
     }
 
-    const picked = shuffleQuizItems(unused)[0];
+    const prePicked =
+      resolvedFilter === 'all' &&
+      upcomingRandomIdx !== null &&
+      editionQuestions[upcomingRandomIdx] &&
+      editionQuestions[upcomingRandomIdx].id !== currentId &&
+      !drawnQuestionIds.includes(editionQuestions[upcomingRandomIdx].id)
+        ? { q: editionQuestions[upcomingRandomIdx], idx: upcomingRandomIdx }
+        : null;
+
+    const picked = prePicked || shuffleQuizItems(unused)[0];
+    const nextExclude = [...drawnQuestionIds, picked.q.id];
+    setUpcomingRandomIdx(pickNextRandomQuestionIdx(activeEdition, 'all', nextExclude));
     handleStartQuestion(picked.idx, activeEdition);
   };
 
   const handleNextQuestion = () => {
+    if (hostQuestionLimit !== null && roundAskedIds.length >= effectiveTotalQuestions) {
+      musicClipPlayer.stop();
+      sounds.playBingoWin();
+      quizService.finishGame();
+      return;
+    }
     if (randomOrderEnabled) {
       handleRandomQuestion('all');
       return;
     }
-    const currentIdx = snapshot?.questionIndex ?? selectedQuestionIdx;
+    const currentIdx = selectedQuestionIdx;
     if (currentIdx + 1 < questions.length) {
       handleStartQuestion(currentIdx + 1);
     } else {
@@ -1018,7 +1326,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
         ? qt.shortFamily
         : activeEdition === 'senior'
           ? qt.shortSenior
-          : qt.shortChristmas;
+          : activeEdition === 'tigrinya_kids'
+            ? qt.shortTigrinyaKids
+            : qt.shortChristmas;
 
   const editionIcon =
     activeEdition === 'adult'
@@ -1027,9 +1337,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
         ? '🎈'
         : activeEdition === 'senior'
           ? '👵'
-          : '🎄';
+          : activeEdition === 'tigrinya_kids'
+            ? '🇪🇷'
+            : '🎄';
 
-  if (isMinimized) {
+  const isTigrinyaCompactUi = activeEdition === 'tigrinya_kids';
+
+  if (isMinimized && !isTigrinyaCompactUi) {
     const minAnchorClass =
       dragPos !== null
         ? ''
@@ -1099,10 +1413,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
     );
   }
 
-  const isFloatingMode = windowSize === 'compact' || dockMode !== 'center' || dragPos !== null;
+  const isFloatingMode =
+    !isTigrinyaCompactUi && (windowSize === 'compact' || dockMode !== 'center' || dragPos !== null);
 
-  const backdropPositionClass =
-    dragPos !== null
+  const backdropPositionClass = isTigrinyaCompactUi
+    ? 'flex items-center justify-center p-1.5 sm:p-3 bg-black/85 backdrop-blur-md overflow-y-auto animate-fadeIn'
+    : dragPos !== null
       ? 'pointer-events-none'
       : isFloatingMode
         ? dockMode === 'left'
@@ -1118,39 +1434,40 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           ? 'flex items-center justify-center p-1 sm:p-2 bg-black/90 backdrop-blur-md overflow-hidden'
           : 'flex items-center justify-center p-2 sm:p-4 bg-black/90 backdrop-blur-md overflow-y-auto animate-fadeIn';
 
-  const cardSizeClass =
-    windowSize === 'expanded'
-      ? 'w-full h-[97vh] max-w-[98vw]'
+  const cardSizeClass = isTigrinyaCompactUi
+    ? 'w-full max-w-3xl xl:max-w-4xl my-auto max-h-[95dvh]'
+    : windowSize === 'expanded'
+      ? 'w-full h-[97dvh] max-w-[99vw]'
       : windowSize === 'compact'
-        ? 'w-[calc(100vw-1rem)] sm:w-[440px] md:w-[500px] max-h-[93vh]'
+        ? 'w-[calc(100vw-0.75rem)] sm:w-[440px] md:w-[500px] max-h-[94dvh]'
         : isFloatingMode
-          ? 'w-[calc(100vw-1rem)] max-w-3xl max-h-[93vh]'
-          : 'w-full max-w-7xl my-auto max-h-[95vh]';
+          ? 'w-[calc(100vw-0.75rem)] max-w-3xl max-h-[94dvh]'
+          : 'w-[calc(100vw-0.75rem)] sm:w-full max-w-7xl my-auto max-h-[96dvh]';
 
   return (
     <div className={`fixed inset-0 z-50 ${backdropPositionClass}`} dir={currentInfo.dir}>
       <div
         ref={modalCardRef}
         style={
-          dragPos !== null
+          !isTigrinyaCompactUi && dragPos !== null
             ? { position: 'fixed', left: dragPos.x, top: dragPos.y, margin: 0 }
             : undefined
         }
         className={`relative pointer-events-auto ${cardSizeClass} bg-gradient-to-b from-[#17121e] via-[#100c16] to-[#08060c] border-2 ${
           isFloatingMode ? 'border-amber-400/70' : 'border-amber-400/40'
-        } rounded-3xl shadow-2xl overflow-hidden flex flex-col text-slate-100`}
+        } rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col text-slate-100`}
       >
 
-        {/* Clean Top Header (Draggable when not expanded) */}
+        {/* Clean Top Header (Draggable when not expanded or compact Tigrinya view) */}
         <div
-          onPointerDown={handleHeaderDragStart}
-          style={{ touchAction: windowSize === 'expanded' ? 'auto' : 'none' }}
-          className={`px-3 sm:px-5 py-3 bg-[#1b1424] border-b border-white/10 flex flex-wrap items-center justify-between gap-2.5 ${
-            windowSize !== 'expanded' ? 'cursor-grab active:cursor-grabbing' : ''
+          onPointerDown={!isTigrinyaCompactUi ? handleHeaderDragStart : undefined}
+          style={{ touchAction: isTigrinyaCompactUi || windowSize === 'expanded' ? 'auto' : 'none' }}
+          className={`px-3 sm:px-4 ${isTigrinyaCompactUi ? 'py-2' : 'sm:px-5 py-3'} bg-[#1b1424] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 ${
+            !isTigrinyaCompactUi && windowSize !== 'expanded' ? 'cursor-grab active:cursor-grabbing' : ''
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            {windowSize !== 'expanded' && (
+            {!isTigrinyaCompactUi && windowSize !== 'expanded' && (
               <span
                 className="text-amber-300/75 hover:text-amber-200 font-mono text-base select-none shrink-0"
                 title={qt.dragMoveHint}
@@ -1159,17 +1476,19 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               </span>
             )}
             <div
-              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-lg sm:text-xl shrink-0 ${
+              className={`${isTigrinyaCompactUi ? 'w-8 h-8 text-base' : 'w-9 h-9 sm:w-10 sm:h-10 text-lg sm:text-xl'} rounded-xl flex items-center justify-center font-black shrink-0 ${
                 activeEdition === 'christmas'
                   ? 'bg-rose-500 text-white'
-                  : 'bg-amber-400 text-slate-950'
+                  : activeEdition === 'tigrinya_kids'
+                    ? 'bg-cyan-400 text-slate-950'
+                    : 'bg-amber-400 text-slate-950'
               }`}
             >
               {editionIcon}
             </div>
             <div className="min-w-0">
               <h2 className="font-heading font-black text-sm sm:text-base text-white leading-tight truncate">
-                {windowSize === 'compact'
+                {windowSize === 'compact' && !isTigrinyaCompactUi
                   ? editionShortTitle
                   : activeEdition === 'adult'
                     ? qt.titleAdult
@@ -1177,7 +1496,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       ? qt.titleFamily
                       : activeEdition === 'senior'
                         ? qt.titleSenior
-                        : qt.titleChristmas}
+                        : activeEdition === 'tigrinya_kids'
+                          ? qt.titleTigrinyaKids
+                          : qt.titleChristmas}
               </h2>
               <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5 flex-wrap">
                 {(isHost && hasFullPaid && roomCode) || (isRemoteParticipant && snapshot?.roomCode) ? (
@@ -1213,96 +1534,98 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
             {/* Language menu directly in Quiz header */}
             <LanguageSelector variant="compact" />
 
-            {/* Flytt & Størrelse kontroller (Komprimer / Flytt i siden / Utvid) */}
-            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black/50 border border-white/15">
-              <button
-                type="button"
-                onClick={() => handleSelectDock('left')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  dockMode === 'left' && dragPos === null
-                    ? 'bg-amber-400 text-slate-950 font-black'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-                title={qt.dockLeft}
-              >
-                ⬅️
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectDock('center')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  dockMode === 'center' && dragPos === null
-                    ? 'bg-amber-400 text-slate-950 font-black'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-                title={qt.dockCenter}
-              >
-                ⏺️
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectDock('right')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  dockMode === 'right' && dragPos === null
-                    ? 'bg-amber-400 text-slate-950 font-black'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-                title={qt.dockRight}
-              >
-                ➡️
-              </button>
-              <span className="w-px h-4 bg-white/15 mx-0.5" />
-              <button
-                type="button"
-                onClick={() => {
-                  sounds.playClick();
-                  setIsMinimized(true);
-                }}
-                className="px-2 py-1 rounded text-[11px] font-bold text-slate-300 hover:bg-white/10 cursor-pointer"
-                title={qt.minimize}
-              >
-                ➖
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectWindowSize('compact')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  windowSize === 'compact'
-                    ? 'bg-emerald-400 text-slate-950 font-black'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-                title={qt.compact}
-              >
-                📦 {qt.compact}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectWindowSize('standard')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  windowSize === 'standard'
-                    ? 'bg-emerald-400 text-slate-950 font-black'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-                title={qt.standardWin}
-              >
-                🪟
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectWindowSize('expanded')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  windowSize === 'expanded'
-                    ? 'bg-emerald-400 text-slate-950 font-black'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-                title={qt.expand}
-              >
-                ⛶ {qt.expand}
-              </button>
-            </div>
+            {/* Flytt & Størrelse kontroller — skjules i Tigrinja Quiz for ren, auto-tilpasset visning */}
+            {!isTigrinyaCompactUi && (
+              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-black/50 border border-white/15">
+                <button
+                  type="button"
+                  onClick={() => handleSelectDock('left')}
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                    dockMode === 'left' && dragPos === null
+                      ? 'bg-amber-400 text-slate-950 font-black'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={qt.dockLeft}
+                >
+                  ⬅️
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectDock('center')}
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                    dockMode === 'center' && dragPos === null
+                      ? 'bg-amber-400 text-slate-950 font-black'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={qt.dockCenter}
+                >
+                  ⏺️
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectDock('right')}
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                    dockMode === 'right' && dragPos === null
+                      ? 'bg-amber-400 text-slate-950 font-black'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={qt.dockRight}
+                >
+                  ➡️
+                </button>
+                <span className="w-px h-4 bg-white/15 mx-0.5" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    setIsMinimized(true);
+                  }}
+                  className="px-2 py-1 rounded text-[11px] font-bold text-slate-300 hover:bg-white/10 cursor-pointer"
+                  title={qt.minimize}
+                >
+                  ➖
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectWindowSize('compact')}
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                    windowSize === 'compact'
+                      ? 'bg-emerald-400 text-slate-950 font-black'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={qt.compact}
+                >
+                  📦 {qt.compact}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectWindowSize('standard')}
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                    windowSize === 'standard'
+                      ? 'bg-emerald-400 text-slate-950 font-black'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={qt.standardWin}
+                >
+                  🪟
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectWindowSize('expanded')}
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                    windowSize === 'expanded'
+                      ? 'bg-emerald-400 text-slate-950 font-black'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                  title={qt.expand}
+                >
+                  ⛶ {qt.expand}
+                </button>
+              </div>
+            )}
 
             {/* Switch back to Bingo seamlessly using same paid session */}
-            {isHost && onSwitchToBigScreenBingo && windowSize !== 'compact' && (
+            {!isTigrinyaCompactUi && isHost && onSwitchToBigScreenBingo && windowSize !== 'compact' && (
               <button
                 type="button"
                 onClick={() => {
@@ -1315,7 +1638,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                 {qt.bingoBtn}
               </button>
             )}
-            {isHost && onSwitchToRemoteBingo && windowSize !== 'compact' && (
+            {!isTigrinyaCompactUi && isHost && onSwitchToRemoteBingo && windowSize !== 'compact' && (
               <button
                 type="button"
                 onClick={() => {
@@ -1342,8 +1665,10 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           </div>
         </div>
 
-        {/* Navigation Segmented Tabs */}
-        <div className="px-4 sm:px-6 py-2.5 bg-black/40 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+        {/* Navigation Segmented Tabs & Editions — auto-tilpasset Tigrinja-visning fjerner unødige skjermvalg */}
+        {(!isTigrinyaCompactUi || isHost) && (
+        <div className={`px-3 sm:px-5 ${isTigrinyaCompactUi ? 'py-1.5' : 'py-2 sm:py-2.5'} bg-black/40 border-b border-white/10 flex flex-wrap items-center justify-between gap-2`}>
+          {!isTigrinyaCompactUi && (
           <div className="flex items-center gap-1.5 flex-wrap">
             {isHost ? (
               <>
@@ -1455,6 +1780,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               </>
             )}
           </div>
+          )}
 
           {/* Edition Toggle for Host */}
           {isHost && (
@@ -1503,12 +1829,24 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               >
                 {qt.edSenior}
               </button>
+              <button
+                type="button"
+                onClick={() => handleEditionSwitch('tigrinya_kids')}
+                className={`px-3 py-1.5 rounded-md text-xs font-black cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  activeEdition === 'tigrinya_kids'
+                    ? 'bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950'
+                    : 'text-cyan-200 hover:text-white'
+                }`}
+              >
+                {qt.edTigrinyaKids}
+              </button>
             </div>
           )}
         </div>
+        )}
 
         {/* Modal Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-left">
+        <div className={`${isTigrinyaCompactUi ? 'p-2.5 sm:p-4 space-y-3' : 'p-3 sm:p-5 lg:p-6 space-y-4 sm:space-y-5'} overflow-y-auto overflow-x-hidden flex-1 text-left`}>
           {joinNotice && isHost && (
             <div className="p-3 rounded-2xl bg-emerald-500/20 border-2 border-emerald-400 text-emerald-100 text-xs sm:text-sm font-black flex items-center justify-between gap-2 shadow-lg animate-fadeIn">
               <span>{joinNotice}</span>
@@ -1628,25 +1966,29 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       >
                         {copiedJoinLink ? qt.linkCopiedBtn : qt.copyJoinLinkBtn}
                       </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyTvLink}
-                        className="px-3.5 py-2 rounded-xl bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/50 text-purple-100 font-bold text-xs cursor-pointer transition-colors"
-                      >
-                        {copiedTvLink ? qt.tvLinkCopiedBtn : qt.copyTvLinkBtn}
-                      </button>
-                      {onOpenTvMode && roomCode && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            sounds.playClick();
-                            onClose();
-                            onOpenTvMode('quiz', roomCode);
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 font-bold text-xs cursor-pointer transition-colors"
-                        >
-                          {qt.tvModeHereBtn}
-                        </button>
+                      {!isTigrinyaCompactUi && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleCopyTvLink}
+                            className="px-3.5 py-2 rounded-xl bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/50 text-purple-100 font-bold text-xs cursor-pointer transition-colors"
+                          >
+                            {copiedTvLink ? qt.tvLinkCopiedBtn : qt.copyTvLinkBtn}
+                          </button>
+                          {onOpenTvMode && roomCode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sounds.playClick();
+                                onClose();
+                                onOpenTvMode('quiz', roomCode);
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 font-bold text-xs cursor-pointer transition-colors"
+                            >
+                              {qt.tvModeHereBtn}
+                            </button>
+                          )}
+                        </>
                       )}
                       {hostActivityMode === 'quiz' && (
                         <button
@@ -1696,7 +2038,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
             );
 
             const renderActivityBarCard = () => (
-                <div className="p-3 rounded-2xl bg-gradient-to-r from-[#23121b] via-[#171222] to-[#111c19] border border-amber-400/30 flex flex-wrap items-center justify-between gap-2">
+                <div className={`${isTigrinyaCompactUi ? 'p-2 rounded-xl' : 'p-3 rounded-2xl'} bg-gradient-to-r from-[#23121b] via-[#171222] to-[#111c19] border border-amber-400/30 flex flex-wrap items-center justify-between gap-2`}>
+                  {!isTigrinyaCompactUi ? (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
@@ -1727,6 +2070,15 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       </button>
                     )}
                   </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuestionList(!showQuestionList)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white cursor-pointer transition-colors"
+                    >
+                      {showQuestionList ? qt.hideQuestionListBtn : `${qt.allQuestionsBtn} (${questions.length})`}
+                    </button>
+                  )}
 
                   {hostActivityMode === 'quiz' && (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1754,6 +2106,38 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           </button>
                         ))}
                       </div>
+                      <div className="flex items-center gap-1 bg-black/40 p-1 rounded-lg border border-white/10">
+                        <span className="text-[10px] font-bold text-slate-300 px-1">{qt.roundCountLabel}</span>
+                        {[5, 10, 15, 20, 30, null].map((limitVal) => {
+                          const isSelected = hostQuestionLimit === limitVal;
+                          const label =
+                            limitVal === null ? `${qt.allQuestionsShort} (${questions.length})` : String(limitVal);
+                          return (
+                            <button
+                              key={limitVal === null ? 'all' : limitVal}
+                              type="button"
+                              onClick={() => {
+                                sounds.playClick();
+                                setHostQuestionLimit(limitVal);
+                                if (phase === 'lobby') {
+                                  const nextTotal =
+                                    limitVal !== null
+                                      ? Math.min(limitVal, questions.length)
+                                      : questions.length;
+                                  quizService.switchEdition(activeEdition, nextTotal);
+                                }
+                              }}
+                              className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                                isSelected
+                                  ? 'bg-cyan-400 text-slate-950 font-black'
+                                  : 'text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
                       {activeEdition === 'senior' && (
                         <div className="flex items-center gap-1 bg-amber-950/50 p-1 rounded-lg border border-amber-400/30">
                           <span className="text-[10px] font-bold text-amber-200 px-1">{qt.clipLabel}</span>
@@ -1776,20 +2160,35 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           ))}
                         </div>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sounds.playClick();
-                          setAutoReadQuiz((v) => !v);
-                        }}
-                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer border transition-colors ${
-                          autoReadQuiz
-                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
-                            : 'bg-white/5 border-white/15 text-slate-300'
-                        }`}
-                      >
-                        {autoReadQuiz ? qt.autoReadOnBtn : qt.autoReadOffBtn}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1 bg-black/40 p-1 rounded-lg border border-white/10">
+                        <span className="text-[10px] font-bold text-slate-300 px-1">{qt.autoReadAudienceLabel}</span>
+                        {([
+                          { mode: 'host_only' as const, label: qt.autoReadHostOnlyBtn },
+                          { mode: 'all' as const, label: qt.autoReadAllBtn },
+                          { mode: 'off' as const, label: qt.autoReadOffBtn },
+                        ]).map((item) => {
+                          const isSelected = effectiveAutoReadMode === item.mode;
+                          return (
+                            <button
+                              key={item.mode}
+                              type="button"
+                              onClick={() => {
+                                sounds.playClick();
+                                handleSetAutoReadMode(item.mode);
+                              }}
+                              className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                                isSelected
+                                  ? item.mode === 'off'
+                                    ? 'bg-rose-500/80 text-white font-black'
+                                    : 'bg-cyan-400 text-slate-950 font-black'
+                                  : 'text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -2124,7 +2523,9 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   const categories: Array<'Alle' | QuizCategory> =
                     activeEdition === 'senior'
                       ? ['Alle', 'Musikk-gjetting', 'Grenland & Skien', 'Ungdomsminner', 'Allmennkunnskap']
-                      : ['Alle', 'Musikk', 'Kultur', 'Fans & Popkultur', 'Ordlek & Humor'];
+                      : activeEdition === 'tigrinya_kids'
+                        ? ['Alle', 'Fidel & Alfabet', 'Lytt & Svar', 'Ord & Motsetninger', 'Eritrea & Byer', 'Bilder & Ord']
+                        : ['Alle', 'Musikk', 'Kultur', 'Fans & Popkultur', 'Ordlek & Humor'];
                   const searchLower = questionSearch.trim().toLowerCase();
                   const filteredEntries = questions
                     .map((q, idx) => ({ q, idx }))
@@ -2311,8 +2712,12 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                 {/* Active Question & Host Answer Key Card */}
                 {hostActivityMode === 'quiz' && (() => {
-                  const displayIdx = phase === 'lobby' ? selectedQuestionIdx : (snapshot?.questionIndex ?? selectedQuestionIdx);
-                  const fallbackHostQ: QuizQuestion = questions[displayIdx] || hostQuestion;
+                  const matchedHostById =
+                    phase !== 'lobby' && snapshot?.currentQuestion?.id
+                      ? questions.find((q) => q.id === snapshot.currentQuestion!.id)
+                      : undefined;
+                  const displayIdx = selectedQuestionIdx;
+                  const fallbackHostQ: QuizQuestion = matchedHostById || questions[displayIdx] || hostQuestion;
                   const activeHostQ: QuizQuestion =
                     activePreparedQ && activePreparedQ.id === fallbackHostQ.id
                       ? activePreparedQ
@@ -2324,13 +2729,17 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                   const isOpenTextQ = displayHostQ.questionType === 'open_text';
                   const liveEntries = snapshot?.liveOpenAnswers || [];
                   const showLiveWall = snapshot?.showLiveAnswersOnScreen ?? true;
+                  const hostDisplayCur =
+                    (randomOrderEnabled || hostQuestionLimit !== null) && phase !== 'lobby'
+                      ? Math.max(1, roundAskedIds.length)
+                      : displayIdx + 1;
 
                   return (
-                    <div className="p-5 rounded-2xl bg-white/5 border border-white/15 space-y-4">
+                    <div className={`${isTigrinyaCompactUi ? 'p-3.5 sm:p-5 space-y-3.5' : 'p-5 space-y-4'} rounded-2xl bg-white/5 border border-white/15`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                           <span className="text-amber-300">
-                            {qt.questionOf.replace('{cur}', String(displayIdx + 1)).replace('{total}', String(questions.length))} · {getCategoryDisplayLabel(displayHostQ.category)}
+                            {qt.questionOf.replace('{cur}', String(hostDisplayCur)).replace('{total}', String(effectiveTotalQuestions))} · {getCategoryDisplayLabel(displayHostQ.category)}
                           </span>
                           <span className={isOpenTextQ ? 'text-fuchsia-300' : 'text-cyan-300'}>
                             {isOpenTextQ ? `· ${qt.openTextTag}` : `· ${qt.multipleChoiceTag}`}
@@ -2511,7 +2920,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
 
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="space-y-1 min-w-0 flex-1">
-                          <h3 className="font-heading font-bold text-base sm:text-lg text-white leading-snug">
+                          <h3 className={`font-heading font-bold ${isTigrinyaCompactUi ? 'text-lg sm:text-xl lg:text-2xl' : 'text-base sm:text-lg'} text-white leading-snug`}>
                             {displayHostQ.question}
                           </h3>
                           {isTranslatingQuiz && lang !== 'nb' && (
@@ -2520,15 +2929,53 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             </div>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => sounds.speakText(displayHostQ.question)}
-                          className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-xs font-black cursor-pointer shrink-0 transition-colors"
-                          title={qt.readAloudBtn}
-                        >
-                          {qt.readAloudBtn}
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playClick();
+                              handleToggleAutoReadOnOff();
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl border text-xs font-black cursor-pointer transition-colors ${
+                              effectiveAutoReadMode === 'off'
+                                ? 'bg-rose-500/25 hover:bg-rose-500/40 border-rose-400/60 text-rose-100'
+                                : 'bg-emerald-500/25 hover:bg-emerald-500/40 border-emerald-400/60 text-emerald-100'
+                            }`}
+                            title={qt.autoReadAudienceLabel}
+                          >
+                            {effectiveAutoReadMode === 'off' ? qt.autoReadOffBtn : qt.autoReadOnBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void speakQuizItem(
+                                activeEdition === 'tigrinya_kids' && lang !== 'ti'
+                                  ? activeHostQ
+                                  : displayHostQ
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-xs font-black cursor-pointer transition-colors"
+                            title={qt.readAloudBtn}
+                          >
+                            {qt.readAloudBtn}
+                          </button>
+                        </div>
                       </div>
+
+                      <TigrinyaQuizVisual
+                        imageKey={displayHostQ.imageKey}
+                        visualId={displayHostQ.visualId}
+                        visualBadge={displayHostQ.visualBadge}
+                        visualFidel={displayHostQ.visualFidel}
+                        audioPromptText={displayHostQ.audioPromptText}
+                        audioPromptLang={displayHostQ.audioPromptLang}
+                        revealAudioText={!hideSecretsOnHostDesktop ? displayHostQ.revealAudioText : undefined}
+                        revealAudioLang={displayHostQ.revealAudioLang}
+                        isReveal={!hideSecretsOnHostDesktop && phase === 'reveal'}
+                        listenButtonLabel={qt.listenTigrinyaBtn}
+                        revealButtonLabel={qt.revealListenBtn}
+                        compact={!isTigrinyaCompactUi}
+                      />
 
                       {isOpenTextQ ? (
                         <div className="space-y-3">
@@ -2606,30 +3053,51 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         </div>
                       ) : (
                         /* 4 Options with Host's Fasit Highlighted (hidden when Prosjektormaske is ON) */
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {displayHostQ.options.map((opt, oIdx) => {
-                            const isAnswer = !hideSecretsOnHostDesktop && oIdx === displayHostQ.correctIndex;
-                            return (
-                              <div
-                                key={oIdx}
-                                className={`p-3 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 ${
-                                  isAnswer
-                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
-                                    : 'bg-black/40 border-white/10 text-slate-300'
-                                }`}
+                        <div className="space-y-2">
+                          {(displayHostQ.readOptionsAloud || activeEdition === 'tigrinya_kids') &&
+                            displayHostQ.options.length > 0 && (
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void speakQuizItem(
+                                    activeEdition === 'tigrinya_kids' && lang !== 'ti'
+                                      ? activeHostQ
+                                      : displayHostQ,
+                                    { optionsOnly: true }
+                                  )
+                                }
+                                className="min-h-[34px] px-3 py-1 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/50 text-amber-100 text-xs font-black cursor-pointer transition-colors"
                               >
-                                <span>
-                                  <strong className="font-mono mr-1.5">{OPTION_LETTERS[oIdx]}.</strong>
-                                  {opt}
-                                </span>
-                                {isAnswer && (
-                                  <span className="text-[11px] font-black text-emerald-300 shrink-0">
-                                    {qt.fasitBadge}
+                                {qt.readOptionsBtn}
+                              </button>
+                            </div>
+                          )}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {displayHostQ.options.map((opt, oIdx) => {
+                              const isAnswer = !hideSecretsOnHostDesktop && oIdx === displayHostQ.correctIndex;
+                              return (
+                                <div
+                                  key={oIdx}
+                                  className={`${isTigrinyaCompactUi ? 'p-3.5 text-sm sm:text-base' : 'p-3 text-xs sm:text-sm'} rounded-xl border font-semibold flex items-center justify-between gap-2 ${
+                                    isAnswer
+                                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                                      : 'bg-black/40 border-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  <span>
+                                    <strong className="font-mono mr-1.5 text-amber-300">{OPTION_LETTERS[oIdx]}.</strong>
+                                    {opt}
                                   </span>
-                                )}
-                              </div>
-                            );
-                          })}
+                                  {isAnswer && (
+                                    <span className="text-[11px] font-black text-emerald-300 shrink-0">
+                                      {qt.fasitBadge}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
 
@@ -2643,13 +3111,20 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                             {!hideSecretsOnHostDesktop && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  sounds.speakText(
-                                    displayHostQ.hostAnswerNote ||
-                                      displayHostQ.options[displayHostQ.correctIndex] ||
-                                      ''
-                                  )
-                                }
+                                onClick={() => {
+                                  if (displayHostQ.revealAudioText) {
+                                    sounds.speakText(displayHostQ.revealAudioText, {
+                                      lang: displayHostQ.revealAudioLang || 'ti',
+                                      rate: 0.9,
+                                    });
+                                  } else {
+                                    sounds.speakText(
+                                      displayHostQ.hostAnswerNote ||
+                                        displayHostQ.options[displayHostQ.correctIndex] ||
+                                        ''
+                                    );
+                                  }
+                                }}
                                 className="px-2.5 py-1 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100 font-bold text-[11px] cursor-pointer"
                               >
                                 {qt.readAnswerBtn}
@@ -2731,19 +3206,21 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               onClick={handleNextQuestion}
                               className="px-5 py-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-sm cursor-pointer transition-colors"
                             >
-                              {randomOrderEnabled
-                                ? activeEdition === 'senior'
-                                  ? qt.nextRandomSeniorBtn
-                                      .replace('{done}', String(drawnQuestionIds.length))
-                                      .replace('{total}', String(questions.length))
-                                  : qt.nextRandomBtn
-                                      .replace('{done}', String(drawnQuestionIds.length))
-                                      .replace('{total}', String(questions.length))
-                                : (snapshot?.questionIndex ?? 0) + 1 < questions.length
-                                  ? qt.nextQuestionBtn
-                                      .replace('{next}', String((snapshot?.questionIndex ?? 0) + 2))
-                                      .replace('{total}', String(questions.length))
-                                  : qt.finishPodiumBtn}
+                              {hostQuestionLimit !== null && roundAskedIds.length >= effectiveTotalQuestions
+                                ? qt.finishPodiumBtn
+                                : randomOrderEnabled
+                                  ? activeEdition === 'senior'
+                                    ? qt.nextRandomSeniorBtn
+                                        .replace('{done}', String(roundAskedIds.length || drawnQuestionIds.length))
+                                        .replace('{total}', String(effectiveTotalQuestions))
+                                    : qt.nextRandomBtn
+                                        .replace('{done}', String(roundAskedIds.length || drawnQuestionIds.length))
+                                        .replace('{total}', String(effectiveTotalQuestions))
+                                  : selectedQuestionIdx + 1 < questions.length
+                                    ? qt.nextQuestionBtn
+                                        .replace('{next}', String(selectedQuestionIdx + 2))
+                                        .replace('{total}', String(effectiveTotalQuestions))
+                                    : qt.finishPodiumBtn}
                             </button>
                           </>
                         )}
@@ -2784,7 +3261,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               musicClipPlayer.stop();
                               setSelectedQuestionIdx(0);
                               setActivePreparedQ(null);
-                              quizService.resetGame(activeEdition);
+                              setRoundAskedIds([]);
+                              quizService.resetGame(
+                                activeEdition,
+                                hostQuestionLimit !== null
+                                  ? Math.min(hostQuestionLimit, questions.length)
+                                  : questions.length
+                              );
                             }}
                             className="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer transition-colors"
                           >
@@ -3046,6 +3529,21 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               ? [rightColumnNode, leftColumnNode]
               : [leftColumnNode, rightColumnNode];
 
+            if (isTigrinyaCompactUi) {
+              return (
+                <div className="space-y-3">
+                  {/* Slim 1-bar controls above Q&A so the question & answer card owns the screen */}
+                  {renderActivityBarCard()}
+                  {renderQuestionCard()}
+                  {renderCodeBarCard()}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {renderLeaderboardCard()}
+                    {renderTeamsCard()}
+                  </div>
+                </div>
+              );
+            }
+
             return (
               <div className="space-y-3.5">
                 {/* Quick Organizer / Admin Layout Toolbar */}
@@ -3149,7 +3647,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
           {activeTab === 'big_screen' && (isHost || isRemoteParticipant) && (
             <div className="space-y-5">
               {/* Big Screen Stage Banner */}
-              <div className="p-5 sm:p-7 rounded-3xl bg-gradient-to-br from-[#231932] via-[#140e1d] to-[#0a070f] border border-amber-400/40 space-y-5 shadow-2xl">
+              <div className="p-3.5 sm:p-6 lg:p-7 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#231932] via-[#140e1d] to-[#0a070f] border border-amber-400/40 space-y-4 sm:space-y-5 shadow-2xl">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
                   <div>
                     <div className="text-xs font-bold text-amber-300">
@@ -3159,15 +3657,25 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                           ? qt.titleFamily
                           : activeEdition === 'senior'
                             ? qt.titleSenior
-                            : qt.titleChristmas}
+                            : activeEdition === 'tigrinya_kids'
+                              ? qt.titleTigrinyaKids
+                              : qt.titleChristmas}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
                       {qt.bigScreenHostPrefix} {snapshot?.hostName || '---'} ·{' '}
                       {activeEdition === 'christmas' && snapshot?.mimeState?.active
                         ? `${qt.bigScreenMimeRound} ${snapshot.mimeState.roundNumber}`
                         : qt.questionOf
-                            .replace('{cur}', String(Math.min((snapshot?.questionIndex ?? 0) + 1, questions.length)))
-                            .replace('{total}', String(questions.length))}
+                            .replace(
+                              '{cur}',
+                              String(
+                                Math.min(
+                                  (snapshot?.questionIndex ?? 0) + 1,
+                                  snapshot?.totalQuestions || effectiveTotalQuestions
+                                )
+                              )
+                            )
+                            .replace('{total}', String(snapshot?.totalQuestions || effectiveTotalQuestions))}
                     </div>
                   </div>
 
@@ -3277,6 +3785,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         ? '🎉'
                         : activeEdition === 'senior'
                         ? '👵'
+                        : activeEdition === 'tigrinya_kids'
+                        ? '🇪🇷'
                         : '🎄'}
                     </div>
                     <h3 className="font-heading font-black text-2xl sm:text-3xl text-white">
@@ -3284,6 +3794,8 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         ? qt.welcomeChristmas
                         : activeEdition === 'senior'
                         ? qt.welcomeSenior
+                        : activeEdition === 'tigrinya_kids'
+                        ? qt.welcomeTigrinyaKids
                         : qt.welcomeQuiz}
                       {showCodeOnBigScreen && roomCode && (
                         <>
@@ -3323,7 +3835,13 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => sounds.speakText(displayPublicQuestion.question)}
+                          onClick={() =>
+                            void speakQuizItem(
+                              activeEdition === 'tigrinya_kids' && lang !== 'ti' && publicQuestion
+                                ? publicQuestion
+                                : displayPublicQuestion
+                            )
+                          }
                           className="px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-xs font-black cursor-pointer"
                         >
                           {qt.readAloudBtn}
@@ -3357,9 +3875,23 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       );
                     })()}
 
-                    <h3 className="font-heading font-black text-xl sm:text-3xl text-white leading-snug">
+                    <h3 className="font-heading font-black text-lg sm:text-2xl lg:text-3xl text-white leading-snug break-words">
                       {displayPublicQuestion.question}
                     </h3>
+
+                    <TigrinyaQuizVisual
+                      imageKey={displayPublicQuestion.imageKey}
+                      visualId={displayPublicQuestion.visualId}
+                      visualBadge={displayPublicQuestion.visualBadge}
+                      visualFidel={displayPublicQuestion.visualFidel}
+                      audioPromptText={displayPublicQuestion.audioPromptText}
+                      audioPromptLang={displayPublicQuestion.audioPromptLang}
+                      revealAudioText={displayPublicQuestion.revealAudioText}
+                      revealAudioLang={displayPublicQuestion.revealAudioLang}
+                      isReveal={phase === 'reveal'}
+                      listenButtonLabel={qt.listenTigrinyaBtn}
+                      revealButtonLabel={qt.revealListenBtn}
+                    />
 
                     {displayPublicQuestion.questionType === 'open_text' ? (
                       <div className="space-y-4">
@@ -3421,29 +3953,50 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                         )}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        {displayPublicQuestion.options.map((opt, idx) => {
-                          const isRevealed = phase === 'reveal';
-                          const isCorrect = isRevealed && displayPublicQuestion.correctIndex === idx;
-                          return (
-                            <div
-                              key={idx}
-                              className={`p-4 sm:p-5 rounded-2xl border-2 text-base sm:text-lg font-bold flex items-center justify-between gap-3 transition-all ${
-                                isCorrect
-                                  ? 'bg-emerald-500/25 border-emerald-400 text-white scale-[1.01]'
-                                  : isRevealed
-                                  ? 'bg-black/40 border-white/10 text-slate-400 opacity-70'
-                                  : 'bg-white/5 border-white/20 text-white'
-                              }`}
+                      <div className="space-y-2.5">
+                        {(displayPublicQuestion.readOptionsAloud || activeEdition === 'tigrinya_kids') &&
+                          displayPublicQuestion.options.length > 0 && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void speakQuizItem(
+                                  activeEdition === 'tigrinya_kids' && lang !== 'ti' && publicQuestion
+                                    ? publicQuestion
+                                    : displayPublicQuestion,
+                                  { optionsOnly: true }
+                                )
+                              }
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/50 text-amber-100 text-xs font-black cursor-pointer transition-colors"
                             >
-                              <span>
-                                <span className="font-mono text-amber-300 mr-2.5">{OPTION_LETTERS[idx]}.</span>
-                                {opt}
-                              </span>
-                              {isCorrect && <span className="text-emerald-300 font-black">{qt.correctBadge}</span>}
-                            </div>
-                          );
-                        })}
+                              {qt.readOptionsBtn}
+                            </button>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5">
+                          {displayPublicQuestion.options.map((opt, idx) => {
+                            const isRevealed = phase === 'reveal';
+                            const isCorrect = isRevealed && displayPublicQuestion.correctIndex === idx;
+                            return (
+                              <div
+                                key={idx}
+                                className={`p-3 sm:p-4 lg:p-5 rounded-xl sm:rounded-2xl border-2 text-sm sm:text-base lg:text-lg font-bold flex items-center justify-between gap-2.5 transition-all break-words ${
+                                  isCorrect
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-white scale-[1.01]'
+                                    : isRevealed
+                                    ? 'bg-black/40 border-white/10 text-slate-400 opacity-70'
+                                    : 'bg-white/5 border-white/20 text-white'
+                                }`}
+                              >
+                                <span>
+                                  <span className="font-mono text-amber-300 mr-2.5">{OPTION_LETTERS[idx]}.</span>
+                                  {opt}
+                                </span>
+                                {isCorrect && <span className="text-emerald-300 font-black">{qt.correctBadge}</span>}
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 
@@ -3589,7 +4142,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
               )}
 
               {/* Active Team Question / Wait Card */}
-              <div className={`p-5 rounded-3xl border-2 ${TEAM_STYLE[myTeam.color].bg} ${TEAM_STYLE[myTeam.color].border} space-y-4 shadow-xl`}>
+              <div className={`p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border-2 ${TEAM_STYLE[myTeam.color].bg} ${TEAM_STYLE[myTeam.color].border} space-y-3.5 sm:space-y-4 shadow-xl`}>
                 <div className="flex items-center justify-between">
                   <div className="font-bold text-sm text-white flex items-center gap-2">
                     <span>{TEAM_STYLE[myTeam.color].icon}</span>
@@ -3667,20 +4220,40 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-bold">
                       <span className="text-amber-300">
                         {qt.questionOf
-                          .replace('{cur}', String((snapshot?.questionIndex ?? 0) + 1))
-                          .replace('{total}', String(questions.length))} · {getCategoryDisplayLabel(displayPublicQuestion.category as QuizCategory)}
+                          .replace(
+                            '{cur}',
+                            String(
+                              Math.min(
+                                (snapshot?.questionIndex ?? 0) + 1,
+                                snapshot?.totalQuestions || effectiveTotalQuestions
+                              )
+                            )
+                          )
+                          .replace('{total}', String(snapshot?.totalQuestions || effectiveTotalQuestions))} · {getCategoryDisplayLabel(displayPublicQuestion.category as QuizCategory)}
                       </span>
                       <div className="flex items-center gap-1.5">
                         {displayPublicQuestion.questionType === 'open_text' && (
                           <span className="text-fuchsia-300">{qt.openTextTag}</span>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => sounds.speakText(displayPublicQuestion.question)}
-                          className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-[11px] font-black cursor-pointer"
-                        >
-                          {qt.readAloudBtn}
-                        </button>
+                        {(!isTigrinyaCompactUi || effectiveAutoReadMode === 'all') ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void speakQuizItem(
+                                activeEdition === 'tigrinya_kids' && lang !== 'ti' && publicQuestion
+                                  ? publicQuestion
+                                  : displayPublicQuestion
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-[11px] font-black cursor-pointer"
+                          >
+                            {qt.readAloudBtn}
+                          </button>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-400 text-[10px] font-bold">
+                            {effectiveAutoReadMode === 'off' ? qt.autoReadOffBtn : qt.autoReadHostOnlyBtn}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -3708,9 +4281,25 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       );
                     })()}
 
-                    <h4 className="font-heading font-bold text-lg sm:text-xl text-white leading-snug">
+                    <h4 className="font-heading font-bold text-base sm:text-xl text-white leading-snug break-words">
                       {displayPublicQuestion.question}
                     </h4>
+
+                    <TigrinyaQuizVisual
+                      imageKey={displayPublicQuestion.imageKey}
+                      visualId={displayPublicQuestion.visualId}
+                      visualBadge={displayPublicQuestion.visualBadge}
+                      visualFidel={displayPublicQuestion.visualFidel}
+                      audioPromptText={displayPublicQuestion.audioPromptText}
+                      audioPromptLang={displayPublicQuestion.audioPromptLang}
+                      revealAudioText={displayPublicQuestion.revealAudioText}
+                      revealAudioLang={displayPublicQuestion.revealAudioLang}
+                      isReveal={phase === 'reveal'}
+                      listenButtonLabel={qt.listenTigrinyaBtn}
+                      revealButtonLabel={qt.revealListenBtn}
+                      allowAudioPlayback={!isTigrinyaCompactUi || effectiveAutoReadMode === 'all'}
+                      compact={!isTigrinyaCompactUi}
+                    />
 
                     {displayPublicQuestion.questionType === 'open_text' ? (
                       <div className="space-y-3">
@@ -3779,6 +4368,26 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-2.5">
+                        {(displayPublicQuestion.readOptionsAloud || activeEdition === 'tigrinya_kids') &&
+                          displayPublicQuestion.options.length > 0 &&
+                          (!isTigrinyaCompactUi || effectiveAutoReadMode === 'all') && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void speakQuizItem(
+                                  activeEdition === 'tigrinya_kids' && lang !== 'ti' && publicQuestion
+                                    ? publicQuestion
+                                    : displayPublicQuestion,
+                                  { optionsOnly: true }
+                                )
+                              }
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/50 text-amber-100 text-xs font-black cursor-pointer transition-colors"
+                            >
+                              {qt.readOptionsBtn}
+                            </button>
+                          </div>
+                        )}
                         {displayPublicQuestion.options.map((opt, idx) => {
                           const chosenIdx =
                             phase === 'reveal'
@@ -3795,7 +4404,7 @@ export const QuizGameModal: React.FC<QuizGameModalProps> = ({
                               type="button"
                               disabled={phase !== 'question' || remainingSec <= 0}
                               onClick={() => handleTeamAnswer(idx)}
-                              className={`w-full min-h-[54px] p-4 rounded-xl border-2 text-left font-bold text-sm sm:text-base flex items-center justify-between gap-2 transition-all cursor-pointer disabled:cursor-default ${
+                              className={`w-full min-h-[48px] sm:min-h-[54px] p-3 sm:p-4 rounded-xl border-2 text-left font-bold text-sm sm:text-base flex items-center justify-between gap-2 transition-all cursor-pointer disabled:cursor-default break-words ${
                                 isCorrect
                                   ? 'bg-emerald-500/30 border-emerald-400 text-white'
                                   : isWrongPick

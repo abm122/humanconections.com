@@ -35,15 +35,22 @@ export interface QuizUiTexts {
   edFamily: string;
   edChristmas: string;
   edSenior: string;
+  edTigrinyaKids: string;
 
   titleAdult: string;
   titleFamily: string;
   titleSenior: string;
   titleChristmas: string;
+  titleTigrinyaKids: string;
   shortAdult: string;
   shortFamily: string;
   shortSenior: string;
   shortChristmas: string;
+  shortTigrinyaKids: string;
+  roundCountLabel: string;
+  allQuestionsShort: string;
+  listenTigrinyaBtn: string;
+  revealListenBtn: string;
 
   joinedBanner: string;
   customizeLayoutBtn: string;
@@ -92,7 +99,11 @@ export interface QuizUiTexts {
   shuffleUsedBtn: string;
   autoReadOnBtn: string;
   autoReadOffBtn: string;
+  autoReadAudienceLabel: string;
+  autoReadHostOnlyBtn: string;
+  autoReadAllBtn: string;
   readAloudBtn: string;
+  readOptionsBtn: string;
   readAnswerBtn: string;
 
   questionOf: string;
@@ -168,6 +179,7 @@ export interface QuizUiTexts {
   fullscreenExit: string;
   welcomeChristmas: string;
   welcomeSenior: string;
+  welcomeTigrinyaKids: string;
   welcomeQuiz: string;
   joinWithCodePrefix: string;
   lobbyDesc: string;
@@ -283,15 +295,22 @@ const NB_QUIZ: QuizUiTexts = {
   edFamily: '🎈 Familie & Barn',
   edChristmas: '🎄 JuleQuiz',
   edSenior: '👵 Senior Grenland Quiz',
+  edTigrinyaKids: '🇪🇷 Tigrinja Barnequiz (< 14)',
 
   titleAdult: 'QUIZ — Kultur-, Musikk- & Fanquiz',
   titleFamily: 'Familie- & Barnequiz — Kultur, Musikk & Ordlek',
   titleSenior: 'Senior Grenland Quiz — Musikk-gjetting, Lokalhistorie & Skriv-svar',
   titleChristmas: 'JuleQuiz — Katolsk Familiequiz & Mimelek',
+  titleTigrinyaKids: 'Tigrinja Barnequiz (< 14 år) — Alfabet, Lytt & Svar, Ord & Eritrea',
   shortAdult: 'QUIZ',
   shortFamily: 'Familie- & Barnequiz',
   shortSenior: 'Senior Grenland Quiz',
   shortChristmas: 'JuleQuiz & Mimelek',
+  shortTigrinyaKids: 'Tigrinja Barnequiz',
+  roundCountLabel: 'Antall:',
+  allQuestionsShort: 'Alle',
+  listenTigrinyaBtn: '🔊 Lytt på tigrinja-uttale',
+  revealListenBtn: '🔊 Hør riktig uttale på tigrinja',
 
   joinedBanner: 'ble med på laget med koden!',
   customizeLayoutBtn: '🎛️ Tilpass & flytt paneler',
@@ -339,8 +358,12 @@ const NB_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 Rekkefølge: Fast',
   shuffleUsedBtn: '🔄 Stokk',
   autoReadOnBtn: '🔊 Stemme: PÅ',
-  autoReadOffBtn: '🔇 Stemme: AV',
+  autoReadOffBtn: '🔇 Av',
+  autoReadAudienceLabel: 'Opplesing:',
+  autoReadHostOnlyBtn: '🎙️ Kun arrangør',
+  autoReadAllBtn: '👥 Alle',
   readAloudBtn: '🔊 Les opp',
+  readOptionsBtn: '🔊 Les alternativer A–D',
   readAnswerBtn: '🔊 Les opp fasit',
 
   questionOf: 'Spørsmål {cur} av {total}',
@@ -416,6 +439,7 @@ const NB_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ Lukk Fullskjerm',
   welcomeChristmas: 'Velkommen til JuleQuiz!',
   welcomeSenior: 'Velkommen til Senior Grenland Quiz!',
+  welcomeTigrinyaKids: 'Velkommen til Tigrinja Barnequiz (< 14 år) — Lær Fidel-alfabetet, ord & Eritrea!',
   welcomeQuiz: 'Velkommen til lagquiz!',
   joinWithCodePrefix: 'Koble til med kode',
   lobbyDesc: 'Samle 4–5 personer rundt én skjerm (f.eks. Bord 1, Bord 2 eller et fargelag). Dere får {sec} sekunder til å snakke sammen og svare på hvert spørsmål!',
@@ -531,15 +555,22 @@ const EN_QUIZ: QuizUiTexts = {
   edFamily: '🎈 Family & Kids',
   edChristmas: '🎄 Christmas Quiz',
   edSenior: '👵 Senior Grenland Quiz',
+  edTigrinyaKids: '🇪🇷 Tigrinya Kids Quiz (< 14)',
 
   titleAdult: 'QUIZ — Culture, Music & Pop Quiz',
   titleFamily: 'Family & Kids Quiz — Culture, Music & Wordplay',
   titleSenior: 'Senior Grenland Quiz — Music Guessing, History & Write-in',
   titleChristmas: 'Christmas Quiz — Family Quiz & Charades',
+  titleTigrinyaKids: 'Tigrinya Kids Quiz (< 14) — Ge’ez Fidel, Listen & Answer, Words & Eritrea',
   shortAdult: 'QUIZ',
   shortFamily: 'Family & Kids Quiz',
   shortSenior: 'Senior Grenland Quiz',
   shortChristmas: 'Christmas Quiz & Charades',
+  shortTigrinyaKids: 'Tigrinya Kids Quiz',
+  roundCountLabel: 'Questions:',
+  allQuestionsShort: 'All',
+  listenTigrinyaBtn: '🔊 Listen to Tigrinya voice',
+  revealListenBtn: '🔊 Hear Tigrinya pronunciation',
 
   joinedBanner: 'joined the team using the code!',
   customizeLayoutBtn: '🎛️ Customize & move panels',
@@ -587,8 +618,12 @@ const EN_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 Order: Fixed',
   shuffleUsedBtn: '🔄 Reshuffle',
   autoReadOnBtn: '🔊 Voice: ON',
-  autoReadOffBtn: '🔇 Voice: OFF',
+  autoReadOffBtn: '🔇 Off',
+  autoReadAudienceLabel: 'Auto-read:',
+  autoReadHostOnlyBtn: '🎙️ Host only',
+  autoReadAllBtn: '👥 Everyone',
   readAloudBtn: '🔊 Read aloud',
+  readOptionsBtn: '🔊 Read options A–D',
   readAnswerBtn: '🔊 Read answer',
 
   questionOf: 'Question {cur} of {total}',
@@ -664,6 +699,7 @@ const EN_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ Exit Fullscreen',
   welcomeChristmas: 'Welcome to Christmas Quiz!',
   welcomeSenior: 'Welcome to Senior Grenland Quiz!',
+  welcomeTigrinyaKids: 'Welcome to Tigrinya Kids Quiz (< 14) — Learn Ge’ez Fidel, words & Eritrea!',
   welcomeQuiz: 'Welcome to Team Quiz!',
   joinWithCodePrefix: 'Join with code',
   lobbyDesc: 'Gather 4–5 people around one screen (e.g. Table 1, Table 2 or a color team). You have {sec} seconds to discuss and answer each question!',
@@ -779,15 +815,22 @@ const SV_QUIZ: QuizUiTexts = {
   edFamily: '🎈 Familj & Barn',
   edChristmas: '🎄 JulQuiz',
   edSenior: '👵 Senior Grenland Quiz',
+  edTigrinyaKids: '🇪🇷 Tigrinja Barnquiz (< 14)',
 
   titleAdult: 'QUIZ — Kultur-, Musik- & Fanquiz',
   titleFamily: 'Familje- & Barnquiz — Kultur, Musik & Ordlek',
   titleSenior: 'Senior Grenland Quiz — Musikgissning, Lokalhistoria & Skrivsvar',
   titleChristmas: 'JulQuiz — Familjequiz & Charader',
+  titleTigrinyaKids: 'Tigrinja Barnquiz (< 14 år) — Alfabet, Lyssna & Svara, Ord & Eritrea',
   shortAdult: 'QUIZ',
   shortFamily: 'Familje- & Barnquiz',
   shortSenior: 'Senior Grenland Quiz',
   shortChristmas: 'JulQuiz & Charader',
+  shortTigrinyaKids: 'Tigrinja Barnquiz',
+  roundCountLabel: 'Antal:',
+  allQuestionsShort: 'Alla',
+  listenTigrinyaBtn: '🔊 Lyssna på tigrinja',
+  revealListenBtn: '🔊 Hör rätt uttal på tigrinja',
 
   joinedBanner: 'gick med i laget med koden!',
   customizeLayoutBtn: '🎛️ Anpassa & flytta paneler',
@@ -835,8 +878,12 @@ const SV_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 Ordning: Fast',
   shuffleUsedBtn: '🔄 Blanda om',
   autoReadOnBtn: '🔊 Röst: PÅ',
-  autoReadOffBtn: '🔇 Röst: AV',
+  autoReadOffBtn: '🔇 Av',
+  autoReadAudienceLabel: 'Uppläsning:',
+  autoReadHostOnlyBtn: '🎙️ Endast värd',
+  autoReadAllBtn: '👥 Alla',
   readAloudBtn: '🔊 Läs upp',
+  readOptionsBtn: '🔊 Läs alternativ A–D',
   readAnswerBtn: '🔊 Läs upp facit',
 
   questionOf: 'Fråga {cur} av {total}',
@@ -912,6 +959,7 @@ const SV_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ Avsluta helskärm',
   welcomeChristmas: 'Välkommen till JulQuiz!',
   welcomeSenior: 'Välkommen till Senior Grenland Quiz!',
+  welcomeTigrinyaKids: 'Välkommen till Tigrinja Barnquiz (< 14 år)!',
   welcomeQuiz: 'Välkommen till lagquiz!',
   joinWithCodePrefix: 'Delta med kod',
   lobbyDesc: 'Samla 4–5 personer kring en skärm (t.ex. Bord 1, Bord 2 eller ett färglag). Ni har {sec} sekunder på er att diskutera och svara!',
@@ -1027,15 +1075,22 @@ const DE_QUIZ: QuizUiTexts = {
   edFamily: '🎈 Familie & Kinder',
   edChristmas: '🎄 Weihnachts-Quiz',
   edSenior: '👵 Senior Grenland Quiz',
+  edTigrinyaKids: '🇪🇷 Tigrinya Kinderquiz (< 14)',
 
   titleAdult: 'QUIZ — Kultur-, Musik- & Popquiz',
   titleFamily: 'Familien- & Kinderquiz — Kultur, Musik & Wortspiele',
   titleSenior: 'Senior Grenland Quiz — Musikraten, Geschichte & Textantwort',
   titleChristmas: 'Weihnachtsquiz — Familienquiz & Pantomime',
+  titleTigrinyaKids: 'Tigrinya Kinderquiz (< 14 J.) — Fidel-Alphabet, Hören & Eritrea',
   shortAdult: 'QUIZ',
   shortFamily: 'Familien- & Kinderquiz',
   shortSenior: 'Senior Grenland Quiz',
   shortChristmas: 'Weihnachtsquiz & Pantomime',
+  shortTigrinyaKids: 'Tigrinya Kinderquiz',
+  roundCountLabel: 'Anzahl:',
+  allQuestionsShort: 'Alle',
+  listenTigrinyaBtn: '🔊 Tigrinya anhören',
+  revealListenBtn: '🔊 Tigrinya-Aussprache anhören',
 
   joinedBanner: 'ist dem Team mit dem Code beigetreten!',
   customizeLayoutBtn: '🎛️ Ansicht & Felder anpassen',
@@ -1083,8 +1138,12 @@ const DE_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 Reihenfolge: Fest',
   shuffleUsedBtn: '🔄 Neu mischen',
   autoReadOnBtn: '🔊 Stimme: AN',
-  autoReadOffBtn: '🔇 Stimme: AUS',
+  autoReadOffBtn: '🔇 Aus',
+  autoReadAudienceLabel: 'Vorlesen:',
+  autoReadHostOnlyBtn: '🎙️ Nur Leiter',
+  autoReadAllBtn: '👥 Alle',
   readAloudBtn: '🔊 Vorlesen',
+  readOptionsBtn: '🔊 Antworten A–D vorlesen',
   readAnswerBtn: '🔊 Lösung vorlesen',
 
   questionOf: 'Frage {cur} von {total}',
@@ -1160,6 +1219,7 @@ const DE_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ Vollbild beenden',
   welcomeChristmas: 'Willkommen zum Weihnachts-Quiz!',
   welcomeSenior: 'Willkommen zum Senior Grenland Quiz!',
+  welcomeTigrinyaKids: 'Willkommen beim Tigrinya Kinderquiz (< 14 J.)!',
   welcomeQuiz: 'Willkommen zum Team-Quiz!',
   joinWithCodePrefix: 'Mit Code beitreten',
   lobbyDesc: 'Versammelt 4–5 Personen um einen Bildschirm (z. B. Tisch 1, Tisch 2 oder ein Farbteam). Ihr habt {sec} Sekunden pro Frage!',
@@ -1275,15 +1335,22 @@ const ES_QUIZ: QuizUiTexts = {
   edFamily: '🎈 Familia y Niños',
   edChristmas: '🎄 Quiz de Navidad',
   edSenior: '👵 Senior Grenland Quiz',
+  edTigrinyaKids: '🇪🇷 Quiz Tigrinya Niños (< 14)',
 
   titleAdult: 'QUIZ — Cultura, Música y Pop',
   titleFamily: 'Quiz Familiar e Infantil — Cultura, Música y Juegos',
   titleSenior: 'Senior Grenland Quiz — Música, Historia y Respuesta Libre',
   titleChristmas: 'Quiz de Navidad — Familia y Mímica',
+  titleTigrinyaKids: 'Quiz Tigrinya Niños (< 14) — Alfabeto Fidel, Escuchar y Eritrea',
   shortAdult: 'QUIZ',
   shortFamily: 'Quiz Familiar',
   shortSenior: 'Senior Grenland Quiz',
   shortChristmas: 'Quiz y Mímica',
+  shortTigrinyaKids: 'Tigrinya Niños',
+  roundCountLabel: 'Ronda:',
+  allQuestionsShort: 'Todas',
+  listenTigrinyaBtn: '🔊 Escuchar en tigrinya',
+  revealListenBtn: '🔊 Escuchar pronunciación correcta',
 
   joinedBanner: 'se unió al equipo con el código!',
   customizeLayoutBtn: '🎛️ Personalizar paneles',
@@ -1331,8 +1398,12 @@ const ES_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 Orden: Fijo',
   shuffleUsedBtn: '🔄 Mezclar de nuevo',
   autoReadOnBtn: '🔊 Voz: SÍ',
-  autoReadOffBtn: '🔇 Voz: NO',
+  autoReadOffBtn: '🔇 No',
+  autoReadAudienceLabel: 'Lectura:',
+  autoReadHostOnlyBtn: '🎙️ Solo anfitrión',
+  autoReadAllBtn: '👥 Todos',
   readAloudBtn: '🔊 Leer en voz alta',
+  readOptionsBtn: '🔊 Leer opciones A–D',
   readAnswerBtn: '🔊 Leer respuesta',
 
   questionOf: 'Pregunta {cur} de {total}',
@@ -1408,6 +1479,7 @@ const ES_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ Salir de pantalla completa',
   welcomeChristmas: '¡Bienvenidos al Quiz de Navidad!',
   welcomeSenior: '¡Bienvenidos al Senior Grenland Quiz!',
+  welcomeTigrinyaKids: '¡Bienvenidos al Quiz Tigrinya Infantil (< 14)!',
   welcomeQuiz: '¡Bienvenidos al Quiz por equipos!',
   joinWithCodePrefix: 'Únete con el código',
   lobbyDesc: 'Reúne 4–5 personas por pantalla (p. ej. Mesa 1, Mesa 2 o un equipo). ¡Tenéis {sec} segundos por pregunta!',
@@ -1523,15 +1595,22 @@ const FR_QUIZ: QuizUiTexts = {
   edFamily: '🎈 Famille & Enfants',
   edChristmas: '🎄 Quiz de Noël',
   edSenior: '👵 Senior Grenland Quiz',
+  edTigrinyaKids: '🇪🇷 Quiz Tigrinya Enfants (< 14)',
 
   titleAdult: 'QUIZ — Culture, Musique & Pop',
   titleFamily: 'Quiz Famille & Enfants — Culture, Musique & Jeux',
   titleSenior: 'Senior Grenland Quiz — Musique, Histoire & Réponse libre',
   titleChristmas: 'Quiz de Noël — Famille & Mimes',
+  titleTigrinyaKids: 'Quiz Tigrinya Enfants (< 14 ans) — Alphabet Fidel, Écoute & Érythrée',
   shortAdult: 'QUIZ',
   shortFamily: 'Quiz Famille',
   shortSenior: 'Senior Grenland Quiz',
   shortChristmas: 'Quiz & Mimes',
+  shortTigrinyaKids: 'Tigrinya Enfants',
+  roundCountLabel: 'Questions :',
+  allQuestionsShort: 'Toutes',
+  listenTigrinyaBtn: '🔊 Écouter en tigrinya',
+  revealListenBtn: '🔊 Écouter la prononciation correcte',
 
   joinedBanner: 'a rejoint l’équipe avec le code !',
   customizeLayoutBtn: '🎛️ Personnaliser panneaux',
@@ -1579,8 +1658,12 @@ const FR_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 Ordre : Fixe',
   shuffleUsedBtn: '🔄 Remélanger',
   autoReadOnBtn: '🔊 Voix : OUI',
-  autoReadOffBtn: '🔇 Voix : NON',
+  autoReadOffBtn: '🔇 Non',
+  autoReadAudienceLabel: 'Lecture :',
+  autoReadHostOnlyBtn: '🎙️ Hôte seul',
+  autoReadAllBtn: '👥 Tous',
   readAloudBtn: '🔊 Lire à voix haute',
+  readOptionsBtn: '🔊 Lire les choix A–D',
   readAnswerBtn: '🔊 Lire la réponse',
 
   questionOf: 'Question {cur} sur {total}',
@@ -1656,6 +1739,7 @@ const FR_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ Quitter plein écran',
   welcomeChristmas: 'Bienvenue au Quiz de Noël !',
   welcomeSenior: 'Bienvenue au Senior Grenland Quiz !',
+  welcomeTigrinyaKids: 'Bienvenue au Quiz Tigrinya Enfants (< 14 ans) !',
   welcomeQuiz: 'Bienvenue au Quiz par équipe !',
   joinWithCodePrefix: 'Rejoindre avec le code',
   lobbyDesc: 'Rassemblez 4–5 personnes autour d’un écran (ex. Table 1, Table 2 ou une équipe). Vous avez {sec} secondes par question !',
@@ -1771,15 +1855,22 @@ const AR_QUIZ: QuizUiTexts = {
   edFamily: '🎈 العائلة والأطفال',
   edChristmas: '🎄 مسابقة الأعياد',
   edSenior: '👵 مسابقة كبار غرينلاند',
+  edTigrinyaKids: '🇪🇷 مسابقة التغرينية للأطفال (< 14)',
 
   titleAdult: 'مسابقة الثقافة والموسيقى',
   titleFamily: 'مسابقة العائلة والأطفال',
   titleSenior: 'مسابقة كبار غرينلاند',
   titleChristmas: 'مسابقة العائلة والتمثيل الصامت',
+  titleTigrinyaKids: 'مسابقة التغرينية للأطفال (< 14 سنة) — الأبجدية والاستماع وإريتريا',
   shortAdult: 'مسابقة عامة',
   shortFamily: 'العائلة والأطفال',
   shortSenior: 'كبار غرينلاند',
   shortChristmas: 'الأعياد والتمثيل',
+  shortTigrinyaKids: 'تغرينية للأطفال',
+  roundCountLabel: 'عدد الأسئلة:',
+  allQuestionsShort: 'الكل',
+  listenTigrinyaBtn: '🔊 استمع للنطق بالتغرينية',
+  revealListenBtn: '🔊 استمع للنطق الصحيح بالتغرينية',
 
   joinedBanner: 'انضم إلى الفريق باستخدام الرمز!',
   customizeLayoutBtn: '🎛️ تخصيص وتحريك اللوحات',
@@ -1827,8 +1918,12 @@ const AR_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 الترتيب: ثابت',
   shuffleUsedBtn: '🔄 إعادة الخلط',
   autoReadOnBtn: '🔊 الصوت: تشغيل',
-  autoReadOffBtn: '🔇 الصوت: إيقاف',
+  autoReadOffBtn: '🔇 إيقاف',
+  autoReadAudienceLabel: 'القراءة:',
+  autoReadHostOnlyBtn: '🎙️ المنظم فقط',
+  autoReadAllBtn: '👥 الجميع',
   readAloudBtn: '🔊 اقرأ السؤال',
+  readOptionsBtn: '🔊 اقرأ الخيارات A–D',
   readAnswerBtn: '🔊 اقرأ الإجابة',
 
   questionOf: 'السؤال {cur} من {total}',
@@ -1904,6 +1999,7 @@ const AR_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ إنهاء ملء الشاشة',
   welcomeChristmas: 'أهلاً بكم في المسابقة الاحتفالية!',
   welcomeSenior: 'أهلاً بكم في مسابقة غرينلاند!',
+  welcomeTigrinyaKids: 'أهلاً بكم في مسابقة التغرينية للأطفال (< 14 سنة)!',
   welcomeQuiz: 'أهلاً بكم في مسابقة الفرق!',
   joinWithCodePrefix: 'انضم بالرمز',
   lobbyDesc: 'اجتمع 4–5 أشخاص حول شاشة واحدة (مثل طاولة 1 أو فريق). لديكم {sec} ثانية للإجابة عن كل سؤال!',
@@ -2019,15 +2115,22 @@ const TI_QUIZ: QuizUiTexts = {
   edFamily: '🎈 ስድራቤትን ቆልዑን',
   edChristmas: '🎄 ናይ በዓል ፈተነ',
   edSenior: '👵 Senior Grenland ፈተነ',
+  edTigrinyaKids: '🇪🇷 ናይ ቆልዑ ፊደላት ትግርኛ (< 14)',
 
   titleAdult: 'ፈተነ ፍልጠት — ባህልን ሙዚቃን',
   titleFamily: 'ናይ ስድራቤትን ቆልዑን ፈተነ ፍልጠት',
   titleSenior: 'Senior Grenland Quiz — ሙዚቃን ታሪኽን',
   titleChristmas: 'ናይ በዓል ፈተነ ፍልጠትን ጸወታን',
+  titleTigrinyaKids: 'ናይ ቆልዑ ፈተነ ትግርኛ (< 14 ዓመት) — ፊደላት ግዕዝ፣ ስምዕካ መልስ፣ ቃላትን ኤርትራን',
   shortAdult: 'ፈተነ-ፍልጠት',
   shortFamily: 'ስድራቤትን ቆልዑን',
   shortSenior: 'Senior Grenland ፈተነ',
   shortChristmas: 'ናይ በዓል ፈተነ',
+  shortTigrinyaKids: 'ናይ ቆልዑ ትግርኛ',
+  roundCountLabel: 'ብዝሒ ሕቶ:',
+  allQuestionsShort: 'ኩሉ',
+  listenTigrinyaBtn: '🔊 ኣደማምጻ ትግርኛ ስማዕ',
+  revealListenBtn: '🔊 ቅኑዕ ኣደማምጻ ትግርኛ ስማዕ',
 
   joinedBanner: 'ብኮድ ናብ ጋንታ ተጸንቢሩ!',
   customizeLayoutBtn: '🎛️ ትርኢት ኣመዓራሪ',
@@ -2075,8 +2178,12 @@ const TI_QUIZ: QuizUiTexts = {
   fixedOrderBtn: '📋 ተርታ: ስሩዕ',
   shuffleUsedBtn: '🔄 ዳግማይ ሓውስ',
   autoReadOnBtn: '🔊 ድምጺ: ክፉት',
-  autoReadOffBtn: '🔇 ድምጺ: ዕጹው',
+  autoReadOffBtn: '🔇 ዕጹው',
+  autoReadAudienceLabel: 'ንባብ:',
+  autoReadHostOnlyBtn: '🎙️ ኣዳላዊ ጥራይ',
+  autoReadAllBtn: '👥 ንኹሎም',
   readAloudBtn: '🔊 ብድምጺ ኣንብብ',
+  readOptionsBtn: '🔊 መልስታት A–D ኣንብብ',
   readAnswerBtn: '🔊 መልሲ ኣንብብ',
 
   questionOf: 'ሕቶ {cur} ካብ {total}',
@@ -2152,6 +2259,7 @@ const TI_QUIZ: QuizUiTexts = {
   fullscreenExit: '⛶ ምሉእ ስክሪን ዕጾ',
   welcomeChristmas: 'እንቋዕ ናብ ናይ በዓል ፈተነ ብሰላም መጻእኩም!',
   welcomeSenior: 'እንቋዕ ናብ Senior Grenland Quiz ብሰላም መጻእኩም!',
+  welcomeTigrinyaKids: 'እንቋዕ ናብ ናይ ቆልዑ ትግርኛ ፈተነ (< 14 ዓመት) ብሰላም መጻእኩም!',
   welcomeQuiz: 'እንቋዕ ናብ ፈተነ-ፍልጠት ጋንታ ብሰላም መጻእኩም!',
   joinWithCodePrefix: 'ብኮድ ተጸንበር',
   lobbyDesc: '4–5 ሰባት ኣብ ሓደ ስክሪን ተኣከቡ (ንኣብነት ሰደቓ 1 ወይ ጋንታ)። ንነፍሲ ወከፍ ሕቶ {sec} ካልኢት ኣለኩም!',
@@ -2295,6 +2403,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 Ungdomsminner (50–80-tallet)',
     'Grenland & Skien': '🏔️ Grenland & Skien (Lokalhistorie)',
     Allmennkunnskap: '💡 Allmennkunnskap',
+    'Fidel & Alfabet': '🔤 Fidel & Alfabet',
+    'Lytt & Svar': '🔊 Lytt & Svar (Uttale)',
+    'Ord & Motsetninger': '🔄 Synonymer & Motsetninger',
+    'Eritrea & Byer': '🇪🇷 Eritrea, Byer & Symboler',
+    'Bilder & Ord': '🖼️ Bilder & Ord',
   },
   en: {
     Alle: 'All',
@@ -2306,6 +2419,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 Nostalgia (50s–80s)',
     'Grenland & Skien': '🏔️ Grenland & Skien (Local History)',
     Allmennkunnskap: '💡 General Knowledge',
+    'Fidel & Alfabet': '🔤 Fidel & Alphabet',
+    'Lytt & Svar': '🔊 Listen & Answer',
+    'Ord & Motsetninger': '🔄 Synonyms & Opposites',
+    'Eritrea & Byer': '🇪🇷 Eritrea, Cities & Symbols',
+    'Bilder & Ord': '🖼️ Pictures & Words',
   },
   sv: {
     Alle: 'Alla',
@@ -2317,6 +2435,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 Ungdomsminnen (50–80-talet)',
     'Grenland & Skien': '🏔️ Grenland & Skien (Lokalhistoria)',
     Allmennkunnskap: '💡 Allmänbildning',
+    'Fidel & Alfabet': '🔤 Fidel & Alfabet',
+    'Lytt & Svar': '🔊 Lyssna & Svara',
+    'Ord & Motsetninger': '🔄 Synonymer & Motsatser',
+    'Eritrea & Byer': '🇪🇷 Eritrea, Städer & Symboler',
+    'Bilder & Ord': '🖼️ Bilder & Ord',
   },
   de: {
     Alle: 'Alle',
@@ -2328,6 +2451,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 Jugenderinnerungen (50er–80er)',
     'Grenland & Skien': '🏔️ Grenland & Skien (Lokalgeschichte)',
     Allmennkunnskap: '💡 Allgemeinwissen',
+    'Fidel & Alfabet': '🔤 Fidel & Alphabet',
+    'Lytt & Svar': '🔊 Hören & Antworten',
+    'Ord & Motsetninger': '🔄 Synonyme & Gegenteile',
+    'Eritrea & Byer': '🇪🇷 Eritrea, Städte & Symbole',
+    'Bilder & Ord': '🖼️ Bilder & Wörter',
   },
   es: {
     Alle: 'Todas',
@@ -2339,6 +2467,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 Recuerdos (años 50–80)',
     'Grenland & Skien': '🏔️ Grenland y Skien (Historia local)',
     Allmennkunnskap: '💡 Cultura general',
+    'Fidel & Alfabet': '🔤 Fidel y Alfabeto',
+    'Lytt & Svar': '🔊 Escuchar y Responder',
+    'Ord & Motsetninger': '🔄 Sinónimos y Opuestos',
+    'Eritrea & Byer': '🇪🇷 Eritrea, Ciudades y Símbolos',
+    'Bilder & Ord': '🖼️ Imágenes y Palabras',
   },
   fr: {
     Alle: 'Toutes',
@@ -2350,6 +2483,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 Souvenirs (années 50–80)',
     'Grenland & Skien': '🏔️ Grenland & Skien (Histoire locale)',
     Allmennkunnskap: '💡 Culture générale',
+    'Fidel & Alfabet': '🔤 Fidel & Alphabet',
+    'Lytt & Svar': '🔊 Écouter & Répondre',
+    'Ord & Motsetninger': '🔄 Synonymes & Contraires',
+    'Eritrea & Byer': '🇪🇷 Érythrée, Villes & Symboles',
+    'Bilder & Ord': '🖼️ Images & Mots',
   },
   ar: {
     Alle: 'الكل',
@@ -2361,6 +2499,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 ذكريات الشباب',
     'Grenland & Skien': '🏔️ غرينلاند وسكين (تاريخ محلي)',
     Allmennkunnskap: '💡 ثقافة عامة',
+    'Fidel & Alfabet': '🔤 فيديل والأبجدية',
+    'Lytt & Svar': '🔊 استمع وأجب',
+    'Ord & Motsetninger': '🔄 المرادفات والأضداد',
+    'Eritrea & Byer': '🇪🇷 إريتريا والمدن والرموز',
+    'Bilder & Ord': '🖼️ الصور والكلمات',
   },
   ti: {
     Alle: 'ኩሉ',
@@ -2372,6 +2515,11 @@ const CATEGORY_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> =
     Ungdomsminner: '📻 ተዘክሮታት',
     'Grenland & Skien': '🏔️ ታሪኽ ግሬንላንድን ስኪየንን',
     Allmennkunnskap: '💡 ሓፈሻዊ ፍልጠት',
+    'Fidel & Alfabet': '🔤 ፊደላት ግዕዝ',
+    'Lytt & Svar': '🔊 ስምዕካ መልስ',
+    'Ord & Motsetninger': '🔄 ተመሳሳልን ተጻራርን ቃላት',
+    'Eritrea & Byer': '🇪🇷 ኤርትራ፣ ከተማታትን ምልክታትን',
+    'Bilder & Ord': '🖼️ ስእልታትን ቃላትን',
   },
 };
 

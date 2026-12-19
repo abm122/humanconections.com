@@ -129,7 +129,7 @@ class RemoteBingoService {
   private playersSummaryCache: BingoTvPlayerSummary[] = [];
   private quizStateCache: Record<string, unknown> | null = null;
   private lastActiveGameCache: 'bingo' | 'quiz' = 'bingo';
-  private lastEditionCache: 'adult' | 'family' | 'christmas' | 'senior' = 'adult';
+  private lastEditionCache: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids' = 'adult';
   private lastCloudSyncSignature: string = '';
   private cloudSynced: boolean = false;
   private seenParticipantIds: Set<string> = new Set();
@@ -286,7 +286,7 @@ class RemoteBingoService {
     activeCode: string,
     activeGame: 'bingo' | 'quiz' = 'bingo',
     force = false,
-    edition: 'adult' | 'family' | 'christmas' | 'senior' = 'adult'
+    edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids' = 'adult'
   ): Promise<void> {
     if (!activeCode || !this.canActAsHost()) return;
     this.lastActiveGameCache = activeGame;
@@ -1384,14 +1384,14 @@ class RemoteBingoService {
     return this.registrationError;
   }
 
-  public notifyQuizHosted(code: string, edition: 'adult' | 'family' | 'christmas' | 'senior') {
+  public notifyQuizHosted(code: string, edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids') {
     if (!this.canActAsHost() || !code) return;
     void this.syncRoomToFirestore(code, 'quiz', true, edition);
   }
 
   public syncQuizStateToCloud(
     quizState: Record<string, unknown>,
-    edition: 'adult' | 'family' | 'christmas' | 'senior' = 'adult'
+    edition: 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids' = 'adult'
   ) {
     if (!this.canActAsHost()) return;
     this.quizStateCache = quizState;

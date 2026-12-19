@@ -655,19 +655,34 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
             )}
 
             {onOpenQuiz && (
-              <button
-                type="button"
-                onClick={() => {
-                  sounds.playClick();
-                  onClose();
-                  onOpenQuiz('senior', canActAsHost ? 'host' : 'join');
-                }}
-                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-300 to-emerald-400 hover:brightness-110 text-slate-950 text-xs font-black cursor-pointer flex items-center gap-1.5 shadow whitespace-nowrap"
-                title={ax.seniorQuizTitle}
-              >
-                <span>👵🎵</span>
-                <span>{ax.seniorQuizBtn}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onOpenQuiz('senior', canActAsHost ? 'host' : 'join');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-300 to-emerald-400 hover:brightness-110 text-slate-950 text-xs font-black cursor-pointer flex items-center gap-1.5 shadow whitespace-nowrap"
+                  title={ax.seniorQuizTitle}
+                >
+                  <span>👵🎵</span>
+                  <span>{ax.seniorQuizBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    onClose();
+                    onOpenQuiz('tigrinya_kids', canActAsHost ? 'host' : 'join');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 hover:brightness-110 text-slate-950 text-xs font-black cursor-pointer flex items-center gap-1.5 shadow whitespace-nowrap"
+                  title={ax.tigrinyaKidsQuizTitle}
+                >
+                  <span>🇪🇷</span>
+                  <span>{ax.tigrinyaKidsQuizBtn}</span>
+                </button>
+              </>
             )}
 
             <LanguageSelector variant="compact" />

@@ -36,6 +36,8 @@ export interface TitleScreenTexts {
   christmasQuizTitle: string;
   seniorQuizLabel: string;
   seniorQuizTitle: string;
+  tigrinyaKidsQuizLabel: string;
+  tigrinyaKidsQuizTitle: string;
   memoryLabel: string;
   memoryTitle: string;
   mixer: string;
@@ -216,6 +218,8 @@ const NB_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'Valg 5: JuleQuiz (300 spørsmål i tilfeldig rekkefølge + 80 Mimelek)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'Valg 7: Senior Grenland Quiz — Blandet Musikk-gjetting (lydklipp), Grenland & Skien, Ungdomsminner & Skriv-svar (4–5 per skjerm)',
+  tigrinyaKidsQuizLabel: 'Tigrinja Barnequiz (< 14)',
+  tigrinyaKidsQuizTitle: 'Tigrinja Barnequiz (< 14 år) — Lær eritreisk alfabet (Fidel), uttale, synonymer/motsetninger, byer & bilder',
   memoryLabel: 'Memory',
   memoryTitle: 'Valg 6: Memory — Minnespill for barn med 30 bildekort (15 par), lagspill & +/- poeng',
   mixer: 'Mikser',
@@ -432,6 +436,8 @@ const EN_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'Option 5: Christmas Quiz (300 Questions in Random Order + 80 Mime Words)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'Option 7: Senior Grenland Quiz — Mixed Music Guessing (audio clips), Grenland & Skien History, Youth Memories & Write-In Answers (4–5 per screen)',
+  tigrinyaKidsQuizLabel: 'Tigrinya Kids Quiz (< 14)',
+  tigrinyaKidsQuizTitle: 'Tigrinya Kids Quiz (< 14) — Learn Ge’ez Fidel alphabet, sounds, synonyms/opposites, Eritrean cities & pictures',
   memoryLabel: 'Memory',
   memoryTitle: 'Option 6: Memory — Kids & Team Picture Matching (30 Cards / 15 Pairs, +/- Points & Prize)',
   mixer: 'Mixer',
@@ -648,6 +654,8 @@ const TI_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'ምርጫ 5፡ ናይ ልደት QUIZ (ደርፊ ልደት፣ ባህልን ሕንቅልሕንቅሊተይን)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'ምርጫ 7፡ Senior Grenland Quiz (ዝተሓወሰ ናይ ሙዚቃ ግምትን ታሪኽ ከባቢ Grenland/Skienን QUIZ)',
+  tigrinyaKidsQuizLabel: 'ናይ ቆልዑ ፊደላት ትግርኛ (< 14)',
+  tigrinyaKidsQuizTitle: 'ናይ ቆልዑ ፈተነ ትግርኛ (< 14 ዓመት) — ፊደላት ግዕዝ፣ ስምዕካ መልስ፣ ቃላትን ኤርትራን',
   memoryLabel: 'Memory',
   memoryTitle: 'ምርጫ 6፡ Memory — ናይ ቆልዑን ጋንታን ጸወታ ስእሊ (30 ካርድታት / 15 ጽምዲ)',
   mixer: 'ሚክሰር',
@@ -864,6 +872,8 @@ const SV_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'Val 5: JulQuiz (300 frågor i slumpad ordning + 80 charader)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'Val 7: Senior Grenland Quiz — Musikgissning, lokalhistoria & minnen',
+  tigrinyaKidsQuizLabel: 'Tigrinja Barnquiz (< 14)',
+  tigrinyaKidsQuizTitle: 'Tigrinja Barnquiz (< 14 år) — Lär dig Fidel-alfabetet, uttal, ord & Eritrea',
   memoryLabel: 'Memory',
   memoryTitle: 'Val 6: Memory — Bildspel med 30 kort (15 par), lagspel & poäng',
   mixer: 'Mixer',
@@ -1080,6 +1090,8 @@ const DE_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'Option 5: Weihnachtsquiz (300 Fragen + 80 Pantomime-Karten)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'Option 7: Senior Grenland Quiz — Musikraten, Lokalgeschichte & Erinnerungen',
+  tigrinyaKidsQuizLabel: 'Tigrinya Kinderquiz (< 14)',
+  tigrinyaKidsQuizTitle: 'Tigrinya Kinderquiz (< 14 J.) — Fidel-Alphabet, Aussprache, Wörter & Eritrea',
   memoryLabel: 'Memory',
   memoryTitle: 'Option 6: Memory — Bilderspiel (30 Karten / 15 Paare, Teamwertung)',
   mixer: 'Mixer',
@@ -1296,6 +1308,8 @@ const ES_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'Opción 5: Quiz de Navidad (300 preguntas + 80 mímica)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'Opción 7: Senior Grenland Quiz — Música, historia local y recuerdos',
+  tigrinyaKidsQuizLabel: 'Quiz Tigrinya Niños (< 14)',
+  tigrinyaKidsQuizTitle: 'Quiz Tigrinya Infantil (< 14) — Alfabeto Fidel, escuchar, palabras y Eritrea',
   memoryLabel: 'Memory',
   memoryTitle: 'Opción 6: Memory — Juego de memoria (30 cartas / 15 parejas)',
   mixer: 'Mezclador',
@@ -1512,6 +1526,8 @@ const FR_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'Option 5 : Quiz de Noël (300 questions + 80 mimes)',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'Option 7 : Senior Grenland Quiz — Musique & souvenirs',
+  tigrinyaKidsQuizLabel: 'Quiz Tigrinya Enfants (< 14)',
+  tigrinyaKidsQuizTitle: 'Quiz Tigrinya Enfants (< 14 ans) — Alphabet Fidel, écoute, mots & Érythrée',
   memoryLabel: 'Memory',
   memoryTitle: 'Option 6 : Memory — Jeu d’association (30 cartes / 15 paires)',
   mixer: 'Mixeur',
@@ -1728,6 +1744,8 @@ const AR_TEXTS: TitleScreenTexts = {
   christmasQuizTitle: 'الخيار 5: مسابقة الأعياد والألغاز',
   seniorQuizLabel: 'Senior Grenland Quiz',
   seniorQuizTitle: 'الخيار 7: مسابقة كبار السن والموسيقى والتاريخ',
+  tigrinyaKidsQuizLabel: 'مسابقة التغرينية للأطفال (< 14)',
+  tigrinyaKidsQuizTitle: 'مسابقة التغرينية للأطفال (< 14 سنة) — الأبجدية والاستماع والكلمات وإريتريا',
   memoryLabel: 'Memory',
   memoryTitle: 'الخيار 6: لعبة الذاكرة (30 بطاقة / 15 زوجًا)',
   mixer: 'لوحة التحكم',

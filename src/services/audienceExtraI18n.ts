@@ -12,6 +12,8 @@ export interface AudienceExtraTexts {
   remoteBingoTitle: string;
   seniorQuizBtn: string;
   seniorQuizTitle: string;
+  tigrinyaKidsQuizBtn: string;
+  tigrinyaKidsQuizTitle: string;
   showCodeTitle: string;
   tvLinkTitle: string;
   cleanTvTitle: string;
@@ -120,6 +122,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'Bytt fritt til Avstandsbingo uten ny betaling eller innlogging',
     seniorQuizBtn: 'Senior Grenland Quiz',
     seniorQuizTitle: 'Åpne blandet Musikk-gjetting & Senior Grenland Quiz',
+    tigrinyaKidsQuizBtn: 'Tigrinja Barnequiz',
+    tigrinyaKidsQuizTitle: 'Åpne Tigrinja Barnequiz (< 14 år) med Fidel-alfabet, uttale og Eritrea',
     showCodeTitle: 'Deltakerkoden er åpen for alle skjermer som standard',
     tvLinkTitle: 'Kopier ren TV / Prosjektor-lenke uten vertskontroller',
     cleanTvTitle: 'Åpne ren TV-visning uten vertsknapper',
@@ -226,6 +230,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'Switch freely to Remote Bingo without logging in again',
     seniorQuizBtn: 'Senior Grenland Quiz',
     seniorQuizTitle: 'Open mixed Music Guessing & Senior Grenland Quiz',
+    tigrinyaKidsQuizBtn: 'Tigrinya Kids Quiz',
+    tigrinyaKidsQuizTitle: 'Open Tigrinya Kids Quiz (< 14) with Ge’ez Fidel alphabet, audio & Eritrea',
     showCodeTitle: 'Participant code is open for all screens by default',
     tvLinkTitle: 'Copy clean TV / Projector link without host controls',
     cleanTvTitle: 'Open clean TV view without host buttons',
@@ -332,6 +338,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'ናብ ርሑቕ ቢንጎ ቀይር',
     seniorQuizBtn: 'ሲኒየር ግሬንላንድ ኩዊዝ',
     seniorQuizTitle: 'ኩዊዝ ሙዚቃን ሕቶታትን ክፈት',
+    tigrinyaKidsQuizBtn: 'ናይ ቆልዑ ፊደላት ትግርኛ',
+    tigrinyaKidsQuizTitle: 'ናይ ቆልዑ ፈተነ ትግርኛ (< 14 ዓመት) ክፈት',
     showCodeTitle: 'ኮድ ተሳተፍቲ ንኹሉ ክፉት እዩ',
     tvLinkTitle: 'ንጹህ ናይ ቲቪ ሊንክ ቅዳሕ',
     cleanTvTitle: 'ንጹህ ናይ ቲቪ ትርኢት ክፈት',
@@ -438,6 +446,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'Byt fritt till Distansbingo',
     seniorQuizBtn: 'Senior Grenland Quiz',
     seniorQuizTitle: 'Öppna Musikgissning & Senior Grenland Quiz',
+    tigrinyaKidsQuizBtn: 'Tigrinja Barnquiz',
+    tigrinyaKidsQuizTitle: 'Öppna Tigrinja Barnquiz (< 14 år) med Fidel-alfabet och ljud',
     showCodeTitle: 'Deltagarkoden visas på skärmar',
     tvLinkTitle: 'Kopiera ren TV / Projektor-länk',
     cleanTvTitle: 'Öppna ren TV-vy',
@@ -544,6 +554,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'Frei zum Fern-Bingo wechseln',
     seniorQuizBtn: 'Senior Grenland Quiz',
     seniorQuizTitle: 'Musik-Ratespiel & Senior Grenland Quiz öffnen',
+    tigrinyaKidsQuizBtn: 'Tigrinya Kinderquiz',
+    tigrinyaKidsQuizTitle: 'Tigrinya Kinderquiz (< 14 J.) öffnen',
     showCodeTitle: 'Teilnehmercode wird standardmäßig angezeigt',
     tvLinkTitle: 'Sauberen TV-/Beamer-Link kopieren',
     cleanTvTitle: 'Saubere TV-Ansicht öffnen',
@@ -650,6 +662,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'Cambiar a Bingo Remoto',
     seniorQuizBtn: 'Senior Grenland Quiz',
     seniorQuizTitle: 'Abrir Quiz musical & Senior Grenland Quiz',
+    tigrinyaKidsQuizBtn: 'Quiz Tigrinya Niños',
+    tigrinyaKidsQuizTitle: 'Abrir Quiz Tigrinya Infantil (< 14)',
     showCodeTitle: 'El código es visible en pantallas',
     tvLinkTitle: 'Copiar enlace limpio de TV/Proyector',
     cleanTvTitle: 'Abrir vista limpia de TV',
@@ -756,6 +770,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'Passer au Bingo à distance',
     seniorQuizBtn: 'Senior Grenland Quiz',
     seniorQuizTitle: 'Ouvrir Quiz Musical & Senior Grenland Quiz',
+    tigrinyaKidsQuizBtn: 'Quiz Tigrinya Enfants',
+    tigrinyaKidsQuizTitle: 'Ouvrir Quiz Tigrinya Enfants (< 14 ans)',
     showCodeTitle: 'Code visible par défaut sur les écrans',
     tvLinkTitle: 'Copier lien TV / Projecteur',
     cleanTvTitle: 'Ouvrir vue TV propre',
@@ -862,6 +878,8 @@ const AUDIENCE_EXTRA: Record<SupportedLanguage, AudienceExtraTexts> = {
     remoteBingoTitle: 'التبديل إلى البينغو عن بُعد',
     seniorQuizBtn: 'مسابقة غرينلاند للكبار',
     seniorQuizTitle: 'فتح مسابقة الموسيقى ومسابقة الكبار',
+    tigrinyaKidsQuizBtn: 'مسابقة التغرينية للأطفال',
+    tigrinyaKidsQuizTitle: 'فتح مسابقة التغرينية للأطفال (< 14 سنة)',
     showCodeTitle: 'رمز المشارك مفتوح افتراضياً',
     tvLinkTitle: 'نسخ رابط التلفاز النظيف',
     cleanTvTitle: 'فتح عرض التلفاز النظيف',

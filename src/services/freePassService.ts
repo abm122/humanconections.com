@@ -147,6 +147,12 @@ function sanitizeInvitedOrganizerName(rawName: string | undefined): string {
   return clean;
 }
 
+export function isPlaceholderOrganizerName(rawName: string | undefined): boolean {
+  const clean = sanitizeInvitedOrganizerName(rawName).toLowerCase();
+  if (!clean) return true;
+  return clean === 'invitert arrangør' || clean === 'gjest' || clean === 'guest';
+}
+
 async function callOwnerFreePassApi<T extends { success?: boolean; error?: string }>(
   url: string,
   extraBody: Record<string, unknown>,
@@ -376,6 +382,127 @@ class FreePassService {
       }
     }
     return Array.isArray(data.passes) ? data.passes : [];
+  }
+
+  public async previewPass(
+    rawCode: string,
+    explicitSignedToken?: string
+  ): Promise<{
+    valid: boolean;
+    code: string;
+    signedToken?: string;
+    reason?: string;
+    requiresPayment?: boolean;
+    passLabel?: string;
+    error?: string;
+    alreadyActivated?: boolean;
+    pass?: {
+      code: string;
+      label: string;
+      durationMinutes: number;
+      accessExpiresAtMs?: number;
+      remainingMs?: number;
+      eventTitle: string;
+      organizerName: string;
+      latestOrganizerName: string;
+    };
+  }> {
+    const { code: cleanCode, signedToken } = parsePassCodeAndToken(rawCode, explicitSignedToken);
+    if (!cleanCode) {
+      return {
+        valid: false,
+        code: '',
+        reason: 'deleted',
+        requiresPayment: false,
+        error: 'Ugyldig prøvepass-kode.',
+      };
+    }
+
+    ownerControl.suppressAutoUnlockForTrialPass();
+
+    const res = await safeFetchJson<{
+      success?: boolean;
+      valid?: boolean;
+      reason?: string;
+      requiresPayment?: boolean;
+      passLabel?: string;
+      error?: string;
+      alreadyActivated?: boolean;
+      pass?: {
+        code: string;
+        label: string;
+        durationMinutes: number;
+        accessExpiresAtMs?: number;
+        remainingMs?: number;
+        eventTitle?: string;
+        organizerName?: string;
+        latestOrganizerName?: string;
+      };
+    }>(
+      '/api/free-passes/status',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          code: cleanCode,
+          deviceId: getOrCreateDeviceId(),
+          ...(signedToken ? { signedToken } : {}),
+        }),
+      },
+      {
+        retries: 4,
+        fallbackError:
+          'Kunne ikke kontakte serveren akkurat nå. Prøv igjen om et øyeblikk.',
+      }
+    );
+
+    const data = res.data;
+    if (res.isHtmlOrNonJson || !data) {
+      return {
+        valid: false,
+        code: cleanCode,
+        signedToken: signedToken || undefined,
+        reason: 'temporary_unavailable',
+        requiresPayment: false,
+        error:
+          res.errorMessage ||
+          'Serveren kobler til på nytt. Skriv inn navnet ditt og prøv å starte om et øyeblikk.',
+      };
+    }
+
+    if (!res.ok || data.valid === false || !data.pass) {
+      return {
+        valid: false,
+        code: cleanCode,
+        signedToken: signedToken || undefined,
+        reason: data.reason || 'revoked',
+        requiresPayment: Boolean(data.requiresPayment),
+        passLabel: data.passLabel,
+        error: data.error || res.errorMessage || 'Ugyldig eller utløpt prøvepass.',
+      };
+    }
+
+    if (signedToken) {
+      writeStoredPassSignedToken(signedToken);
+    }
+
+    return {
+      valid: true,
+      code: data.pass.code,
+      signedToken: signedToken || undefined,
+      alreadyActivated: Boolean(data.alreadyActivated),
+      pass: {
+        code: data.pass.code,
+        label: data.pass.label,
+        durationMinutes: Number(data.pass.durationMinutes) || 60,
+        accessExpiresAtMs:
+          typeof data.pass.accessExpiresAtMs === 'number' ? data.pass.accessExpiresAtMs : undefined,
+        remainingMs:
+          typeof data.pass.remainingMs === 'number' ? data.pass.remainingMs : undefined,
+        eventTitle: data.pass.eventTitle || '',
+        organizerName: sanitizeInvitedOrganizerName(data.pass.organizerName),
+        latestOrganizerName: sanitizeInvitedOrganizerName(data.pass.latestOrganizerName),
+      },
+    };
   }
 
   public async redeemPass(

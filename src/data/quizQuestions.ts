@@ -15,8 +15,13 @@ import { CHRISTMAS_EXTRA_QUESTIONS } from './quizQuestionsChristmasExtra';
 import { CHRISTMAS_MIME_CARDS, QuizMimeCard } from './quizMimeWordsChristmas';
 import { SENIOR_QUIZ_QUESTIONS as SENIOR_MC_AND_OPEN_QUESTIONS } from './quizQuestionsSenior';
 import { SENIOR_MUSIC_QUIZ_QUESTIONS } from './quizQuestionsSeniorMusic';
+import {
+  TIGRINYA_KIDS_QUIZ_QUESTIONS,
+  type TigrinyaImageKey,
+  type TigrinyaVisualId,
+} from './quizQuestionsTigrinyaKids';
 
-export type QuizEdition = 'adult' | 'family' | 'christmas' | 'senior';
+export type QuizEdition = 'adult' | 'family' | 'christmas' | 'senior' | 'tigrinya_kids';
 
 export type QuizCategory =
   | 'Musikk'
@@ -26,7 +31,12 @@ export type QuizCategory =
   | 'Ordlek & Humor'
   | 'Ungdomsminner'
   | 'Grenland & Skien'
-  | 'Allmennkunnskap';
+  | 'Allmennkunnskap'
+  | 'Fidel & Alfabet'
+  | 'Lytt & Svar'
+  | 'Ord & Motsetninger'
+  | 'Eritrea & Byer'
+  | 'Bilder & Ord';
 
 export type QuizQuestionType = 'multiple_choice' | 'open_text';
 
@@ -37,6 +47,16 @@ export interface QuizQuestion {
   questionType?: QuizQuestionType;
   musicSongId?: string;
   musicHint?: string;
+  imageKey?: TigrinyaImageKey;
+  visualId?: TigrinyaVisualId;
+  visualBadge?: string;
+  visualFidel?: string[];
+  audioPromptText?: string;
+  audioPromptLang?: 'ti';
+  readOptionsAloud?: boolean;
+  optionsAudioLang?: 'ti' | 'match';
+  revealAudioText?: string;
+  revealAudioLang?: 'ti';
   question: string;
   options: [string, string, string, string];
   correctIndex: 0 | 1 | 2 | 3;
@@ -75,6 +95,11 @@ export const SENIOR_QUIZ_QUESTIONS: QuizQuestion[] = normalizeEditionPool(
   'senior'
 );
 
+export const TIGRINYA_KIDS_POOL: QuizQuestion[] = normalizeEditionPool(
+  TIGRINYA_KIDS_QUIZ_QUESTIONS,
+  'tigrinya_kids'
+);
+
 export {
   ADULT_MC_QUESTIONS,
   ADULT_OPEN_TEXT_QUESTIONS,
@@ -87,8 +112,9 @@ export {
   CHRISTMAS_EXTRA_QUESTIONS,
   CHRISTMAS_MIME_CARDS,
   SENIOR_MUSIC_QUIZ_QUESTIONS,
+  TIGRINYA_KIDS_QUIZ_QUESTIONS,
 };
-export type { QuizMimeCard };
+export type { QuizMimeCard, TigrinyaImageKey, TigrinyaVisualId };
 
 /**
  * Strictly returns ONLY questions belonging to the specified edition (never mixes between quizzes).
@@ -97,6 +123,7 @@ export function getQuestionsForEdition(edition: QuizEdition): QuizQuestion[] {
   if (edition === 'christmas') return CHRISTMAS_QUIZ_QUESTIONS;
   if (edition === 'family') return FAMILY_QUIZ_QUESTIONS;
   if (edition === 'senior') return SENIOR_QUIZ_QUESTIONS;
+  if (edition === 'tigrinya_kids') return TIGRINYA_KIDS_POOL;
   return ADULT_QUIZ_QUESTIONS;
 }
 
