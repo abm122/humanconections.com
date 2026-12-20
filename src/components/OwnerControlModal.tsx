@@ -613,10 +613,10 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   const totalEarnings = monetization.getTotalEarnings();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md overflow-y-auto">
-      <div className="relative w-full max-w-4xl bg-[#140c06] border-2 border-amber-500/50 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-amber-50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
+      <div className="relative w-full max-w-6xl h-[94vh] max-h-[94vh] bg-[#140c06] border-2 border-amber-500/50 rounded-3xl shadow-2xl overflow-hidden flex flex-col text-amber-50">
         {/* Header with Owner Branding & Status */}
-        <div className="p-4 sm:p-5 bg-gradient-to-r from-amber-950 via-[#26150b] to-emerald-950 border-b border-amber-500/30 flex items-center justify-between gap-3">
+        <div className="shrink-0 p-3 sm:p-4 bg-gradient-to-r from-amber-950 via-[#26150b] to-emerald-950 border-b border-amber-500/30 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-2xl shadow-lg ring-2 ring-white/20">
               👑
@@ -721,7 +721,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
 
         {/* Toast message if active */}
         {toastMsg && (
-          <div className="bg-emerald-500/20 border-b border-emerald-400/40 py-2 px-4 text-center text-xs font-bold text-emerald-200 animate-fadeIn">
+          <div className="shrink-0 bg-emerald-500/20 border-b border-emerald-400/40 py-2 px-4 text-center text-xs font-bold text-emerald-200 animate-fadeIn">
             ✨ {toastMsg}
           </div>
         )}
@@ -803,7 +803,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
           <>
             {/* Firebase Firestore Cloud Sync Banner */}
             <div
-              className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+              className={`shrink-0 px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
                 cloudStatus.isSignedIn
                   ? 'bg-emerald-950/50 border-emerald-500/30 text-emerald-100'
                   : 'bg-amber-950/40 border-amber-500/30 text-amber-100'
@@ -869,7 +869,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
             </div>
 
             {maskPrivateLoginInfo && (
-              <div className="px-4 py-2.5 bg-amber-500/15 border-b border-amber-400/40 text-xs font-bold text-amber-200 flex items-center justify-between gap-2">
+              <div className="shrink-0 px-4 py-2 bg-amber-500/15 border-b border-amber-400/40 text-xs font-bold text-amber-200 flex items-center justify-between gap-2">
                 <span>🙈 Privat innloggingsinfo og eier-epost er skjult på denne skjermen. Trykk «Vis privat» oppe til høyre for å se dem igjen.</span>
                 <button
                   type="button"
@@ -882,7 +882,7 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
             )}
 
             {showAdminInfo && (
-              <div className="px-4 py-3 bg-[#1c1008] border-b border-emerald-500/30 text-xs space-y-2.5 animate-fadeIn">
+              <div className="shrink-0 max-h-48 overflow-y-auto overscroll-contain px-4 py-3 bg-[#1c1008] border-b border-emerald-500/30 text-xs space-y-2.5 animate-fadeIn">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-heading font-black text-emerald-300 flex items-center gap-1.5">
                     <span>🛡️</span>
@@ -941,21 +941,30 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               </div>
             )}
 
-            {/* Tab Navigation */}
-            <div className="flex items-center gap-1.5 p-2 bg-black/50 border-b border-amber-500/20 overflow-x-auto text-xs">
+            {/* Main Workspace: Scrollable Navigation + Scrollable Content */}
+            <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+              {/* Tab Navigation (vertical scrollable list on desktop, 2-col scrollable grid on mobile) */}
+              <nav
+                aria-label="Eierpanel-overskrifter"
+                className="shrink-0 md:w-64 lg:w-72 grid grid-cols-2 md:flex md:flex-col gap-1.5 p-2.5 sm:p-3 bg-black/55 border-b md:border-b-0 md:border-r border-amber-500/25 max-h-48 md:max-h-none overflow-y-auto overscroll-contain text-xs"
+              >
+                <div className="hidden md:flex items-center justify-between px-2.5 pb-1.5 mb-0.5 border-b border-amber-500/15 text-[10px] font-black uppercase tracking-wider text-amber-300/70">
+                  <span>Overskrifter & Meny</span>
+                  <span className="font-mono text-amber-400/70">↕</span>
+                </div>
           <button
             onClick={() => {
               sounds.playClick();
               setActiveTab('dashboard');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'dashboard'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>📊</span>
-            <span>Oversikt</span>
+            <span className="shrink-0">📊</span>
+            <span className="min-w-0 break-words">Oversikt</span>
           </button>
 
           <button
@@ -963,14 +972,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('edit_app');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'edit_app'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>🎨</span>
-            <span>Rediger App & Moduler</span>
+            <span className="shrink-0">🎨</span>
+            <span className="min-w-0 break-words">Rediger App & Moduler</span>
           </button>
 
           <button
@@ -978,14 +987,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('change_pin');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'change_pin'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>🔐</span>
-            <span>Endre PIN-kode</span>
+            <span className="shrink-0">🔐</span>
+            <span className="min-w-0 break-words">Endre PIN-kode</span>
           </button>
 
           <button
@@ -993,14 +1002,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('session_limit');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'session_limit'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>⏱️</span>
-            <span>Spilletid ({sessionRemaining})</span>
+            <span className="shrink-0">⏱️</span>
+            <span className="min-w-0 break-words">Spilletid ({sessionRemaining})</span>
           </button>
 
           <button
@@ -1009,16 +1018,16 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               setActiveTab('free_passes');
               void loadFreePassesAndFeedback();
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'free_passes'
                 ? 'bg-gradient-to-r from-indigo-400 to-purple-500 text-slate-950 shadow-md font-black'
-                : 'text-indigo-200 hover:text-white hover:bg-white/5'
+                : 'text-indigo-200 hover:text-white hover:bg-white/10'
             }`}
           >
-            <span>🎟️</span>
-            <span>Prøvepass & Tilbakemelding</span>
+            <span className="shrink-0">🎟️</span>
+            <span className="min-w-0 break-words flex-1">Prøvepass & Tilbakemelding</span>
             {organizerFeedbackList.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
+              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
                 {organizerFeedbackList.length}
               </span>
             )}
@@ -1029,14 +1038,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('monetization');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'monetization'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>💰</span>
-            <span>Inntekt & Priser</span>
+            <span className="shrink-0">💰</span>
+            <span className="min-w-0 break-words">Inntekt & Priser</span>
           </button>
 
           <button
@@ -1044,16 +1053,16 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('payout');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'payout'
                 ? 'bg-gradient-to-r from-emerald-500 to-emerald-600 text-slate-950 shadow-md font-black'
-                : 'text-emerald-300 hover:text-emerald-100 hover:bg-white/5'
+                : 'text-emerald-300 hover:text-emerald-100 hover:bg-white/10'
             }`}
           >
-            <span>💸</span>
-            <span>Admin Payout</span>
+            <span className="shrink-0">💸</span>
+            <span className="min-w-0 break-words flex-1">Admin Payout</span>
             {monetization.getAvailableForPayout() > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
+              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
                 {monetization.getAvailableForPayout()} kr
               </span>
             )}
@@ -1065,16 +1074,16 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               setActiveTab('participants');
               remoteBingo.markHostNotificationsRead();
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'participants'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>👥</span>
-            <span>Deltakere & Antall ({players.length + remoteParticipants.length})</span>
+            <span className="shrink-0">👥</span>
+            <span className="min-w-0 break-words flex-1">Deltakere & Antall ({players.length + remoteParticipants.length})</span>
             {bannedList.length > 0 && (
-              <span className="w-2 h-2 rounded-full bg-rose-500" />
+              <span className="shrink-0 w-2 h-2 rounded-full bg-rose-500" />
             )}
           </button>
 
@@ -1083,14 +1092,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('broadcast');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'broadcast'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>📢</span>
-            <span>Kringkasting</span>
+            <span className="shrink-0">📢</span>
+            <span className="min-w-0 break-words">Kringkasting</span>
           </button>
 
           <button
@@ -1098,14 +1107,14 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('moderation');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'moderation'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>🛡️</span>
-            <span>Trivselsfilter</span>
+            <span className="shrink-0">🛡️</span>
+            <span className="min-w-0 break-words">Trivselsfilter</span>
           </button>
 
           <button
@@ -1113,24 +1122,24 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               sounds.playClick();
               setActiveTab('reports');
             }}
-            className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
               activeTab === 'reports'
                 ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/70 hover:text-amber-100 hover:bg-white/5'
+                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
             }`}
           >
-            <span>💬</span>
-            <span>Rapporter ({reportsList.length})</span>
+            <span className="shrink-0">💬</span>
+            <span className="min-w-0 break-words flex-1">Rapporter ({reportsList.length})</span>
             {reportsList.filter((r) => r.status === 'new').length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white font-black text-2xs animate-pulse">
+              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-rose-500 text-white font-black text-2xs animate-pulse">
                 {reportsList.filter((r) => r.status === 'new').length} nye
               </span>
             )}
           </button>
-        </div>
+              </nav>
 
         {/* Tab Contents */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
+        <div className="flex-1 min-w-0 min-h-0 p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-6">
           {/* TAB 1: OVERSIKT & NØKKELTALL (DASHBOARD) */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
@@ -4196,11 +4205,12 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
             </div>
           )}
         </div>
+            </div>
         </>
         )}
 
         {/* Modal Footer with quick owner profile info */}
-        <div className="p-3 sm:p-4 bg-black/60 border-t border-amber-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="shrink-0 p-3 sm:p-4 bg-black/60 border-t border-amber-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-amber-300/80">
             <span>🛡️</span>
             <span>
