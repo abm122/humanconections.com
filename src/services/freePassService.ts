@@ -281,10 +281,38 @@ class FreePassService {
           }
         }
 
-        await Promise.all([
-          ...serverPasses.map((p) => firebasePersistence.saveTrialPass(p)),
-          ...serverFeedback.map((f) => firebasePersistence.saveOrganizerFeedback(f)),
-        ]);
+        const cloudPassMap = new Map(cloudPasses.map((cp) => [cp.code, cp]));
+        const cloudFeedbackIds = new Set(cloudFeedback.map((cf) => cf.id));
+
+        const passesToSave = serverPasses
+          .map((p) => {
+            const effectiveExpiresAtMs =
+              typeof p.accessExpiresAtMs === 'number' && p.accessExpiresAtMs > 0
+                ? Math.min(p.expiresAtMs, p.accessExpiresAtMs)
+                : p.expiresAtMs;
+            return { ...p, expiresAtMs: effectiveExpiresAtMs };
+          })
+          .filter((p) => {
+            const cp = cloudPassMap.get(p.code);
+            if (!cp) return true;
+            return (
+              cp.isRevoked !== p.isRevoked ||
+              cp.usedCount !== p.usedCount ||
+              cp.expiresAtMs !== p.expiresAtMs ||
+              cp.label !== p.label ||
+              (cp.eventTitle || '') !== (p.eventTitle || '') ||
+              (cp.organizerName || '') !== (p.organizerName || '')
+            );
+          });
+
+        const feedbackToSave = serverFeedback.filter((f) => !cloudFeedbackIds.has(f.id));
+
+        if (passesToSave.length > 0 || feedbackToSave.length > 0) {
+          await Promise.all([
+            ...passesToSave.map((p) => firebasePersistence.saveTrialPass(p)),
+            ...feedbackToSave.map((f) => firebasePersistence.saveOrganizerFeedback(f)),
+          ]);
+        }
       } catch {
         // Keep server results if cloud backup is offline
       }

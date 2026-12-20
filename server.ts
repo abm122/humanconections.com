@@ -6645,11 +6645,24 @@ app.post('/api/owner/free-passes/sync-from-firebase', async (req, res) => {
         redemptions: [],
       });
       changed = true;
-    } else if ((Number(cp.updatedAt) || 0) > (existing.updatedAt || 0)) {
-      existing.isRevoked = Boolean(cp.isRevoked);
-      existing.usedCount = Math.max(existing.usedCount, Number(cp.usedCount) || 0);
-      existing.updatedAt = Number(cp.updatedAt) || existing.updatedAt;
-      changed = true;
+    } else {
+      const cpUpdatedAt = Number(cp.updatedAt) || 0;
+      const cpUsedCount = Math.max(0, Math.min(50, Number(cp.usedCount) || 0));
+      const cpExpiresAtMs = Number(cp.expiresAtMs) || 0;
+      if (cp.isRevoked && !existing.isRevoked) {
+        existing.isRevoked = true;
+        existing.updatedAt = Math.max(existing.updatedAt || 0, cpUpdatedAt, Date.now());
+        changed = true;
+      }
+      if (cpUsedCount > (existing.usedCount || 0)) {
+        existing.usedCount = cpUsedCount;
+        existing.updatedAt = Math.max(existing.updatedAt || 0, cpUpdatedAt, Date.now());
+        changed = true;
+      }
+      if (cpExpiresAtMs > 0 && cpExpiresAtMs < existing.expiresAtMs) {
+        existing.expiresAtMs = cpExpiresAtMs;
+        changed = true;
+      }
     }
   }
 
