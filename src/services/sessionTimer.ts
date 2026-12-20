@@ -299,6 +299,42 @@ class SessionTimerService {
     }
   }
 
+  private checkAndExpireNow(): boolean {
+    if (this.isOwnerUnlimited() || this.remoteAccessGranted) return false;
+    if (!this.session.hasPaidAccess || this.session.isExpired) return false;
+
+    const now = Date.now();
+    const isWallClockSession =
+      Boolean(this.session.invitedPassCode) ||
+      Boolean(this.session.isTrial) ||
+      (typeof this.session.accessExpiresAtMs === 'number' && this.session.accessExpiresAtMs > 0);
+
+    // Non-trial paid packages may be paused; trial passes & 10-min free trials NEVER pause their wall-clock expiry
+    if (this.session.isPaused && !isWallClockSession) {
+      return false;
+    }
+
+    const remaining = this.getRawRemainingMs(now);
+    if (remaining <= 0) {
+      const wasTrial = Boolean(this.session.isTrial);
+      this.lastExpiredWasTrial = wasTrial;
+      this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
+      if (this.session.invitedPassCode) {
+        this.writeExpiredInvitedPassLock(this.session.invitedPassCode, this.session.packageLabel);
+      }
+      if (wasTrial) {
+        this.recordTrialCooldown(now);
+      }
+      this.session.isExpired = true;
+      this.session.hasPaidAccess = false;
+      this.session.isPaused = false;
+      this.session.pausedAt = undefined;
+      this.saveSession(this.session);
+      return true;
+    }
+    return false;
+  }
+
   private startTicker() {
     if (typeof window === 'undefined') return;
     if (this.timerInterval) clearInterval(this.timerInterval);
@@ -308,30 +344,12 @@ class SessionTimerService {
         this.notify();
         return;
       }
-      // Don't advance expiry if paused
-      if (this.session.isPaused) {
+      if (this.checkAndExpireNow()) {
         this.notify();
         return;
       }
-      const remaining = this.getRemainingMs();
-      if (this.session.hasPaidAccess && remaining <= 0) {
-        const wasTrial = Boolean(this.session.isTrial);
-        this.lastExpiredWasTrial = wasTrial;
-        this.lastExpiredInvitedPassCode = this.session.invitedPassCode || null;
-        if (this.session.invitedPassCode) {
-          this.writeExpiredInvitedPassLock(this.session.invitedPassCode, this.session.packageLabel);
-        }
-        if (wasTrial) {
-          this.recordTrialCooldown(Date.now());
-        }
-        this.session.isExpired = true;
-        this.session.hasPaidAccess = false;
-        this.saveSession(this.session);
-        this.notify();
-      } else {
-        this.syncTrialLifecycle();
-        this.notify();
-      }
+      this.syncTrialLifecycle();
+      this.notify();
     }, 1000);
   }
 
@@ -382,6 +400,27 @@ class SessionTimerService {
     this.notify();
   }
 
+  private getRawRemainingMs(now: number = Date.now()): number {
+    if (typeof this.session.accessExpiresAtMs === 'number' && this.session.accessExpiresAtMs > 0) {
+      return Math.max(0, this.session.accessExpiresAtMs - now);
+    }
+    if (this.session.isTrial) {
+      const trialDeadline = this.readStorageNumber(TRIAL_ACTIVE_UNTIL_KEY);
+      if (trialDeadline > 0) {
+        return Math.max(0, trialDeadline - now);
+      }
+    }
+    const currentPauseMs =
+      this.session.isPaused && this.session.pausedAt
+        ? now - this.session.pausedAt
+        : 0;
+    const totalPaused = (this.session.totalPausedMs || 0) + currentPauseMs;
+    const elapsed = now - this.session.startTime - totalPaused;
+    const totalMinutes = (this.session.maxDurationMinutes || 60) + (this.session.extendedByMinutes || 0);
+    const totalAllowedMs = totalMinutes * 60 * 1000;
+    return Math.max(0, Math.min(totalAllowedMs, totalAllowedMs - elapsed));
+  }
+
   public getRemainingMs(): number {
     if (this.isOwnerUnlimited()) {
       return Number.MAX_SAFE_INTEGER;
@@ -392,18 +431,7 @@ class SessionTimerService {
     if (!this.session.hasPaidAccess) {
       return 0; // 0 ms dersom ubetalt
     }
-    if (typeof this.session.accessExpiresAtMs === 'number' && this.session.accessExpiresAtMs > 0) {
-      return Math.max(0, this.session.accessExpiresAtMs - Date.now());
-    }
-    const currentPauseMs =
-      this.session.isPaused && this.session.pausedAt
-        ? Date.now() - this.session.pausedAt
-        : 0;
-    const totalPaused = (this.session.totalPausedMs || 0) + currentPauseMs;
-    const elapsed = Date.now() - this.session.startTime - totalPaused;
-    const totalMinutes = (this.session.maxDurationMinutes || 60) + (this.session.extendedByMinutes || 0);
-    const totalAllowedMs = totalMinutes * 60 * 1000;
-    return Math.max(0, Math.min(totalAllowedMs, totalAllowedMs - elapsed));
+    return this.getRawRemainingMs();
   }
 
   /**
@@ -418,6 +446,9 @@ class SessionTimerService {
       return false; // Dekket av vertens rombetaling
     }
     if (this.session.isExpired === true) {
+      return true;
+    }
+    if (this.checkAndExpireNow()) {
       return true;
     }
     if (this.session.hasPaidAccess && this.getRemainingMs() <= 0) {
@@ -487,6 +518,14 @@ class SessionTimerService {
 
   public pauseSession() {
     if (this.session.isPaused) return;
+    // Trial passes and 10-min free trials always expire on wall-clock time and cannot be paused
+    if (
+      this.session.isTrial ||
+      this.session.invitedPassCode ||
+      (typeof this.session.accessExpiresAtMs === 'number' && this.session.accessExpiresAtMs > 0)
+    ) {
+      return;
+    }
     this.session.isPaused = true;
     this.session.pausedAt = Date.now();
     this.saveSession(this.session);
@@ -755,17 +794,20 @@ class SessionTimerService {
     if (resolvedDeadline <= 0) return;
 
     const prevDeadline = this.session.accessExpiresAtMs || 0;
-    const significantDiff = Math.abs(prevDeadline - resolvedDeadline) > 3000;
-    if (significantDiff) {
+    const isNowExpired = now >= resolvedDeadline;
+    const significantDiff = Math.abs(prevDeadline - resolvedDeadline) > 1500;
+    if (significantDiff || isNowExpired) {
       this.session.accessExpiresAtMs = resolvedDeadline;
     }
-    if (now >= resolvedDeadline) {
+    if (isNowExpired) {
       this.lastExpiredInvitedPassCode = this.session.invitedPassCode;
       this.writeExpiredInvitedPassLock(this.session.invitedPassCode, this.session.packageLabel);
       this.session.isExpired = true;
       this.session.hasPaidAccess = false;
+      this.session.isPaused = false;
+      this.session.pausedAt = undefined;
     }
-    if (significantDiff || this.session.isExpired) {
+    if (significantDiff || isNowExpired || this.session.isExpired) {
       this.saveSession(this.session);
       this.notify();
     }
@@ -787,6 +829,7 @@ class SessionTimerService {
       hasPaidAccess: false,
       isTrial: false,
       invitedPassCode: cleanCode || undefined,
+      accessExpiresAtMs: Date.now(),
       packageLabel: packageLabel || this.session.packageLabel || 'Utløpt prøvepass',
       isPaused: false,
       totalPausedMs: 0,

@@ -1129,6 +1129,13 @@ class SoundEngine {
         /notallowed|interact|autoplay|gesture/i.test(String(playErr || ''));
       if (isAutoplayBlocked) {
         this.autoplayBlockedSeq = seq;
+        this.emitSpeechNotice({
+          type: 'error',
+          message:
+            lang === 'ti'
+              ? 'ድምጺ ንምኽፋት ኣብ ስክሪን ሓንቲ ግዜ ጠውቑ (Trykk på skjermen for å aktivere lyd)'
+              : 'Trykk på skjermen for å aktivere opplesningslyd.',
+        });
       }
       if (
         !isAutoplayBlocked &&
@@ -1524,7 +1531,7 @@ class SoundEngine {
           }
 
           if (resp.status === 503 && errBody?.code === 'TI_NATIVE_TTS_UNAVAILABLE' && errBody.retryAfterSec) {
-            this.serverTtsCooldownUntil = Date.now() + Math.min(6000, errBody.retryAfterSec * 1000);
+            this.serverTtsCooldownUntil = Date.now() + Math.min(2500, errBody.retryAfterSec * 1000);
           }
           if (resp.status >= 500) {
             this.emitSpeechNotice({
@@ -2072,21 +2079,42 @@ class SoundEngine {
   }
 
   /**
+   * Prefetch a Bingo ball call during the cage spin animation so Tigrinya audio starts instantly on drop.
+   */
+  public prefetchBingoBall(letter: string, number: number) {
+    if (this.isMuted || !this.isSpeechEnabled) return;
+    if (typeof window === 'undefined') return;
+    const currentLang = this.getActiveLanguage();
+    if (currentLang !== 'ti') return;
+    const spokenText = formatBingoBallSpeech(letter, number, currentLang);
+    void this.prefetchServerTtsClip(spokenText, currentLang, 'high');
+  }
+
+  /**
    * Speak ball announcement strictly in the currently selected menu language.
    * Uses full localized number words + exact voice binding (or server TTS) so drawn numbers are NEVER spoken in another language.
    */
-  public speakBall(letter: string, number: number, _affirmation?: string) {
+  public speakBall(letter: string, number: number, _affirmation?: string, forceReplay = false) {
     if (this.isMuted || !this.isSpeechEnabled) return;
     if (typeof window === 'undefined') return;
 
+    this.initCtx();
     const currentLang = this.getActiveLanguage();
     const dedupKey = `${currentLang}:${letter}-${number}`;
     const now = Date.now();
-    if (this.lastSpokenBallKey === dedupKey && now - this.lastSpokenBallAt < 450) {
+    if (!forceReplay && this.lastSpokenBallKey === dedupKey && now - this.lastSpokenBallAt < 450) {
       return;
     }
     this.lastSpokenBallKey = dedupKey;
     this.lastSpokenBallAt = now;
+
+    if (currentLang === 'ti') {
+      // Never let a transient short cooldown swallow a user-initiated Bingo call in Tigrinya
+      if (forceReplay || this.serverTtsCooldownUntil - now <= 4000) {
+        this.serverTtsCooldownUntil = 0;
+      }
+      this.warmServerTts('ti', 'bingo');
+    }
 
     const spokenText = formatBingoBallSpeech(letter, number, currentLang);
     this.dispatchSpeech(spokenText, currentLang, { rate: Math.min(this.speechRate, 1.02), pitch: 1.04 });

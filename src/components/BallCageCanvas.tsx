@@ -222,6 +222,10 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
     const chosen = uncalledRef.current[randomIndex];
     state.exitBall = chosen;
 
+    // Unlock audio immediately on user gesture and prefetch Tigrinya TTS during the 1s spin
+    sounds.unlockAudio();
+    sounds.prefetchBingoBall(chosen.letter, chosen.number);
+
     // Give tumbling balls extra push
     ballsRef.current.forEach((b) => {
       b.vx += (Math.random() - 0.5) * 12;
@@ -677,18 +681,21 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
     };
   }, [currentBall, canDraw, ui]);
 
+  const autoCallIntervalMs = lang === 'ti' ? 8500 : 5000;
+  const autoCallSecLabel = lang === 'ti' ? '8s' : '5s';
+
   // Handle auto caller interval
   useEffect(() => {
     let timer: NodeJS.Timeout | null = null;
     if (canDraw && isAutoCalling && uncalledBalls.length > 0) {
       timer = setInterval(() => {
         drawNextBall();
-      }, 5000);
+      }, autoCallIntervalMs);
     }
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [canDraw, isAutoCalling, uncalledBalls.length]);
+  }, [canDraw, isAutoCalling, uncalledBalls.length, autoCallIntervalMs]);
 
   const isCompact = effectiveSize === 'compact';
   const isTv = effectiveSize === 'tv';
@@ -824,9 +831,22 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
                 >
                   &ldquo;{txPrompt(currentBall.affirmation)}&rdquo;
                 </span>
-                <span className={`text-amber-100/75 font-mono mt-0.5 block ${isTv ? 'text-xs' : 'text-[10px]'}`}>
-                  #{calledBalls.length}/75 ({currentBall.letter}-{currentBall.number})
-                </span>
+                <div className="flex items-center justify-center gap-1.5 mt-0.5 flex-wrap">
+                  <span className={`text-amber-100/75 font-mono ${isTv ? 'text-xs' : 'text-[10px]'}`}>
+                    #{calledBalls.length}/75 ({currentBall.letter}-{currentBall.number})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.unlockAudio();
+                      sounds.speakBall(currentBall.letter, currentBall.number, currentBall.affirmation, true);
+                    }}
+                    className="px-1.5 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-400/35 border border-amber-400/40 text-amber-200 text-[10px] font-bold cursor-pointer active:scale-95 transition-all"
+                    title={lang === 'ti' ? 'ድምጺ ዳግም ስምዑ' : 'Les opp kulen på nytt'}
+                  >
+                    🔊
+                  </button>
+                </div>
               </div>
 
               {/* Recent History Tray */}
@@ -931,7 +951,7 @@ export const BallCageCanvas: React.FC<BallCageCanvasProps> = ({
                 : 'bg-amber-950/60 border-amber-500/30 text-amber-200 hover:bg-amber-900/40'
             }`}
           >
-            {isAutoCalling ? `${ui.autoOnBtn} (5s)` : `${ui.autoOffBtn} (5s)`}
+            {isAutoCalling ? `${ui.autoOnBtn} (${autoCallSecLabel})` : `${ui.autoOffBtn} (${autoCallSecLabel})`}
           </button>
 
           {/* Pause/Resume button */}

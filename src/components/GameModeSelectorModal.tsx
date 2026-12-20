@@ -10,6 +10,7 @@ import { authService } from '../services/authService';
 import { useTranslation } from '../services/i18n';
 import { getBingoUiTexts } from '../services/bingoUiI18n';
 import { getTitleScreenTexts } from '../services/titleScreenI18n';
+import { screenModeService, ScreenDeviceMode } from '../services/screenMode';
 
 interface GameModeSelectorModalProps {
   isOpen: boolean;
@@ -52,6 +53,7 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
   const ui = getBingoUiTexts(lang);
   const ts = getTitleScreenTexts(lang);
   const [sessionRemaining, setSessionRemaining] = useState<string>(() => sessionTimer.getFormattedRemaining());
+  const [screenDevice, setScreenDevice] = useState<ScreenDeviceMode>(() => screenModeService.getMode());
   const currentUser = authService.getCurrentUser();
   const isOwner = authService.isOwnerAuthenticated();
 
@@ -59,14 +61,22 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
     const unsub = sessionTimer.subscribe(() => {
       setSessionRemaining(sessionTimer.getFormattedRemaining());
     });
-    return () => unsub();
+    const unsubScreen = screenModeService.subscribe(() => {
+      setScreenDevice(screenModeService.getMode());
+    });
+    return () => {
+      unsub();
+      unsubScreen();
+    };
   }, []);
 
   if (!isOpen) return null;
 
+  const isBigScreen = screenDevice === 'big_screen';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md overflow-y-auto animate-fadeIn">
-      <div className="relative w-full max-w-5xl bg-gradient-to-b from-[#1b1109] via-[#120a05] to-[#0a0502] border-2 border-amber-400 rounded-3xl shadow-2xl overflow-hidden flex flex-col text-amber-50 my-auto max-h-[94vh]">
+      <div className={`relative w-full ${isBigScreen ? 'max-w-[94vw]' : 'max-w-5xl'} bg-gradient-to-b from-[#1b1109] via-[#120a05] to-[#0a0502] border-2 border-amber-400 rounded-3xl shadow-2xl overflow-hidden flex flex-col text-amber-50 my-auto max-h-[94vh]`}>
         
         {/* Header */}
         <div className="bg-gradient-to-r from-[#2a170b] via-[#1c0f06] to-[#2a170b] p-4 sm:p-5 border-b border-amber-500/30 flex items-center justify-between gap-3 shadow-md">
@@ -127,7 +137,7 @@ export const GameModeSelectorModal: React.FC<GameModeSelectorModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className={`grid grid-cols-1 lg:grid-cols-2 ${isBigScreen ? 'xl:grid-cols-3' : ''} gap-3`}>
             
             {/* 1. STORSKJERM BINGO */}
             <div className="p-4 rounded-2xl bg-gradient-to-r from-[#241508] to-black/80 border-2 border-amber-500/50 hover:border-amber-400 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg group">

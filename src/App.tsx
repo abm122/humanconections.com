@@ -36,6 +36,7 @@ import {
   InvitedPassPromptData,
 } from './components/InvitedPassWelcomeModal';
 import { freePassService, isPlaceholderOrganizerName } from './services/freePassService';
+import { screenModeService, ScreenDeviceMode } from './services/screenMode';
 import { BroadcastModal } from './components/BroadcastModal';
 import { ParticipantsModal } from './components/ParticipantsModal';
 import { GoldenCoinLogo } from './components/GoldenCoinLogo';
@@ -391,16 +392,9 @@ export default function App() {
   const [viewAllCards, setViewAllCards] = useState<boolean>(true);
   const [scrambleTrigger, setScrambleTrigger] = useState<number>(0);
   const [bannedNotice, setBannedNotice] = useState<string | null>(null);
-  const detectPlayDeviceFromWidth = (): 'mobile' | 'desktop' | 'big_screen' => {
-    if (typeof window === 'undefined') return 'desktop';
-    if (window.innerWidth < 768) return 'mobile';
-    if (window.innerWidth >= 1600) return 'big_screen';
-    return 'desktop';
-  };
-  const userPickedPlayScreenRef = useRef<boolean>(false);
-  const [screenDevice, setScreenDevice] = useState<'mobile' | 'desktop' | 'big_screen'>(() =>
-    detectPlayDeviceFromWidth()
-  );
+  const [screenDevice, setScreenDevice] = useState<ScreenDeviceMode>(() => screenModeService.getMode());
+  const [isAutoScreen, setIsAutoScreen] = useState<boolean>(() => screenModeService.isAuto());
+  const [isFullscreenActive, setIsFullscreenActive] = useState<boolean>(() => screenModeService.isFullscreen());
   const [mobileShowBlender, setMobileShowBlender] = useState<boolean>(true);
   const [isPlayToolsOpen, setIsPlayToolsOpen] = useState<boolean>(false);
   const playToolsRef = useRef<HTMLDivElement | null>(null);
@@ -685,8 +679,7 @@ export default function App() {
       return;
     }
 
-    userPickedPlayScreenRef.current = true;
-    setScreenDevice('big_screen');
+    screenModeService.setMode('big_screen');
     setIsAudienceOpen(true);
   };
   const [winnerModalTask, setWinnerModalTask] = useState<{
@@ -1100,7 +1093,11 @@ export default function App() {
       }
 
       // Automatisk utlogging når betalt/prøve pakketid har løpt ut til 00:00:00
-      if (redeemingProvePassRef.current || invitedPassPromptActiveRef.current) {
+      if (
+        (redeemingProvePassRef.current || invitedPassPromptActiveRef.current) &&
+        !sessionTimer.getActiveInvitedPassCode() &&
+        !sessionTimer.getInvitedPassCode()
+      ) {
         return;
       }
       if (sessionTimer.hasTimedOut()) {
@@ -1136,6 +1133,9 @@ export default function App() {
           setIsBroadcastOpen(false);
           setIsParticipantsOpen(false);
           setIsVippsModalOpen(false);
+          setInvitedPassPrompt(null);
+          redeemingProvePassRef.current = false;
+          invitedPassPromptActiveRef.current = false;
           setScreen('TITLE');
           setIsEventTimeoutOpen(true);
         }
@@ -1418,10 +1418,14 @@ export default function App() {
       }
     };
 
-    const handleResize = () => {
-      if (!userPickedPlayScreenRef.current) {
-        setScreenDevice(detectPlayDeviceFromWidth());
-      }
+    const syncScreenState = () => {
+      setScreenDevice(screenModeService.getMode());
+      setIsAutoScreen(screenModeService.isAuto());
+      setIsFullscreenActive(screenModeService.isFullscreen());
+    };
+    const unsubScreenMode = screenModeService.subscribe(syncScreenState);
+    const handleFullscreenSync = () => {
+      setIsFullscreenActive(screenModeService.isFullscreen());
     };
     const handleClickOutsideTools = (e: MouseEvent) => {
       if (playToolsRef.current && !playToolsRef.current.contains(e.target as Node)) {
@@ -1436,8 +1440,8 @@ export default function App() {
     };
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('resize', handleResize);
-      window.addEventListener('orientationchange', handleResize);
+      document.addEventListener('fullscreenchange', handleFullscreenSync);
+      document.addEventListener('webkitfullscreenchange', handleFullscreenSync as EventListener);
       document.addEventListener('mousedown', handleClickOutsideTools);
       window.addEventListener('keydown', handleGlobalSecretKey);
       const urlParams = new URLSearchParams(window.location.search);
@@ -1813,9 +1817,10 @@ export default function App() {
       if (liveShoutTimerRef.current) {
         window.clearTimeout(liveShoutTimerRef.current);
       }
+      unsubScreenMode();
       if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', handleResize);
-        window.removeEventListener('orientationchange', handleResize);
+        document.removeEventListener('fullscreenchange', handleFullscreenSync);
+        document.removeEventListener('webkitfullscreenchange', handleFullscreenSync as EventListener);
         document.removeEventListener('mousedown', handleClickOutsideTools);
         window.removeEventListener('keydown', handleGlobalSecretKey);
       }
@@ -1845,7 +1850,7 @@ export default function App() {
     void checkActivePass();
     const intervalId = window.setInterval(() => {
       void checkActivePass();
-    }, 15000);
+    }, 10000);
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         void checkActivePass();
@@ -2089,7 +2094,7 @@ export default function App() {
     }
 
     if (targetScreenDevice) {
-      setScreenDevice(targetScreenDevice);
+      screenModeService.setMode(targetScreenDevice);
       if (targetScreenDevice === 'big_screen') {
         setIsAudienceOpen(true);
       }
@@ -2626,8 +2631,7 @@ export default function App() {
     setBingoProgressionBanner(null);
     setPlayers([]);
     setActivePlayerIndex(0);
-    userPickedPlayScreenRef.current = false;
-    setScreenDevice(detectPlayDeviceFromWidth());
+    screenModeService.setMode('auto');
     setScreen('TITLE');
   };
 
@@ -2870,13 +2874,12 @@ export default function App() {
           screenDevice === 'mobile'
             ? 'max-w-lg'
             : screenDevice === 'big_screen'
-            ? 'max-w-[1880px]'
+            ? 'max-w-[96vw]'
             : 'max-w-[1520px]';
 
-        const selectPlayScreenPreset = (preset: 'mobile' | 'desktop' | 'big_screen') => {
+        const selectPlayScreenPreset = (preset: ScreenDeviceMode | 'auto') => {
           sounds.playClick();
-          userPickedPlayScreenRef.current = true;
-          setScreenDevice(preset);
+          screenModeService.setMode(preset);
         };
 
         const eligibleBingoClaim = getEligibleBingoClaimForPlayer(
@@ -2942,8 +2945,7 @@ export default function App() {
               <button
                 onClick={() => {
                   sounds.playClick();
-                  userPickedPlayScreenRef.current = false;
-                  setScreenDevice(detectPlayDeviceFromWidth());
+                  screenModeService.setMode('auto');
                   setScreen('TITLE');
                 }}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/60 hover:bg-black/80 border border-amber-500/40 text-amber-200 text-xs font-bold transition-all cursor-pointer shadow whitespace-nowrap"
@@ -3096,29 +3098,75 @@ export default function App() {
                 </button>
 
                 {isPlayScreenMenuOpen && (
-                  <div className="absolute left-0 mt-1.5 w-52 rounded-2xl bg-[#181009] border border-amber-400/50 shadow-2xl p-1.5 z-50 space-y-1 text-left">
+                  <div className="absolute left-0 mt-1.5 w-60 rounded-2xl bg-[#181009] border border-amber-400/50 shadow-2xl p-1.5 z-50 space-y-1 text-left">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectPlayScreenPreset('auto');
+                        setIsPlayScreenMenuOpen(false);
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl text-left text-xs transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                        isAutoScreen
+                          ? 'bg-emerald-400 text-slate-950 font-black'
+                          : 'text-emerald-200 hover:bg-emerald-500/20 font-semibold'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="text-base">✨</span>
+                        <span className="truncate">
+                          Auto (
+                          {screenDevice === 'mobile'
+                            ? ui.mobile
+                            : screenDevice === 'big_screen'
+                            ? ui.tvProjector
+                            : ui.pc}
+                          )
+                        </span>
+                      </span>
+                      {isAutoScreen && <span>✓</span>}
+                    </button>
+                    <div className="h-px bg-amber-500/20 my-1" />
                     {[
                       { id: 'mobile' as const, icon: '📱', label: ts.screenMobile },
                       { id: 'desktop' as const, icon: '💻', label: ts.screenDesktop },
                       { id: 'big_screen' as const, icon: '📺', label: ts.screenBigScreen },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          selectPlayScreenPreset(opt.id);
-                          setIsPlayScreenMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-2 rounded-xl text-left text-xs transition-all flex items-center gap-2.5 cursor-pointer ${
-                          screenDevice === opt.id
-                            ? 'bg-amber-400 text-slate-950 font-black'
-                            : 'text-amber-100 hover:bg-amber-500/20 font-semibold'
-                        }`}
-                      >
-                        <span className="text-base">{opt.icon}</span>
-                        <div className="min-w-0 leading-tight">{opt.label}</div>
-                      </button>
-                    ))}
+                    ].map((opt) => {
+                      const isActive = !isAutoScreen && screenDevice === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            selectPlayScreenPreset(opt.id);
+                            setIsPlayScreenMenuOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-left text-xs transition-all flex items-center justify-between gap-2.5 cursor-pointer ${
+                            isActive
+                              ? 'bg-amber-400 text-slate-950 font-black'
+                              : 'text-amber-100 hover:bg-amber-500/20 font-semibold'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="text-base">{opt.icon}</span>
+                            <div className="min-w-0 leading-tight">{opt.label}</div>
+                          </span>
+                          {isActive && <span>✓</span>}
+                        </button>
+                      );
+                    })}
+                    <div className="h-px bg-amber-500/20 my-1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playClick();
+                        void screenModeService.toggleFullscreen();
+                        setIsPlayScreenMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-left text-xs transition-all flex items-center gap-2.5 cursor-pointer text-sky-200 hover:bg-sky-500/20 font-bold"
+                    >
+                      <span className="text-base">{isFullscreenActive ? '✕' : '⛶'}</span>
+                      <span>{isFullscreenActive ? 'Avslutt fullskjerm' : 'Fullskjerm (Prosjektor)'}</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -4497,8 +4545,7 @@ export default function App() {
               <button
                 onClick={() => {
                   sounds.playClick();
-                  userPickedPlayScreenRef.current = false;
-                  setScreenDevice(detectPlayDeviceFromWidth());
+                  screenModeService.setMode('auto');
                   setScreen('TITLE');
                 }}
                 className="w-full py-2 text-xs text-amber-400/70 hover:text-amber-200 cursor-pointer transition-colors"
@@ -4602,8 +4649,7 @@ export default function App() {
         isOpen={isAudienceOpen}
         onClose={() => {
           setIsAudienceOpen(false);
-          userPickedPlayScreenRef.current = false;
-          setScreenDevice(detectPlayDeviceFromWidth());
+          screenModeService.setMode('auto');
         }}
         calledBalls={calledBalls}
         uncalledBalls={uncalledBalls}
@@ -4669,7 +4715,7 @@ export default function App() {
         onAgitateMix={() => handleTriggerAgitateMix(1.3)}
         onResetRound={handleResetGame}
         onSwitchScreenDevice={(dev) => {
-          setScreenDevice(dev);
+          screenModeService.setMode(dev);
           if (dev === 'big_screen') handleOpenAudience();
         }}
         onBanPlayer={handleBanPlayer}
@@ -4744,6 +4790,11 @@ export default function App() {
         onClose={() => {
           setIsEventTimeoutOpen(false);
           if (sessionTimer.hasTimedOut()) {
+            if (sessionTimer.wasLastExpiredInvitedPass()) {
+              setPaymentRequiredBanner(
+                'Prøvetiden for denne delte lenken er utløpt. Logg inn og kjøp en spilletidspakke for å fortsette.'
+              );
+            }
             sessionTimer.resetToUnpaid();
           }
         }}
@@ -4859,7 +4910,7 @@ export default function App() {
           const p = pendingGameStart;
           setPendingGameStart(null);
           if (screen === 'PLAYING' && players.length > 0 && (calledBalls.length > 0 || uncalledBalls.length > 0)) {
-            setScreenDevice('big_screen');
+            screenModeService.setMode('big_screen');
             setIsAudienceOpen(true);
           } else {
             handleStartGame(
@@ -4967,7 +5018,7 @@ export default function App() {
           const p = pendingGameStart;
           setPendingGameStart(null);
           if (screen === 'PLAYING' && players.length > 0 && (calledBalls.length > 0 || uncalledBalls.length > 0)) {
-            setScreenDevice('desktop');
+            screenModeService.setMode('desktop');
           } else {
             handleStartGame(
               p?.chosenMode || mode,

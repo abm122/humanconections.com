@@ -1,6 +1,9 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import {screenModeService} from './services/screenMode';
+
+screenModeService.init();
 
 // Prevent third-party browser extensions (e.g. MetaMask inpage.js) from triggering app error overlays
 if (typeof window !== 'undefined') {

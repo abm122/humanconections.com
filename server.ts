@@ -6357,6 +6357,15 @@ function getEffectiveAccessExpiryMs(pass: ServerFreePassRecord, deviceId?: strin
   if (deviceId && pass.deviceExpiries && typeof pass.deviceExpiries[deviceId] === 'number') {
     return pass.deviceExpiries[deviceId];
   }
+  if (pass.deviceExpiries && usedCount >= maxUses) {
+    const allExpiries = Object.values(pass.deviceExpiries).filter((v): v is number => typeof v === 'number' && v > 0);
+    if (allExpiries.length > 0 && Math.max(...allExpiries) <= Date.now()) {
+      return Math.max(...allExpiries);
+    }
+  }
+  if (typeof pass.accessExpiresAtMs === 'number' && pass.accessExpiresAtMs > 0) {
+    return pass.accessExpiresAtMs;
+  }
   return undefined;
 }
 
@@ -8146,11 +8155,16 @@ async function synthesizeTigrinyaWithGemini(
       }
     }
 
+    // Immediately stitch cached native Eritrean Tigrinya WAV word tokens (e.g. Bingo numbers/letters)
+    // before waiting on daily-limited 3.8 TTS quotas.
+    const stitchedAfterLive = tryStitchTokens();
+    if (stitchedAfterLive) return stitchedAfterLive;
+
     const modelsToTry: Array<'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'> = [];
     if (Date.now() >= ttsFlashCooldownUntil) modelsToTry.push('gemini-3.8-flash-tts');
     if (Date.now() >= ttsLiteCooldownUntil) modelsToTry.push('gemini-3.8-flash-lite-tts');
 
-    // If Live failed and both 3.8 TTS models are temporarily in cooldown, immediately stitch cached native tokens if possible
+    // If Live failed and both 3.8 TTS models are temporarily in cooldown, stop cleanly
     if (modelsToTry.length === 0) {
       const stitchedNow = tryStitchTokens();
       if (stitchedNow) return stitchedNow;
@@ -8264,9 +8278,9 @@ async function runTigrinyaCoreWarmup(): Promise<void> {
       if (ttsAudioCache.get(key) || readTtsDiskCache('ti', key)) {
         continue;
       }
-      // Pause background warmup whenever a live TTS call happened in the last 20 seconds
-      while (Date.now() - lastLiveTtsRequestAt < 20000) {
-        await sleepMs(3000);
+      // Pause background warmup whenever a live TTS call happened recently or is queued
+      while (ttsLiveHighQueue.length > 0 || Date.now() - lastLiveTtsRequestAt < 12000) {
+        await sleepMs(1500);
       }
       const earliestWait = Math.max(
         0,

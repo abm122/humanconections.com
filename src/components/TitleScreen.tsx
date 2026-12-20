@@ -28,6 +28,7 @@ import { sessionTimer } from '../services/sessionTimer';
 import { monetization, OwnerMonetizationSettings } from '../services/monetization';
 import { remoteBingo } from '../services/remoteBingo';
 import { quizService } from '../services/quizService';
+import { screenModeService, ScreenDeviceMode } from '../services/screenMode';
 
 interface TitleScreenProps {
   onStartGame: (
@@ -138,16 +139,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [cardDisplayMode, setCardDisplayMode] = useState<CardDisplayMode>(
     initialDefaults.defaultCardDisplayMode || 'both'
   );
-  const detectDeviceFromWidth = (): 'mobile' | 'desktop' | 'big_screen' => {
-    if (typeof window === 'undefined') return 'desktop';
-    if (window.innerWidth < 768) return 'mobile';
-    if (window.innerWidth >= 1600) return 'big_screen';
-    return 'desktop';
-  };
-  const userPickedScreenRef = useRef<boolean>(false);
-  const [screenDevice, setScreenDevice] = useState<'mobile' | 'desktop' | 'big_screen'>(() =>
-    detectDeviceFromWidth()
-  );
+  const [screenDevice, setScreenDevice] = useState<ScreenDeviceMode>(() => screenModeService.getMode());
+  const [isAutoScreen, setIsAutoScreen] = useState<boolean>(() => screenModeService.isAuto());
+  const [isFullscreenActive, setIsFullscreenActive] = useState<boolean>(() => screenModeService.isFullscreen());
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
   const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const [isQuizMenuOpen, setIsQuizMenuOpen] = useState<boolean>(false);
@@ -342,9 +336,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         setSelectedMode(d.defaultMode || 'ALL_IN_ONE');
         setCardDisplayMode(d.defaultCardDisplayMode || 'both');
         setNumCardsPerPlayer(d.defaultCardsPerPlayer || 1);
-        if (!userPickedScreenRef.current) {
-          setScreenDevice(detectDeviceFromWidth());
-        }
         if (nextProfile.categoryOrder && nextProfile.categoryOrder.length > 0) {
           setSelectedTheme(nextProfile.categoryOrder[0]);
         }
@@ -381,10 +372,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   }, [isOwnerEditMode]);
 
   useEffect(() => {
-    const handleResize = () => {
-      if (!userPickedScreenRef.current) {
-        setScreenDevice(detectDeviceFromWidth());
-      }
+    const syncScreenState = () => {
+      setScreenDevice(screenModeService.getMode());
+      setIsAutoScreen(screenModeService.isAuto());
+      setIsFullscreenActive(screenModeService.isFullscreen());
+    };
+    const unsubScreen = screenModeService.subscribe(syncScreenState);
+    const handleFullscreenSync = () => {
+      setIsFullscreenActive(screenModeService.isFullscreen());
     };
     const handleClickOutside = (e: MouseEvent) => {
       if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
@@ -397,12 +392,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         setIsScreenMenuOpen(false);
       }
     };
-    window.addEventListener('resize', handleResize);
-    window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleFullscreenSync);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenSync as EventListener);
     document.addEventListener('mousedown', handleClickOutside);
     return () => {
-      window.removeEventListener('resize', handleResize);
-      window.removeEventListener('orientationchange', handleResize);
+      unsubScreen();
+      document.removeEventListener('fullscreenchange', handleFullscreenSync);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenSync as EventListener);
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, []);
@@ -767,14 +763,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     screenDevice === 'mobile'
       ? 'max-w-lg'
       : screenDevice === 'big_screen'
-      ? 'max-w-[1880px]'
+      ? 'max-w-[96vw]'
       : 'max-w-[1520px]';
 
-  const selectScreenPreset = (preset: 'mobile' | 'desktop' | 'big_screen') => {
+  const selectScreenPreset = (preset: ScreenDeviceMode | 'auto') => {
     sounds.playClick();
-    userPickedScreenRef.current = true;
-    if (!isOwnerEditMode) userEditedSetupRef.current = true;
-    setScreenDevice(preset);
+    if (!isOwnerEditMode && preset !== 'auto') userEditedSetupRef.current = true;
+    screenModeService.setMode(preset);
   };
 
   return (
@@ -1080,32 +1075,77 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
 
             {isScreenMenuOpen && (
-              <div className="absolute right-0 mt-2 w-52 rounded-2xl bg-[#181009] border border-amber-400/50 shadow-2xl p-2 z-50 space-y-1 text-left">
+              <div className="absolute right-0 mt-2 w-60 rounded-2xl bg-[#181009] border border-amber-400/50 shadow-2xl p-2 z-50 space-y-1 text-left">
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectScreenPreset('auto');
+                    setIsScreenMenuOpen(false);
+                  }}
+                  className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
+                    isAutoScreen
+                      ? 'bg-emerald-400 text-slate-950 font-black'
+                      : 'text-emerald-200 hover:bg-emerald-500/20'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span>✨</span>
+                    <span className="truncate">
+                      Auto (
+                      {screenDevice === 'mobile'
+                        ? ts.screenMobileShort
+                        : screenDevice === 'big_screen'
+                        ? ts.screenBigScreenShort
+                        : ts.screenDesktopShort}
+                      )
+                    </span>
+                  </span>
+                  {isAutoScreen && <span>✓</span>}
+                </button>
+                <div className="h-px bg-amber-500/20 my-1" />
                 {([
                   { id: 'mobile', icon: '📱', label: ts.screenMobile.replace(/^📱\s*/, '') },
                   { id: 'desktop', icon: '💻', label: ts.screenDesktop.replace(/^💻\s*/, '') },
                   { id: 'big_screen', icon: '📺', label: ts.screenBigScreen.replace(/^📺\s*/, '') },
-                ] as const).map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => {
-                      selectScreenPreset(d.id);
-                      setIsScreenMenuOpen(false);
-                    }}
-                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
-                      screenDevice === d.id
-                        ? 'bg-amber-400 text-slate-950 font-black'
-                        : 'text-amber-100 hover:bg-amber-500/20'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span>{d.icon}</span>
-                      <span>{d.label}</span>
-                    </span>
-                    {screenDevice === d.id && <span>✓</span>}
-                  </button>
-                ))}
+                ] as const).map((d) => {
+                  const isActive = !isAutoScreen && screenDevice === d.id;
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => {
+                        selectScreenPreset(d.id);
+                        setIsScreenMenuOpen(false);
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-400 text-slate-950 font-black'
+                          : 'text-amber-100 hover:bg-amber-500/20'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>{d.icon}</span>
+                        <span>{d.label}</span>
+                      </span>
+                      {isActive && <span>✓</span>}
+                    </button>
+                  );
+                })}
+                <div className="h-px bg-amber-500/20 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playClick();
+                    void screenModeService.toggleFullscreen();
+                    setIsScreenMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer text-sky-200 hover:bg-sky-500/20"
+                >
+                  <span className="flex items-center gap-2">
+                    <span>{isFullscreenActive ? '✕' : '⛶'}</span>
+                    <span>{isFullscreenActive ? 'Avslutt fullskjerm' : 'Fullskjerm (Prosjektor)'}</span>
+                  </span>
+                </button>
               </div>
             )}
           </div>

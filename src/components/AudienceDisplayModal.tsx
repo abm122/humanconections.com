@@ -736,7 +736,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
       </header>
 
       {/* Fullbrett Bingo Claim Celebration Banner + Join Notice + Audience Roster Bar */}
-      <div className="max-w-[1880px] mx-auto w-full mt-3 space-y-2.5">
+      <div className="max-w-[96vw] mx-auto w-full mt-3 space-y-2.5">
         {storskjermJoinNotice && (
           <div className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500/30 via-teal-500/25 to-cyan-500/25 border border-emerald-400 text-emerald-100 text-xs sm:text-sm font-black flex items-center justify-between gap-2 shadow-lg">
             <span>{storskjermJoinNotice}</span>
@@ -935,7 +935,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
         const effectiveRoomCode = musicSnap.roomCode || hostCode || '';
 
         return (
-          <div className="flex-1 max-w-[1880px] mx-auto w-full py-4 flex flex-col lg:flex-row items-start gap-5">
+          <div className="flex-1 max-w-[96vw] mx-auto w-full py-4 flex flex-col lg:flex-row items-start gap-5">
             {/* LEFT COLUMN: Host Song Console, Spotify Clips, Clip Timer & Video/Hall Guide */}
             <aside className="w-full lg:w-[440px] xl:w-[470px] shrink-0 space-y-3.5">
               {/* Video Call & 50+ Hall Setup Card */}
@@ -1693,7 +1693,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 0: MULTIPLAYER RIL ON BIG SCREEN — Floating Left Trommel Sidebar + Scrolling Player Cards */}
       {viewOption === 'multiplayer_ril' && (
-        <div className="flex-1 max-w-[1880px] mx-auto w-full py-4 flex flex-col lg:flex-row items-start gap-5 lg:gap-6">
+        <div className="flex-1 max-w-[96vw] mx-auto w-full py-4 flex flex-col lg:flex-row items-start gap-5 lg:gap-6">
           {/* Left Floating Trommel Rail: Generous width so TV & Projector show a large tumbler */}
           <aside className="w-full lg:w-[440px] xl:w-[540px] 2xl:w-[600px] shrink-0 lg:sticky lg:top-3 self-start lg:max-h-[calc(100dvh-1.5rem)] lg:overflow-y-auto no-scrollbar space-y-3 z-20">
             {showBlender ? (
@@ -2045,7 +2045,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 1: SPLIT SHOW (Big Current Ball + Master Flashboard + Recent Stories) */}
       {viewOption === 'split_show' && (
-        <div className="flex-1 max-w-[1880px] mx-auto w-full py-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="flex-1 max-w-[96vw] mx-auto w-full py-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column: Sticky 3D Drum Blender Cage & Host Draw Action */}
           <div className="lg:col-span-5 lg:sticky lg:top-3 self-start lg:max-h-[calc(100dvh-1.5rem)] lg:overflow-y-auto no-scrollbar flex flex-col items-center gap-3 z-20">
             {/* 3D Ball Cage Tumbler Drum */}
@@ -2168,7 +2168,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 2: FULL FLASHBOARD ONLY (Huge numbers for high visibility) */}
       {viewOption === 'flashboard' && (
-        <div className="flex-1 max-w-[1880px] mx-auto w-full py-5 flex flex-col justify-center">
+        <div className="flex-1 max-w-[96vw] mx-auto w-full py-5 flex flex-col justify-center">
           <div className="p-4 sm:p-10 rounded-3xl bg-amber-950/40 border-2 border-amber-400/40 shadow-2xl overflow-x-auto">
             <div className="flex items-center justify-between mb-6 pb-4 border-b border-amber-500/20">
               <div>
@@ -2260,7 +2260,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 3: JOY STORIES STREAM */}
       {viewOption === 'stories' && (
-        <div className="flex-1 max-w-[1880px] mx-auto w-full py-5">
+        <div className="flex-1 max-w-[96vw] mx-auto w-full py-5">
           <div className="p-6 rounded-3xl bg-amber-950/40 border border-amber-500/30">
             <h2 className="font-display text-2xl font-bold text-amber-200 mb-1">
               {ax.storiesTitle}
@@ -2299,7 +2299,7 @@ export const AudienceDisplayModal: React.FC<AudienceDisplayModalProps> = ({
 
       {/* VIEW OPTION 4: AUDIENCE LEADERBOARD & WINNERS STAND */}
       {viewOption === 'leaderboard' && (
-        <div className="flex-1 max-w-[1600px] mx-auto w-full py-5">
+        <div className="flex-1 max-w-[96vw] mx-auto w-full py-5">
           <div className="p-6 sm:p-8 rounded-3xl bg-amber-950/40 border border-amber-500/30">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
               <div>

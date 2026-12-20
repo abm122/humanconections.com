@@ -1,6 +1,19 @@
 @import "tailwindcss";
 
 @layer base {
+  html[data-screen-mode="mobile"] {
+    font-size: 15px;
+  }
+
+  html[data-screen-mode="desktop"] {
+    font-size: 16px;
+  }
+
+  html[data-screen-mode="big_screen"] {
+    /* Smooth projector/TV scaling: crisp & large on 1280px, 1536px (125% 1080p), 1920px, and 4K */
+    font-size: clamp(18px, 1.18vw, 23px);
+  }
+
   html,
   body {
     max-width: 100%;

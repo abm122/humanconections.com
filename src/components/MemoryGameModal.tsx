@@ -412,7 +412,7 @@ export const MemoryGameModal: React.FC<MemoryGameModalProps> = ({
       className="fixed inset-0 z-50 flex flex-col bg-[#0e1526] text-slate-100 overflow-y-auto overflow-x-clip"
     >
       {/* Unified Top Bar: Zero empty gaps, responsive across Mobile, PC, TV & Projector */}
-      <header className="w-full max-w-[1880px] mx-auto px-3 sm:px-6 py-3 border-b border-slate-700/70 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 shrink-0 bg-[#0b1120]/95">
+      <header className="w-full max-w-[96vw] mx-auto px-3 sm:px-6 py-3 border-b border-slate-700/70 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 shrink-0 bg-[#0b1120]/95">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 flex items-center justify-center text-xl sm:text-2xl font-black shadow-lg shrink-0">
             🧩
@@ -533,7 +533,7 @@ export const MemoryGameModal: React.FC<MemoryGameModalProps> = ({
       </header>
 
       {/* Main Content: Fluid responsive split across Mobile, PC & Storskjerm */}
-      <main className="flex-1 w-full max-w-[1880px] mx-auto p-3 sm:p-5 lg:p-6 flex flex-col lg:flex-row items-start gap-5">
+      <main className="flex-1 w-full max-w-[96vw] mx-auto p-3 sm:p-5 lg:p-6 flex flex-col lg:flex-row items-start gap-5">
         {/* LEFT COLUMN: Poengviser (Team Scoreboard) & Host Config */}
         <aside className="w-full lg:w-[360px] xl:w-[395px] shrink-0 space-y-4">
           <section className="p-4 rounded-2xl bg-[#151e34] border border-slate-700/80 shadow-xl space-y-3">

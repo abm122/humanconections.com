@@ -879,13 +879,13 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
 
   useEffect(() => {
     const rawQ = quizSnapshot?.currentQuestion || null;
+    if (activeGame !== 'quiz' || quizSnapshot?.phase !== 'question' || !rawQ) {
+      return;
+    }
     const autoReadMode = quizSnapshot?.autoReadMode || 'host_only';
     if (autoReadMode === 'off') {
       lastTvQuizSpeechKeyRef.current = '';
       sounds.cancelSpeech();
-      return;
-    }
-    if (activeGame !== 'quiz' || quizSnapshot?.phase !== 'question' || !rawQ) {
       return;
     }
     const isTigrinya = quizSnapshot?.edition === 'tigrinya_kids' || rawQ.id.startsWith('tk-');
@@ -1231,7 +1231,7 @@ export const TvProjectorScreen: React.FC<TvProjectorScreenProps> = ({
 
       {/* BINGO STORSKJERM / TV MODE */}
       {activeGame === 'bingo' && (
-        <main className="flex-1 max-w-[1880px] mx-auto w-full py-4 space-y-5">
+        <main className="flex-1 max-w-[96vw] mx-auto w-full py-4 space-y-5">
           {(liveRowAlert || (bingoTvState?.lastRowAlert && Date.now() - bingoTvState.lastRowAlert.timestamp < 9000)) && (() => {
             const alert = liveRowAlert || bingoTvState!.lastRowAlert!;
             return (
