@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Player, BingoTheme } from '../types/bingo';
 import { ownerControl, OwnerProfile, SystemAnnouncement, BannedParticipant } from '../services/ownerControl';
 import { monetization, OwnerMonetizationSettings, PayoutRecord } from '../services/monetization';
@@ -46,6 +46,9 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   calledBallsCount = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<TabType>('dashboard');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const navScrollRef = useRef<HTMLDivElement | null>(null);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const [profile, setProfile] = useState<OwnerProfile>(ownerControl.getProfile());
   const [monetizationSettings, setMonetizationSettings] = useState<OwnerMonetizationSettings>(
     monetization.getSettings()
@@ -611,10 +614,81 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
   };
 
   const totalEarnings = monetization.getTotalEarnings();
+  const newReportsCount = reportsList.filter((r) => r.status === 'new').length;
+  const availablePayoutKr = monetization.getAvailableForPayout();
+
+  const tabItems: Array<{
+    id: TabType;
+    icon: string;
+    label: string;
+    badge?: string;
+    badgeClass?: string;
+    dot?: boolean;
+    activeClass?: string;
+    inactiveClass?: string;
+  }> = [
+    { id: 'dashboard', icon: '📊', label: 'Oversikt' },
+    { id: 'edit_app', icon: '🎨', label: 'Rediger App & Moduler' },
+    { id: 'change_pin', icon: '🔐', label: 'Endre PIN-kode' },
+    { id: 'session_limit', icon: '⏱️', label: `Spilletid (${sessionRemaining})` },
+    {
+      id: 'free_passes',
+      icon: '🎟️',
+      label: 'Prøvepass & Tilbakemelding',
+      badge: organizerFeedbackList.length > 0 ? String(organizerFeedbackList.length) : undefined,
+      badgeClass: 'bg-emerald-400 text-slate-950',
+      activeClass: 'bg-gradient-to-r from-indigo-400 to-purple-500 text-slate-950 shadow-md font-black',
+      inactiveClass: 'text-indigo-200 hover:text-white hover:bg-white/10',
+    },
+    { id: 'monetization', icon: '💰', label: 'Inntekt & Priser' },
+    {
+      id: 'payout',
+      icon: '💸',
+      label: 'Admin Payout',
+      badge: availablePayoutKr > 0 ? `${availablePayoutKr} kr` : undefined,
+      badgeClass: 'bg-emerald-400 text-slate-950',
+      activeClass: 'bg-gradient-to-r from-emerald-500 to-emerald-600 text-slate-950 shadow-md font-black',
+      inactiveClass: 'text-emerald-300 hover:text-emerald-100 hover:bg-white/10',
+    },
+    {
+      id: 'participants',
+      icon: '👥',
+      label: `Deltakere & Antall (${players.length + remoteParticipants.length})`,
+      dot: bannedList.length > 0,
+    },
+    { id: 'broadcast', icon: '📢', label: 'Kringkasting' },
+    { id: 'moderation', icon: '🛡️', label: 'Trivselsfilter' },
+    {
+      id: 'reports',
+      icon: '💬',
+      label: `Rapporter (${reportsList.length})`,
+      badge: newReportsCount > 0 ? `${newReportsCount} nye` : undefined,
+      badgeClass: 'bg-rose-500 text-white animate-pulse',
+    },
+  ];
+
+  const activeTabItem = tabItems.find((t) => t.id === activeTab) || tabItems[0];
+
+  const handleSelectTab = (tabId: TabType) => {
+    sounds.playClick();
+    setActiveTab(tabId);
+    setIsMobileMenuOpen(false);
+    if (tabId === 'free_passes') {
+      void loadFreePassesAndFeedback();
+    }
+    if (tabId === 'participants') {
+      remoteBingo.markHostNotificationsRead();
+    }
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const scrollNavBy = (delta: number) => {
+    navScrollRef.current?.scrollBy({ top: delta, behavior: 'smooth' });
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
-      <div className="relative w-full max-w-6xl h-[94vh] max-h-[94vh] bg-[#140c06] border-2 border-amber-500/50 rounded-3xl shadow-2xl overflow-hidden flex flex-col text-amber-50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-black/85 backdrop-blur-md">
+      <div className="relative w-full max-w-[96vw] xl:max-w-[1440px] h-[95vh] max-h-[95vh] bg-[#140c06] border-2 border-amber-500/50 rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col text-amber-50">
         {/* Header with Owner Branding & Status */}
         <div className="shrink-0 p-3 sm:p-4 bg-gradient-to-r from-amber-950 via-[#26150b] to-emerald-950 border-b border-amber-500/30 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -941,205 +1015,111 @@ export const OwnerControlModal: React.FC<OwnerControlModalProps> = ({
               </div>
             )}
 
-            {/* Main Workspace: Scrollable Navigation + Scrollable Content */}
+            {/* Mobile Menu Bar (opens full-height scrollable list so nothing is covered or clipped) */}
+            <div className="md:hidden shrink-0 px-3 py-2.5 bg-black/70 border-b border-amber-500/30 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-base shrink-0">{activeTabItem.icon}</span>
+                <span className="text-sm font-black text-amber-100 truncate">
+                  {activeTabItem.label}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playClick();
+                  setIsMobileMenuOpen((prev) => !prev);
+                }}
+                className={`shrink-0 px-3 py-2 rounded-xl font-black text-xs cursor-pointer transition-all border ${
+                  isMobileMenuOpen
+                    ? 'bg-rose-500/25 border-rose-400/60 text-rose-100'
+                    : 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-slate-950'
+                }`}
+              >
+                {isMobileMenuOpen ? '✕ Lukk meny' : `☰ Velg overskrift (${tabItems.length})`}
+              </button>
+            </div>
+
+            {/* Main Workspace: Full-Height Scrollable Navigation + Full-Height Scrollable Content */}
             <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-              {/* Tab Navigation (vertical scrollable list on desktop, 2-col scrollable grid on mobile) */}
+              {/* Tab Navigation (always visible wide sidebar on md+, full-height expandable drawer on mobile) */}
               <nav
                 aria-label="Eierpanel-overskrifter"
-                className="shrink-0 md:w-64 lg:w-72 grid grid-cols-2 md:flex md:flex-col gap-1.5 p-2.5 sm:p-3 bg-black/55 border-b md:border-b-0 md:border-r border-amber-500/25 max-h-48 md:max-h-none overflow-y-auto overscroll-contain text-xs"
+                className={`${
+                  isMobileMenuOpen ? 'flex flex-1 min-h-0' : 'hidden md:flex'
+                } md:flex-none md:w-72 lg:w-80 shrink-0 min-h-0 flex-col bg-black/60 md:border-r border-amber-500/25 overflow-hidden`}
               >
-                <div className="hidden md:flex items-center justify-between px-2.5 pb-1.5 mb-0.5 border-b border-amber-500/15 text-[10px] font-black uppercase tracking-wider text-amber-300/70">
-                  <span>Overskrifter & Meny</span>
-                  <span className="font-mono text-amber-400/70">↕</span>
+                <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-amber-500/20 bg-black/50 text-[11px] font-black uppercase tracking-wider text-amber-300/85">
+                  <span>Overskrifter ({tabItems.length})</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => scrollNavBy(-180)}
+                      className="w-7 h-7 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 flex items-center justify-center text-xs font-black cursor-pointer"
+                      title="Rull menyen opp"
+                      aria-label="Rull menyen opp"
+                    >
+                      ▲
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollNavBy(180)}
+                      className="w-7 h-7 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 flex items-center justify-center text-xs font-black cursor-pointer"
+                      title="Rull menyen ned"
+                      aria-label="Rull menyen ned"
+                    >
+                      ▼
+                    </button>
+                  </div>
                 </div>
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('dashboard');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'dashboard'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">📊</span>
-            <span className="min-w-0 break-words">Oversikt</span>
-          </button>
 
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('edit_app');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'edit_app'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">🎨</span>
-            <span className="min-w-0 break-words">Rediger App & Moduler</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('change_pin');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'change_pin'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">🔐</span>
-            <span className="min-w-0 break-words">Endre PIN-kode</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('session_limit');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'session_limit'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">⏱️</span>
-            <span className="min-w-0 break-words">Spilletid ({sessionRemaining})</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('free_passes');
-              void loadFreePassesAndFeedback();
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'free_passes'
-                ? 'bg-gradient-to-r from-indigo-400 to-purple-500 text-slate-950 shadow-md font-black'
-                : 'text-indigo-200 hover:text-white hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">🎟️</span>
-            <span className="min-w-0 break-words flex-1">Prøvepass & Tilbakemelding</span>
-            {organizerFeedbackList.length > 0 && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
-                {organizerFeedbackList.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('monetization');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'monetization'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">💰</span>
-            <span className="min-w-0 break-words">Inntekt & Priser</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('payout');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'payout'
-                ? 'bg-gradient-to-r from-emerald-500 to-emerald-600 text-slate-950 shadow-md font-black'
-                : 'text-emerald-300 hover:text-emerald-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">💸</span>
-            <span className="min-w-0 break-words flex-1">Admin Payout</span>
-            {monetization.getAvailableForPayout() > 0 && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-black text-2xs">
-                {monetization.getAvailableForPayout()} kr
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('participants');
-              remoteBingo.markHostNotificationsRead();
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'participants'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">👥</span>
-            <span className="min-w-0 break-words flex-1">Deltakere & Antall ({players.length + remoteParticipants.length})</span>
-            {bannedList.length > 0 && (
-              <span className="shrink-0 w-2 h-2 rounded-full bg-rose-500" />
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('broadcast');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'broadcast'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">📢</span>
-            <span className="min-w-0 break-words">Kringkasting</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('moderation');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'moderation'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">🛡️</span>
-            <span className="min-w-0 break-words">Trivselsfilter</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playClick();
-              setActiveTab('reports');
-            }}
-            className={`w-full min-w-0 px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 text-left leading-tight shrink-0 ${
-              activeTab === 'reports'
-                ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black'
-                : 'text-amber-200/80 hover:text-amber-100 hover:bg-white/10'
-            }`}
-          >
-            <span className="shrink-0">💬</span>
-            <span className="min-w-0 break-words flex-1">Rapporter ({reportsList.length})</span>
-            {reportsList.filter((r) => r.status === 'new').length > 0 && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-rose-500 text-white font-black text-2xs animate-pulse">
-                {reportsList.filter((r) => r.status === 'new').length} nye
-              </span>
-            )}
-          </button>
+                <div
+                  ref={navScrollRef}
+                  className="flex-1 min-h-0 overflow-y-auto owner-scroll touch-pan-y p-2.5 sm:p-3 flex flex-col gap-1.5"
+                >
+                  {tabItems.map((item) => {
+                    const isActive = activeTab === item.id;
+                    const activeClasses =
+                      item.activeClass ||
+                      'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md font-black';
+                    const inactiveClasses =
+                      item.inactiveClass ||
+                      'text-amber-100/85 hover:text-white hover:bg-white/10';
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleSelectTab(item.id)}
+                        className={`w-full min-w-0 px-3.5 py-3 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2.5 text-left text-sm md:text-[13px] leading-snug shrink-0 ${
+                          isActive ? activeClasses : inactiveClasses
+                        }`}
+                      >
+                        <span className="shrink-0 text-base">{item.icon}</span>
+                        <span className="min-w-0 break-words flex-1">{item.label}</span>
+                        {item.badge && (
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded-full font-black text-2xs ${
+                              item.badgeClass || 'bg-amber-400 text-slate-950'
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                        {item.dot && (
+                          <span className="shrink-0 w-2 h-2 rounded-full bg-rose-500" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </nav>
 
         {/* Tab Contents */}
-        <div className="flex-1 min-w-0 min-h-0 p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-6">
+        <div
+          ref={contentScrollRef}
+          className={`${
+            isMobileMenuOpen ? 'hidden md:block' : 'block'
+          } flex-1 min-w-0 min-h-0 p-4 sm:p-6 overflow-y-auto owner-scroll touch-pan-y space-y-6`}
+        >
           {/* TAB 1: OVERSIKT & NØKKELTALL (DASHBOARD) */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">

@@ -39,6 +39,28 @@
     -ms-overflow-style: none;
     scrollbar-width: none;
   }
+
+  .owner-scroll {
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: auto;
+    scrollbar-color: #f59e0b rgba(0, 0, 0, 0.55);
+  }
+  .owner-scroll::-webkit-scrollbar {
+    width: 11px;
+    height: 11px;
+  }
+  .owner-scroll::-webkit-scrollbar-track {
+    background: rgba(0, 0, 0, 0.55);
+    border-radius: 999px;
+  }
+  .owner-scroll::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+    border-radius: 999px;
+    border: 2px solid rgba(20, 12, 6, 0.9);
+  }
+  .owner-scroll::-webkit-scrollbar-thumb:hover {
+    background: #fcd34d;
+  }
 }
 
 @keyframes floatSlow {
