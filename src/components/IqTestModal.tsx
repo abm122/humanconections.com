@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain,
   CheckCircle2,
@@ -43,7 +43,7 @@ import {
 import { sounds } from '../audio/soundEngine';
 import { groupGamesService } from '../services/groupGamesService';
 import { socialSocket } from '../services/socialSocket';
-import type { GroupGameRoomState } from '../types/groupGames';
+import type { GroupGameRoomState, GroupGameType } from '../types/groupGames';
 
 interface IqTestModalProps {
   isOpen: boolean;
@@ -53,6 +53,7 @@ interface IqTestModalProps {
   canHost?: boolean;
   suggestedHostCode?: string;
   onRequireHostAccess?: () => void;
+  onRedirectToGroupGame?: (gameType: GroupGameType, roomCode: string) => void;
 }
 
 type TestPhase = 'setup' | 'active' | 'results';
@@ -79,12 +80,14 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
   canHost = true,
   suggestedHostCode = '',
   onRequireHostAccess,
+  onRedirectToGroupGame,
 }) => {
   const [roomState, setRoomState] = useState<GroupGameRoomState | null>(() => {
     const s = groupGamesService.getState();
     return s?.gameType === 'iq_test' ? s : null;
   });
   const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -112,6 +115,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
   const [reviewFilter, setReviewFilter] = useState<'all' | 'missed'>('all');
   const [lastSyncedStartedAt, setLastSyncedStartedAt] = useState<number>(0);
 
+  const userClearedHostCodeRef = useRef(false);
   const myProfile = socialSocket.getProfile();
   const iqRoom = roomState?.iqTest;
   const isLocalRoom = groupGamesService.isLocal();
@@ -133,13 +137,17 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
       }
     });
     const unsubErr = groupGamesService.onError((err) => {
+      if (err.redirectGameType && err.redirectGameType !== 'iq_test' && err.roomCode && onRedirectToGroupGame) {
+        onRedirectToGroupGame(err.redirectGameType, err.roomCode);
+        return;
+      }
       setErrorMsg(err.message);
     });
     return () => {
       unsubState();
       unsubErr();
     };
-  }, [isOpen]);
+  }, [isOpen, onRedirectToGroupGame]);
 
   // Sync entryMode & suggestedHostCode when opening without an active room
   useEffect(() => {
@@ -147,7 +155,7 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
     if (!roomState) {
       setEntryMode(initialRoomCode || !canHost ? 'join' : 'host');
     }
-    if (suggestedHostCode) {
+    if (suggestedHostCode && !userClearedHostCodeRef.current) {
       setCustomHostCode((prev) => prev || suggestedHostCode);
     }
   }, [isOpen, canHost, initialRoomCode, suggestedHostCode, roomState]);
@@ -155,12 +163,17 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
   // Auto-join if opened with an initialRoomCode
   useEffect(() => {
     if (!isOpen || !initialRoomCode) return;
-    setJoinCode(initialRoomCode);
+    const cleanCode = initialRoomCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (cleanCode.length < 3) return;
+    setJoinCode(cleanCode);
     setEntryMode('join');
-    if (!roomState || roomState.roomCode !== initialRoomCode) {
+    if (!roomState || roomState.roomCode !== cleanCode) {
       setPhase('setup');
       setLastSyncedStartedAt(0);
-      groupGamesService.joinLiveRoom(initialRoomCode, playerName, 'iq_test');
+      setIsSubmitting(true);
+      void groupGamesService
+        .joinLiveRoom(cleanCode, playerName, 'iq_test')
+        .finally(() => setIsSubmitting(false));
     }
   }, [isOpen, initialRoomCode]);
 
@@ -287,31 +300,44 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
     setPhase('active');
   };
 
-  const handleCreateLiveIqRoom = () => {
+  const handleCreateLiveIqRoom = async () => {
     if (!canHost) {
       onRequireHostAccess?.();
       return;
     }
+    if (isSubmitting) return;
     setErrorMsg('');
+    setIsSubmitting(true);
     sounds.playClick();
-    socialSocket.updateProfile(playerName.trim() || 'Arrangør');
-    groupGamesService.createLiveRoom('iq_test', {
-      roomCode: customHostCode.trim().toUpperCase() || undefined,
-      hostName: playerName.trim() || 'Arrangør',
-      lengthMode,
-      isTimed,
-    });
+    try {
+      socialSocket.updateProfile(playerName.trim() || 'Arrangør');
+      await groupGamesService.createLiveRoom('iq_test', {
+        roomCode: customHostCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || undefined,
+        hostName: playerName.trim() || 'Arrangør',
+        lengthMode,
+        isTimed,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleJoinLiveIqRoom = (e: React.FormEvent) => {
+  const handleJoinLiveIqRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg('');
-    if (!joinCode.trim()) {
-      setErrorMsg('Skriv inn en romkode først.');
+    const clean = joinCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean.length < 3) {
+      setErrorMsg('Skriv inn en gyldig romkode (3–8 tegn).');
       return;
     }
     sounds.playClick();
-    groupGamesService.joinLiveRoom(joinCode, playerName.trim() || 'Deltaker', 'iq_test');
+    setIsSubmitting(true);
+    try {
+      await groupGamesService.joinLiveRoom(clean, playerName.trim() || 'Deltaker', 'iq_test');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleCopyCode = async () => {
@@ -668,23 +694,24 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
               </div>
 
               {entryMode === 'join' ? (
-                <form onSubmit={handleJoinLiveIqRoom} className="space-y-4 max-w-md mx-auto pt-1">
+                <form onSubmit={(e) => void handleJoinLiveIqRoom(e)} className="space-y-4 max-w-md mx-auto pt-1">
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">5-tegns Romkode</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Romkode (3–8 tegn)</label>
                     <input
                       type="text"
                       value={joinCode}
-                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
                       maxLength={8}
-                      placeholder="F.eks. Q8K2M"
+                      placeholder="F.eks. 4821 eller K7M4P"
                       className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white text-lg font-black tracking-widest uppercase focus:outline-none focus:border-sky-400"
                     />
                   </div>
                   <button
                     type="submit"
-                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 text-slate-950 font-black text-sm shadow-lg cursor-pointer"
+                    disabled={isSubmitting}
+                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 disabled:opacity-60 text-slate-950 font-black text-sm shadow-lg cursor-pointer"
                   >
-                    Bli med i Live IQ-Test
+                    {isSubmitting ? 'Kobler til...' : 'Bli med i Live IQ-Test'}
                   </button>
                 </form>
               ) : !canHost ? (
@@ -833,30 +860,49 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
                   </div>
 
                   <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-300">
-                        Romkode / Deltakerkode (valgfri for Live IQ-rom)
+                        Romkode / Deltakerkode (3–8 tegn, valgfri)
                       </label>
-                      {customHostCode && (
+                      <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setCustomHostCode('')}
+                          onClick={() => {
+                            userClearedHostCodeRef.current = false;
+                            setCustomHostCode(groupGamesService.generateQuickRoomCode());
+                          }}
                           className="text-[11px] font-bold text-sky-300 hover:underline cursor-pointer"
                         >
-                          Generer ny kode i stedet
+                          ↻ Generer kode
                         </button>
-                      )}
+                        {customHostCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              userClearedHostCodeRef.current = true;
+                              setCustomHostCode('');
+                            }}
+                            className="text-[11px] font-bold text-slate-400 hover:text-slate-200 hover:underline cursor-pointer"
+                          >
+                            Tøm (auto)
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <input
                       type="text"
                       value={customHostCode}
-                      onChange={(e) => setCustomHostCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+                        userClearedHostCodeRef.current = !val;
+                        setCustomHostCode(val);
+                      }}
                       maxLength={8}
-                      placeholder="La stå tom for tilfeldig 5-tegns kode..."
+                      placeholder="Tom = auto, eller f.eks. 4821 / K7M4P"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-black tracking-widest uppercase focus:outline-none focus:border-sky-400"
                     />
                     <p className="text-[11px] text-slate-400">
-                      Opprett et Live rom for å invitere deltakere og sammenligne IQ-resultater i sanntid, eller start alene.
+                      Opprett et Live rom (4–8 tegn, tall eller bokstaver) for å invitere deltakere og sammenligne IQ-resultater i sanntid, eller start alene.
                     </p>
                   </div>
 
@@ -872,11 +918,12 @@ export const IqTestModal: React.FC<IqTestModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <button
                       type="button"
-                      onClick={handleCreateLiveIqRoom}
-                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 hover:brightness-110 active:scale-95 text-slate-950 font-black text-sm cursor-pointer shadow-lg transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+                      disabled={isSubmitting}
+                      onClick={() => void handleCreateLiveIqRoom()}
+                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400 hover:brightness-110 active:scale-95 disabled:opacity-60 text-slate-950 font-black text-sm cursor-pointer shadow-lg transition-all flex items-center justify-center gap-2 whitespace-nowrap"
                     >
                       <Users className="w-4 h-4" />
-                      Opprett Live IQ-rom (med kode)
+                      {isSubmitting ? 'Oppretter rom...' : 'Opprett Live IQ-rom (med kode)'}
                     </button>
                     <button
                       type="button"

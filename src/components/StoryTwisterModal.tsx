@@ -30,7 +30,7 @@ import {
 import { STORY_TWISTER_THEMES } from '../data/storyTwisterData';
 import { groupGamesService } from '../services/groupGamesService';
 import { socialSocket } from '../services/socialSocket';
-import type { GroupGameRoomState } from '../types/groupGames';
+import type { GroupGameRoomState, GroupGameType } from '../types/groupGames';
 import { VoiceRoomBar } from './VoiceRoomBar';
 import { VoiceRecordButton } from './VoiceRecordButton';
 import { VoiceAudioBubble } from './VoiceAudioBubble';
@@ -43,6 +43,7 @@ interface StoryTwisterModalProps {
   canHost?: boolean;
   suggestedHostCode?: string;
   onRequireHostAccess?: () => void;
+  onRedirectToGroupGame?: (gameType: GroupGameType, roomCode: string) => void;
 }
 
 const BRUSH_COLORS = ['#f8fafc', '#fbbf24', '#38bdf8', '#34d399', '#fb7185', '#a855f7'];
@@ -85,12 +86,14 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
   canHost = true,
   suggestedHostCode = '',
   onRequireHostAccess,
+  onRedirectToGroupGame,
 }) => {
   const [roomState, setRoomState] = useState<GroupGameRoomState | null>(() => {
     const s = groupGamesService.getState();
     return s?.gameType === 'story_twister' ? s : null;
   });
   const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -125,6 +128,7 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const userClearedHostCodeRef = useRef(false);
 
   const myProfile = socialSocket.getProfile();
 
@@ -139,30 +143,39 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
       }
     });
     const unsubErr = groupGamesService.onError((err) => {
+      if (err.redirectGameType && err.redirectGameType !== 'story_twister' && err.roomCode && onRedirectToGroupGame) {
+        onRedirectToGroupGame(err.redirectGameType, err.roomCode);
+        return;
+      }
       setErrorMsg(err.message);
     });
     return () => {
       unsubState();
       unsubErr();
     };
-  }, [isOpen]);
+  }, [isOpen, onRedirectToGroupGame]);
 
   useEffect(() => {
     if (!isOpen) return;
     if (!roomState) {
       setEntryMode(initialRoomCode || !canHost ? 'join' : 'host');
     }
-    if (suggestedHostCode) {
+    if (suggestedHostCode && !userClearedHostCodeRef.current) {
       setCustomHostCode((prev) => prev || suggestedHostCode);
     }
   }, [isOpen, canHost, initialRoomCode, suggestedHostCode, roomState]);
 
   useEffect(() => {
     if (!isOpen || !initialRoomCode) return;
-    setJoinCode(initialRoomCode);
+    const cleanCode = initialRoomCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (cleanCode.length < 3) return;
+    setJoinCode(cleanCode);
     setEntryMode('join');
-    if (!roomState || roomState.roomCode !== initialRoomCode) {
-      groupGamesService.joinLiveRoom(initialRoomCode, playerName, 'story_twister');
+    if (!roomState || roomState.roomCode !== cleanCode) {
+      setIsSubmitting(true);
+      void groupGamesService
+        .joinLiveRoom(cleanCode, playerName, 'story_twister')
+        .finally(() => setIsSubmitting(false));
     }
   }, [isOpen, initialRoomCode]);
 
@@ -568,51 +581,75 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                   </div>
 
                   <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-300">
-                        Romkode / Deltakerkode (valgfri)
+                        Romkode / Deltakerkode (3–8 tegn, valgfri)
                       </label>
-                      {customHostCode && (
+                      <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setCustomHostCode('')}
+                          onClick={() => {
+                            userClearedHostCodeRef.current = false;
+                            setCustomHostCode(groupGamesService.generateQuickRoomCode());
+                          }}
                           className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
                         >
-                          Generer ny kode i stedet
+                          ↻ Generer kode
                         </button>
-                      )}
+                        {customHostCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              userClearedHostCodeRef.current = true;
+                              setCustomHostCode('');
+                            }}
+                            className="text-[11px] font-bold text-slate-400 hover:text-slate-200 hover:underline cursor-pointer"
+                          >
+                            Tøm (auto)
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <input
                       type="text"
                       value={customHostCode}
-                      onChange={(e) => setCustomHostCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+                        userClearedHostCodeRef.current = !val;
+                        setCustomHostCode(val);
+                      }}
                       maxLength={8}
-                      placeholder="La stå tom for tilfeldig 5-tegns kode..."
+                      placeholder="Tom = auto, eller f.eks. 4821 / K7M4P"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-black tracking-widest uppercase focus:outline-none focus:border-amber-400"
                     />
                     <p className="text-[11px] text-slate-400">
-                      Deltakere kan bruke denne koden under «Delta som spiller (Romkode)» eller via direkte deltakerlenke.
+                      Deltakere kan bruke denne koden (4–8 tegn, tall eller bokstaver) under «Delta som spiller (Romkode)» eller via direkte deltakerlenke.
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <button
                       type="button"
+                      disabled={isSubmitting}
                       onClick={() => {
+                        if (isSubmitting) return;
                         setErrorMsg('');
+                        setIsSubmitting(true);
                         socialSocket.updateProfile(playerName.trim() || 'Arrangør');
-                        groupGamesService.createLiveRoom('story_twister', {
-                          roomCode: customHostCode.trim().toUpperCase() || undefined,
-                          hostName: playerName.trim() || 'Arrangør',
-                          themeId: selectedThemeId,
-                          turnDurationSec,
-                          maxTurns,
-                        });
+                        void groupGamesService
+                          .createLiveRoom('story_twister', {
+                            roomCode: customHostCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || undefined,
+                            hostName: playerName.trim() || 'Arrangør',
+                            themeId: selectedThemeId,
+                            turnDurationSec,
+                            maxTurns,
+                          })
+                          .finally(() => setIsSubmitting(false));
                       }}
-                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 text-slate-950 font-black text-sm shadow-lg flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 disabled:opacity-60 text-slate-950 font-black text-sm shadow-lg flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
                     >
                       <Users className="w-4 h-4" />
-                      Start Live Gruppe-historie (med kode)
+                      {isSubmitting ? 'Oppretter rom...' : 'Start Live Gruppe-historie (med kode)'}
                     </button>
                     <button
                       type="button"
@@ -637,31 +674,37 @@ export const StoryTwisterModal: React.FC<StoryTwisterModalProps> = ({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    if (isSubmitting) return;
                     setErrorMsg('');
-                    if (!joinCode.trim()) {
-                      setErrorMsg('Skriv inn en romkode først.');
+                    const clean = joinCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    if (clean.length < 3) {
+                      setErrorMsg('Skriv inn en gyldig romkode (3–8 tegn).');
                       return;
                     }
-                    groupGamesService.joinLiveRoom(joinCode, playerName.trim() || 'Forfatter', 'story_twister');
+                    setIsSubmitting(true);
+                    void groupGamesService
+                      .joinLiveRoom(clean, playerName.trim() || 'Forfatter', 'story_twister')
+                      .finally(() => setIsSubmitting(false));
                   }}
                   className="space-y-4 max-w-md mx-auto"
                 >
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">5-tegns Romkode</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Romkode (3–8 tegn)</label>
                     <input
                       type="text"
                       value={joinCode}
-                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
                       maxLength={8}
-                      placeholder="F.eks. M4T9R"
+                      placeholder="F.eks. 4821 eller K7M4P"
                       className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white text-lg font-black tracking-widest uppercase focus:outline-none focus:border-amber-400"
                     />
                   </div>
                   <button
                     type="submit"
-                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 text-slate-950 font-black text-sm cursor-pointer"
+                    disabled={isSubmitting}
+                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 disabled:opacity-60 text-slate-950 font-black text-sm cursor-pointer"
                   >
-                    Bli med i Historie-Tvister
+                    {isSubmitting ? 'Kobler til...' : 'Bli med i Historie-Tvister'}
                   </button>
                 </form>
               )}

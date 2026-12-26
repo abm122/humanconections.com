@@ -76,31 +76,131 @@ function controlsMatch(
   return true;
 }
 
+const GROUP_HOST_KEY_STORAGE = 'joypulse_group_host_key';
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function cleanGroupRoomCode(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
 class GroupGamesService {
   private roomState: GroupGameRoomState | null = null;
   private isLocalMode = false;
   private stateListeners = new Set<(state: GroupGameRoomState | null) => void>();
   private errorListeners = new Set<(err: GroupGameErrorPayload) => void>();
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private hostKey: string | null = null;
 
   constructor() {
     socialSocket.on('groupgame:state', (payload) => {
       if (!payload || typeof payload !== 'object') return;
+      const incoming = payload as GroupGameRoomState;
       this.isLocalMode = false;
-      this.roomState = payload as GroupGameRoomState;
+      this.roomState = incoming;
       this.notifyState();
     });
 
     socialSocket.on('groupgame:error', (payload) => {
       if (!payload || typeof payload !== 'object') return;
       const err = payload as GroupGameErrorPayload;
-      this.errorListeners.forEach((cb) => cb(err));
+      this.emitError(err);
     });
 
     socialSocket.on('connection:open', () => {
+      this.stopFallbackPolling();
       if (!this.isLocalMode && this.roomState?.roomCode) {
-        socialSocket.send('groupgame:request_state', { roomCode: this.roomState.roomCode });
+        const profile = socialSocket.getProfile();
+        socialSocket.send('groupgame:request_state', {
+          roomCode: this.roomState.roomCode,
+          clientId: profile.id,
+          hostKey: this.getOrCreateHostKey(),
+        });
       }
     });
+
+    socialSocket.on('connection:change', (connected) => {
+      if (connected) {
+        this.stopFallbackPolling();
+      } else if (!this.isLocalMode && this.roomState?.roomCode) {
+        this.startFallbackPolling();
+      }
+    });
+  }
+
+  private emitError(err: GroupGameErrorPayload) {
+    this.errorListeners.forEach((cb) => cb(err));
+  }
+
+  public getOrCreateHostKey(): string {
+    if (this.hostKey) return this.hostKey;
+    if (typeof window !== 'undefined') {
+      try {
+        const existing = window.sessionStorage.getItem(GROUP_HOST_KEY_STORAGE);
+        if (existing && existing.length >= 8) {
+          this.hostKey = existing;
+          return existing;
+        }
+        const generated = `hk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        window.sessionStorage.setItem(GROUP_HOST_KEY_STORAGE, generated);
+        this.hostKey = generated;
+        return generated;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    this.hostKey = `hk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    return this.hostKey;
+  }
+
+  public generateQuickRoomCode(): string {
+    let code = '';
+    for (let i = 0; i < 5; i++) {
+      code += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)];
+    }
+    return code;
+  }
+
+  private startFallbackPolling() {
+    if (this.syncTimer || this.isLocalMode || !this.roomState?.roomCode || typeof window === 'undefined') {
+      return;
+    }
+    this.syncTimer = setInterval(() => {
+      if (this.isLocalMode || !this.roomState?.roomCode) {
+        this.stopFallbackPolling();
+        return;
+      }
+      if (socialSocket.getIsConnected()) {
+        this.stopFallbackPolling();
+        return;
+      }
+      const code = this.roomState.roomCode;
+      const profile = socialSocket.getProfile();
+      void safeFetchJson<{ exists: boolean; state?: GroupGameRoomState }>(
+        `/api/group-games/state/${encodeURIComponent(code)}?viewerId=${encodeURIComponent(profile.id)}`,
+        { cache: 'no-store' }
+      )
+        .then(({ ok, data }) => {
+          if (!ok || !data?.exists || !data.state) return;
+          if (!this.isLocalMode && this.roomState?.roomCode === code) {
+            this.roomState = data.state;
+            this.notifyState();
+          }
+        })
+        .catch(() => {
+          // ignore transient poll failures
+        });
+    }, 2500);
+  }
+
+  private stopFallbackPolling() {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
   }
 
   private notifyState() {
@@ -131,7 +231,7 @@ class GroupGamesService {
   }
 
   public async lookupRoom(code: string): Promise<GroupGameLookupResult> {
-    const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const clean = cleanGroupRoomCode(code);
     if (clean.length < 3) return { exists: false };
     try {
       const { ok, data } = await safeFetchJson<GroupGameLookupResult>(`/api/group-games/lookup/${encodeURIComponent(clean)}`, {
@@ -144,7 +244,7 @@ class GroupGamesService {
     }
   }
 
-  public createLiveRoom(
+  public async createLiveRoom(
     gameType: GroupGameType,
     options: {
       roomCode?: string;
@@ -159,33 +259,138 @@ class GroupGamesService {
       lengthMode?: 'full' | 'quick';
       isTimed?: boolean;
     } = {}
-  ) {
+  ): Promise<boolean> {
     this.isLocalMode = false;
+    this.stopFallbackPolling();
     const profile = socialSocket.getProfile();
-    socialSocket.send('groupgame:create', {
-      gameType,
-      hostName: options.hostName || profile.name,
-      hostColor: profile.color,
+    const hostKey = this.getOrCreateHostKey();
+    const cleanedRequested = options.roomCode ? cleanGroupRoomCode(options.roomCode) : '';
+    if (cleanedRequested && cleanedRequested.length < 3) {
+      this.emitError({ message: 'Romkoden må være mellom 3 og 8 tegn (bokstaver/tall), eller stå tom for automatisk kode.' });
+      return false;
+    }
+    const payload = {
       ...options,
-    });
+      roomCode: cleanedRequested || undefined,
+      gameType,
+      clientId: profile.id,
+      hostKey,
+      hostName: options.hostName?.trim() || profile.name,
+      hostColor: profile.color,
+    };
+
+    try {
+      const { ok, status, data } = await safeFetchJson<{
+        success?: boolean;
+        roomCode?: string;
+        state?: GroupGameRoomState;
+        notice?: string;
+        message?: string;
+      }>('/api/group-games/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+      });
+
+      if (ok && data?.success && data.state) {
+        this.roomState = data.state;
+        this.notifyState();
+        socialSocket.send('groupgame:request_state', {
+          roomCode: data.roomCode || data.state.roomCode,
+          clientId: profile.id,
+          hostKey,
+        });
+        if (!socialSocket.getIsConnected()) {
+          this.startFallbackPolling();
+        }
+        if (data.notice) {
+          this.emitError({ message: data.notice });
+        }
+        return true;
+      }
+
+      if (status > 0) {
+        this.emitError({
+          message: data?.message || 'Kunne ikke opprette rommet akkurat nå. Prøv igjen.',
+        });
+        return false;
+      }
+    } catch {
+      // fall through to WS fallback below
+    }
+
+    socialSocket.send('groupgame:create', payload);
+    return true;
   }
 
-  public joinLiveRoom(
+  public async joinLiveRoom(
     roomCode: string,
     playerName: string,
     expectedGameType?: GroupGameType,
     teamId?: string
-  ) {
+  ): Promise<boolean> {
     this.isLocalMode = false;
+    this.stopFallbackPolling();
+    const clean = cleanGroupRoomCode(roomCode);
+    if (clean.length < 3) {
+      this.emitError({ message: 'Skriv inn en gyldig romkode (3–8 tegn, bokstaver eller tall).' });
+      return false;
+    }
     const profile = socialSocket.getProfile();
-    socialSocket.updateProfile(playerName || profile.name);
-    socialSocket.send('groupgame:join', {
-      roomCode: roomCode.trim().toUpperCase(),
-      playerName: playerName.trim() || profile.name,
+    const resolvedName = playerName.trim() || profile.name;
+    socialSocket.updateProfile(resolvedName);
+    const payload = {
+      roomCode: clean,
+      clientId: profile.id,
+      playerName: resolvedName,
       playerColor: profile.color,
       expectedGameType,
       teamId,
-    });
+    };
+
+    try {
+      const { ok, status, data } = await safeFetchJson<{
+        success?: boolean;
+        roomCode?: string;
+        state?: GroupGameRoomState;
+        message?: string;
+        redirectGameType?: GroupGameType;
+      }>('/api/group-games/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+      });
+
+      if (ok && data?.success && data.state) {
+        this.roomState = data.state;
+        this.notifyState();
+        socialSocket.send('groupgame:request_state', {
+          roomCode: data.roomCode || clean,
+          clientId: profile.id,
+          hostKey: this.getOrCreateHostKey(),
+        });
+        if (!socialSocket.getIsConnected()) {
+          this.startFallbackPolling();
+        }
+        return true;
+      }
+
+      if (status > 0) {
+        this.emitError({
+          message: data?.message || `Fant ikke noe aktivt rom med kode «${clean}». Sjekk at arrangøren har åpnet rommet.`,
+          redirectGameType: data?.redirectGameType,
+          roomCode: data?.roomCode || clean,
+        });
+        return false;
+      }
+    } catch {
+      // fall through to WS fallback below
+    }
+
+    socialSocket.send('groupgame:join', payload);
+    return true;
   }
 
   public startLocalRoom(
@@ -203,6 +408,7 @@ class GroupGamesService {
       isTimed?: boolean;
     } = {}
   ) {
+    this.stopFallbackPolling();
     this.isLocalMode = true;
     const profile = socialSocket.getProfile();
     const hostName = options.hostName?.trim() || profile.name || 'Lokal gruppe';
@@ -294,8 +500,12 @@ class GroupGamesService {
   }
 
   public leaveRoom() {
+    this.stopFallbackPolling();
     if (!this.isLocalMode && this.roomState?.roomCode) {
-      socialSocket.send('groupgame:leave', { roomCode: this.roomState.roomCode });
+      socialSocket.send('groupgame:leave', {
+        roomCode: this.roomState.roomCode,
+        clientId: socialSocket.getProfile().id,
+      });
     }
     this.isLocalMode = false;
     this.roomState = null;
@@ -317,6 +527,8 @@ class GroupGamesService {
       roomCode: this.roomState.roomCode,
       teamId,
       targetUserId,
+      clientId: socialSocket.getProfile().id,
+      hostKey: this.getOrCreateHostKey(),
     });
   }
 
@@ -399,6 +611,8 @@ class GroupGamesService {
     }
     socialSocket.send('groupgame:hq_configure', {
       roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
       ...config,
     });
   }
@@ -443,6 +657,8 @@ class GroupGamesService {
     }
     socialSocket.send('groupgame:hq_start_round', {
       roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
       questionId,
     });
   }
@@ -508,7 +724,11 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:hq_reveal', { roomCode: this.roomState.roomCode });
+    socialSocket.send('groupgame:hq_reveal', {
+      roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   public resetHintQuiz(finishOnly = false) {
@@ -532,7 +752,12 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:hq_reset', { roomCode: this.roomState.roomCode, finishOnly });
+    socialSocket.send('groupgame:hq_reset', {
+      roomCode: this.roomState.roomCode,
+      finishOnly,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   // ---- Story-Twister Methods ----
@@ -548,6 +773,8 @@ class GroupGamesService {
     }
     socialSocket.send('groupgame:st_configure', {
       roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
       ...config,
     });
   }
@@ -572,7 +799,11 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:st_start', { roomCode: this.roomState.roomCode });
+    socialSocket.send('groupgame:st_start', {
+      roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   public submitStoryTwisterEntry(payload: {
@@ -647,7 +878,12 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:st_reset', { roomCode: this.roomState.roomCode, finishOnly });
+    socialSocket.send('groupgame:st_reset', {
+      roomCode: this.roomState.roomCode,
+      finishOnly,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   // ---- Escape Room Methods ----
@@ -675,6 +911,8 @@ class GroupGamesService {
     }
     socialSocket.send('groupgame:er_configure', {
       roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
       scenarioId,
     });
   }
@@ -702,7 +940,11 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:er_start', { roomCode: this.roomState.roomCode });
+    socialSocket.send('groupgame:er_start', {
+      roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   public setEscapeControl(controlId: string, value: boolean | string) {
@@ -846,7 +1088,12 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:er_reset', { roomCode: this.roomState.roomCode, failedOnly });
+    socialSocket.send('groupgame:er_reset', {
+      roomCode: this.roomState.roomCode,
+      failedOnly,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   // ==================== AVANSERT IQ-TEST ====================
@@ -870,6 +1117,8 @@ class GroupGamesService {
     }
     socialSocket.send('groupgame:iq_configure', {
       roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
       ...options,
     });
   }
@@ -889,7 +1138,11 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:iq_start', { roomCode: this.roomState.roomCode });
+    socialSocket.send('groupgame:iq_start', {
+      roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 
   public submitIqTestProgress(payload: {
@@ -951,7 +1204,11 @@ class GroupGamesService {
       this.notifyState();
       return;
     }
-    socialSocket.send('groupgame:iq_reset', { roomCode: this.roomState.roomCode });
+    socialSocket.send('groupgame:iq_reset', {
+      roomCode: this.roomState.roomCode,
+      hostKey: this.getOrCreateHostKey(),
+      clientId: socialSocket.getProfile().id,
+    });
   }
 }
 

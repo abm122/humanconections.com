@@ -2838,7 +2838,7 @@ export default function App() {
           onOpenIqTest={() => handleOpenIqTestGuarded()}
           onOpenPrivacy={() => setIsPrivacyOpen(true)}
           onQuickJoinWithCode={(code, target) => {
-            const clean = code.trim().toUpperCase();
+            const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
             setPendingJoinCode(clean);
             if (target === 'bingo') {
               setIsRemoteBingoOpen(true);
@@ -5065,6 +5065,7 @@ export default function App() {
         canHost={canHostGroupGames}
         suggestedHostCode={suggestedHostCodeForGroupGames}
         onRequireHostAccess={handleRequireHostAccess}
+        onRedirectToGroupGame={(nextGame, code) => handleOpenGroupGameGuarded(nextGame, code)}
         onClose={() => {
           setIsHintQuizOpen(false);
           setGroupGameJoinCode('');
@@ -5079,6 +5080,7 @@ export default function App() {
         canHost={canHostGroupGames}
         suggestedHostCode={suggestedHostCodeForGroupGames}
         onRequireHostAccess={handleRequireHostAccess}
+        onRedirectToGroupGame={(nextGame, code) => handleOpenGroupGameGuarded(nextGame, code)}
         onClose={() => {
           setIsStoryTwisterOpen(false);
           setGroupGameJoinCode('');
@@ -5093,6 +5095,7 @@ export default function App() {
         canHost={canHostGroupGames}
         suggestedHostCode={suggestedHostCodeForGroupGames}
         onRequireHostAccess={handleRequireHostAccess}
+        onRedirectToGroupGame={(nextGame, code) => handleOpenGroupGameGuarded(nextGame, code)}
         onClose={() => {
           setIsEscapeRoomOpen(false);
           setGroupGameJoinCode('');
@@ -5107,6 +5110,7 @@ export default function App() {
         canHost={canHostGroupGames}
         suggestedHostCode={suggestedHostCodeForGroupGames}
         onRequireHostAccess={handleRequireHostAccess}
+        onRedirectToGroupGame={(nextGame, code) => handleOpenGroupGameGuarded(nextGame, code)}
         onClose={() => {
           setIsIqTestOpen(false);
           setGroupGameJoinCode('');

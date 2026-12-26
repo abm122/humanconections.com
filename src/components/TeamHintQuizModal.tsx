@@ -30,7 +30,7 @@ import {
 } from '../data/teamHintQuizData';
 import { groupGamesService } from '../services/groupGamesService';
 import { socialSocket } from '../services/socialSocket';
-import { DEFAULT_GROUP_TEAMS, type GroupGameRoomState } from '../types/groupGames';
+import { DEFAULT_GROUP_TEAMS, type GroupGameRoomState, type GroupGameType } from '../types/groupGames';
 import { HintVisualCard } from './HintVisualCard';
 import { VoiceRoomBar } from './VoiceRoomBar';
 import { VoiceRecordButton } from './VoiceRecordButton';
@@ -45,6 +45,7 @@ interface TeamHintQuizModalProps {
   canHost?: boolean;
   suggestedHostCode?: string;
   onRequireHostAccess?: () => void;
+  onRedirectToGroupGame?: (gameType: GroupGameType, roomCode: string) => void;
 }
 
 const ROLE_LABELS = ['Rolle A · Bilde-hint', 'Rolle B · Årstall & Tall', 'Rolle C · Gåte-hint', 'Rolle D · Bonus-spor'] as const;
@@ -64,12 +65,14 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   canHost = true,
   suggestedHostCode = '',
   onRequireHostAccess,
+  onRedirectToGroupGame,
 }) => {
   const [roomState, setRoomState] = useState<GroupGameRoomState | null>(() => {
     const s = groupGamesService.getState();
     return s?.gameType === 'hint_quiz' ? s : null;
   });
   const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -96,6 +99,7 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   const [showOtherHintsPreview, setShowOtherHintsPreview] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const userClearedHostCodeRef = useRef(false);
   const myProfile = socialSocket.getProfile();
 
   useEffect(() => {
@@ -109,13 +113,17 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
       }
     });
     const unsubErr = groupGamesService.onError((err) => {
+      if (err.redirectGameType && err.redirectGameType !== 'hint_quiz' && err.roomCode && onRedirectToGroupGame) {
+        onRedirectToGroupGame(err.redirectGameType, err.roomCode);
+        return;
+      }
       setErrorMsg(err.message);
     });
     return () => {
       unsubState();
       unsubErr();
     };
-  }, [isOpen]);
+  }, [isOpen, onRedirectToGroupGame]);
 
   // Sync entry mode & suggested host code when opening without an active room
   useEffect(() => {
@@ -123,7 +131,7 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
     if (!roomState) {
       setEntryMode(initialRoomCode || !canHost ? 'join' : 'host');
     }
-    if (suggestedHostCode) {
+    if (suggestedHostCode && !userClearedHostCodeRef.current) {
       setCustomHostCode((prev) => prev || suggestedHostCode);
     }
   }, [isOpen, canHost, initialRoomCode, suggestedHostCode, roomState]);
@@ -131,10 +139,15 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
   // Auto-join if opened with an initialRoomCode
   useEffect(() => {
     if (!isOpen || !initialRoomCode) return;
-    setJoinCode(initialRoomCode);
+    const cleanCode = initialRoomCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (cleanCode.length < 3) return;
+    setJoinCode(cleanCode);
     setEntryMode('join');
-    if (!roomState || roomState.roomCode !== initialRoomCode) {
-      groupGamesService.joinLiveRoom(initialRoomCode, playerName, 'hint_quiz', joinTeamId);
+    if (!roomState || roomState.roomCode !== cleanCode) {
+      setIsSubmitting(true);
+      void groupGamesService
+        .joinLiveRoom(cleanCode, playerName, 'hint_quiz', joinTeamId)
+        .finally(() => setIsSubmitting(false));
     }
   }, [isOpen, initialRoomCode]);
 
@@ -191,20 +204,26 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
     onClose();
   };
 
-  const handleCreateLive = () => {
+  const handleCreateLive = async () => {
     if (!canHost) {
       onRequireHostAccess?.();
       return;
     }
+    if (isSubmitting) return;
     setErrorMsg('');
-    socialSocket.updateProfile(playerName.trim() || 'Arrangør');
-    groupGamesService.createLiveRoom('hint_quiz', {
-      roomCode: customHostCode.trim().toUpperCase() || undefined,
-      hostName: playerName.trim() || 'Arrangør',
-      category: selectedCategory,
-      roundDurationSec,
-      totalRounds,
-    });
+    setIsSubmitting(true);
+    try {
+      socialSocket.updateProfile(playerName.trim() || 'Arrangør');
+      await groupGamesService.createLiveRoom('hint_quiz', {
+        roomCode: customHostCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || undefined,
+        hostName: playerName.trim() || 'Arrangør',
+        category: selectedCategory,
+        roundDurationSec,
+        totalRounds,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleStartLocal = () => {
@@ -221,14 +240,21 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
     });
   };
 
-  const handleJoinLive = (e: React.FormEvent) => {
+  const handleJoinLive = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg('');
-    if (!joinCode.trim()) {
-      setErrorMsg('Skriv inn en romkode først.');
+    const clean = joinCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean.length < 3) {
+      setErrorMsg('Skriv inn en gyldig romkode (3–8 tegn).');
       return;
     }
-    groupGamesService.joinLiveRoom(joinCode, playerName.trim() || 'Deltaker', 'hint_quiz', joinTeamId);
+    setIsSubmitting(true);
+    try {
+      await groupGamesService.joinLiveRoom(clean, playerName.trim() || 'Deltaker', 'hint_quiz', joinTeamId);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleCopyCode = async () => {
@@ -543,41 +569,61 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                   </div>
 
                   <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-300">
-                        Romkode / Deltakerkode (valgfri)
+                        Romkode / Deltakerkode (3–8 tegn, valgfri)
                       </label>
-                      {customHostCode && (
+                      <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setCustomHostCode('')}
+                          onClick={() => {
+                            userClearedHostCodeRef.current = false;
+                            setCustomHostCode(groupGamesService.generateQuickRoomCode());
+                          }}
                           className="text-[11px] font-bold text-cyan-300 hover:underline cursor-pointer"
                         >
-                          Generer ny kode i stedet
+                          ↻ Generer kode
                         </button>
-                      )}
+                        {customHostCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              userClearedHostCodeRef.current = true;
+                              setCustomHostCode('');
+                            }}
+                            className="text-[11px] font-bold text-slate-400 hover:text-slate-200 hover:underline cursor-pointer"
+                          >
+                            Tøm (auto)
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <input
                       type="text"
                       value={customHostCode}
-                      onChange={(e) => setCustomHostCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+                        userClearedHostCodeRef.current = !val;
+                        setCustomHostCode(val);
+                      }}
                       maxLength={8}
-                      placeholder="La stå tom for tilfeldig 5-tegns kode..."
+                      placeholder="Tom = auto, eller f.eks. 4821 / K7M4P"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-black tracking-widest uppercase focus:outline-none focus:border-cyan-400"
                     />
                     <p className="text-[11px] text-slate-400">
-                      Deltakere kan bruke denne koden under «Delta som spiller (Romkode)» eller via direkte deltakerlenke.
+                      Deltakere kan bruke denne koden (4–8 tegn, tall eller bokstaver) under «Delta som spiller (Romkode)» eller via direkte deltakerlenke.
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <button
                       type="button"
-                      onClick={handleCreateLive}
-                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                      disabled={isSubmitting}
+                      onClick={() => void handleCreateLive()}
+                      className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-60 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
                     >
                       <Users className="w-4 h-4" />
-                      Opprett Live Lag-rom (med kode)
+                      {isSubmitting ? 'Oppretter rom...' : 'Opprett Live Lag-rom (med kode)'}
                     </button>
                     <button
                       type="button"
@@ -591,15 +637,15 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                 </div>
                 )
               ) : (
-                <form onSubmit={handleJoinLive} className="space-y-4">
+                <form onSubmit={(e) => void handleJoinLive(e)} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">5-tegns Romkode</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Romkode (3–8 tegn)</label>
                     <input
                       type="text"
                       value={joinCode}
-                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
                       maxLength={8}
-                      placeholder="F.eks. K7M4P"
+                      placeholder="F.eks. 4821 eller K7M4P"
                       className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white text-lg font-black tracking-widest uppercase focus:outline-none focus:border-cyan-400"
                     />
                   </div>
@@ -628,9 +674,10 @@ export const TeamHintQuizModal: React.FC<TeamHintQuizModalProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-black text-sm shadow-lg cursor-pointer"
+                    disabled={isSubmitting}
+                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 disabled:opacity-60 text-white font-black text-sm shadow-lg cursor-pointer"
                   >
-                    Bli med i Lag-Quiz
+                    {isSubmitting ? 'Kobler til...' : 'Bli med i Lag-Quiz'}
                   </button>
                 </form>
               )}

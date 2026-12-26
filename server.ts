@@ -562,8 +562,73 @@ function cleanRoomCode(raw: unknown): string {
   return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+type ServerGroupGameRoom = GroupGameRoomState & { updatedAt: number; hostKey?: string };
+
 const GROUP_GAME_TTL_MS = 4 * 60 * 60 * 1000;
-const groupGameRooms = new Map<string, GroupGameRoomState & { updatedAt: number }>();
+const GROUP_GAMES_PATH = path.join(ROOM_DATA_DIR, 'group-games.json');
+const groupGameRooms = new Map<string, ServerGroupGameRoom>();
+
+function loadGroupGameRoomsFromDisk() {
+  try {
+    if (!fs.existsSync(GROUP_GAMES_PATH)) return;
+    const raw = fs.readFileSync(GROUP_GAMES_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed?.rooms) ? parsed.rooms : [];
+    const cutoff = Date.now() - GROUP_GAME_TTL_MS;
+    for (const r of list) {
+      const code = cleanRoomCode(r?.roomCode);
+      if (!code || code.length < 3) continue;
+      if (typeof r?.updatedAt === 'number' && r.updatedAt < cutoff) continue;
+      groupGameRooms.set(code, { ...r, roomCode: code });
+    }
+    if (groupGameRooms.size > 0) {
+      console.log(`Restored ${groupGameRooms.size} group game rooms from disk.`);
+    }
+  } catch (err) {
+    console.warn('Failed to load group-games.json:', err);
+  }
+}
+
+let groupGameSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function saveGroupGameRoomsToDisk(immediate = false) {
+  const writeNow = () => {
+    try {
+      if (!fs.existsSync(ROOM_DATA_DIR)) {
+        fs.mkdirSync(ROOM_DATA_DIR, { recursive: true });
+      }
+      const rooms = Array.from(groupGameRooms.values());
+      fs.writeFileSync(GROUP_GAMES_PATH, JSON.stringify({ rooms }, null, 2), 'utf8');
+    } catch (err) {
+      console.warn('Failed to save group-games.json:', err);
+    }
+  };
+  if (immediate) {
+    if (groupGameSaveTimer) {
+      clearTimeout(groupGameSaveTimer);
+      groupGameSaveTimer = null;
+    }
+    writeNow();
+    return;
+  }
+  if (groupGameSaveTimer) return;
+  groupGameSaveTimer = setTimeout(() => {
+    groupGameSaveTimer = null;
+    writeNow();
+  }, 400);
+}
+
+loadGroupGameRoomsFromDisk();
+
+function isGroupGameHost(room: ServerGroupGameRoom, clientId: string, hostKey?: unknown): boolean {
+  if (room.hostId === clientId) return true;
+  if (room.hostKey && typeof hostKey === 'string' && hostKey.trim() && hostKey.trim() === room.hostKey) {
+    room.hostId = clientId;
+    const hp = room.participants.find((p) => p.isHost);
+    if (hp) hp.id = clientId;
+    return true;
+  }
+  return false;
+}
 
 function generateGroupGameRoomCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -585,10 +650,15 @@ function generateGroupGameRoomCode(): string {
 
 function cleanupExpiredGroupGameRooms() {
   const cutoff = Date.now() - GROUP_GAME_TTL_MS;
+  let removed = false;
   for (const [code, room] of groupGameRooms.entries()) {
     if (room.updatedAt < cutoff) {
       groupGameRooms.delete(code);
+      removed = true;
     }
+  }
+  if (removed) {
+    saveGroupGameRoomsToDisk();
   }
 }
 
@@ -636,7 +706,7 @@ function pickNextHintQuizQuestionId(category: HintQuizCategory, usedIds: string[
 }
 
 function serializeGroupGameRoomForClient(
-  room: GroupGameRoomState & { updatedAt: number },
+  room: ServerGroupGameRoom,
   viewerId?: string
 ): GroupGameRoomState {
   const viewer = viewerId ? room.participants.find((p) => p.id === viewerId) : undefined;
@@ -663,8 +733,9 @@ function serializeGroupGameRoomForClient(
   };
 }
 
-function broadcastGroupGameRoom(room: GroupGameRoomState & { updatedAt: number }) {
+function broadcastGroupGameRoom(room: ServerGroupGameRoom, immediateSave = false) {
   room.updatedAt = Date.now();
+  saveGroupGameRoomsToDisk(immediateSave);
   for (const [clientWs, client] of clients.entries()) {
     if (client.activeGroupGameRoomCode === room.roomCode && clientWs.readyState === WebSocket.OPEN) {
       clientWs.send(
@@ -675,6 +746,212 @@ function broadcastGroupGameRoom(room: GroupGameRoomState & { updatedAt: number }
       );
     }
   }
+}
+
+function createOrReplaceGroupGameRoom(
+  payload: any,
+  clientId: string,
+  fallbackName: string,
+  fallbackColor: string
+): { room: ServerGroupGameRoom; notice?: string } {
+  cleanupExpiredGroupGameRooms();
+  const rawType = String(payload?.gameType || 'hint_quiz');
+  const gameType: GroupGameType =
+    rawType === 'story_twister' || rawType === 'escape_room' || rawType === 'iq_test'
+      ? rawType
+      : 'hint_quiz';
+
+  const hostKey = typeof payload?.hostKey === 'string' && payload.hostKey.trim()
+    ? payload.hostKey.trim().slice(0, 80)
+    : undefined;
+  const requestedCode = cleanRoomCode(payload?.roomCode).slice(0, 8);
+  let roomCode = '';
+  let notice: string | undefined;
+
+  if (requestedCode.length >= 3) {
+    const existing = groupGameRooms.get(requestedCode);
+    if (!existing) {
+      roomCode = requestedCode;
+    } else if (isGroupGameHost(existing, clientId, hostKey)) {
+      // Allow the same host to reuse their active/previous room code cleanly (even switching game types)
+      roomCode = requestedCode;
+    } else {
+      roomCode = generateGroupGameRoomCode();
+      notice = `Koden ${requestedCode} brukes av en annen arrangør. Ny kode ble laget: ${roomCode}`;
+    }
+  } else {
+    roomCode = generateGroupGameRoomCode();
+  }
+
+  const hostName = sanitizeMessage(String(payload?.hostName || fallbackName || 'Arrangør')).cleanText || 'Arrangør';
+  const hostColor = String(payload?.hostColor || fallbackColor || '#f59e0b');
+
+  const hostParticipant: GroupGameParticipant = {
+    id: clientId,
+    name: hostName,
+    color: hostColor,
+    teamId: DEFAULT_GROUP_TEAMS[0].id,
+    roleIndex: 0,
+    isHost: true,
+    joinedAt: Date.now(),
+  };
+
+  const baseRoom: ServerGroupGameRoom = {
+    roomCode,
+    gameType,
+    hostId: clientId,
+    ...(hostKey ? { hostKey } : {}),
+    hostName,
+    participants: [hostParticipant],
+    chat: [],
+    serverNow: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  if (gameType === 'hint_quiz') {
+    const catRaw = String(payload?.category || 'all') as HintQuizCategory;
+    const validCats: HintQuizCategory[] = ['all', 'klima', 'historie', 'kropp', 'kultur', 'musikk', 'teknologi'];
+    const category: HintQuizCategory = validCats.includes(catRaw) ? catRaw : 'all';
+    const dur = Math.min(180, Math.max(30, Number(payload?.roundDurationSec) || 60));
+    const totalRounds = Math.min(20, Math.max(3, Number(payload?.totalRounds) || 8));
+    baseRoom.hintQuiz = {
+      category,
+      phase: 'lobby',
+      roundNumber: 0,
+      totalRounds,
+      roundDurationSec: dur,
+      roundStartedAt: 0,
+      currentQuestionId: null,
+      teams: DEFAULT_GROUP_TEAMS.map((t) => ({ ...t })),
+      teamScores: {
+        'team-red': 0,
+        'team-blue': 0,
+        'team-emerald': 0,
+        'team-amber': 0,
+      },
+      teamAnswers: {},
+      usedQuestionIds: [],
+    };
+  } else if (gameType === 'story_twister') {
+    const theme = STORY_TWISTER_THEMES.find((t) => t.id === payload?.themeId) || STORY_TWISTER_THEMES[0];
+    const dur = Math.min(180, Math.max(30, Number(payload?.turnDurationSec) || 60));
+    const maxTurns = Math.min(10, Math.max(3, Number(payload?.maxTurns) || 6));
+    baseRoom.storyTwister = {
+      themeId: theme.id,
+      phase: 'lobby',
+      turnDurationSec: dur,
+      turnStartedAt: 0,
+      turnIndex: 0,
+      maxTurns,
+      activePlayerId: clientId,
+      activePlayerName: hostName,
+      activeFactCardId: null,
+      entries: [],
+    };
+  } else if (gameType === 'iq_test') {
+    const lengthMode: 'full' | 'quick' = payload?.lengthMode === 'quick' ? 'quick' : 'full';
+    const isTimed = payload?.isTimed !== false;
+    const totalQuestions = lengthMode === 'quick' ? 10 : 18;
+    const durationSec = lengthMode === 'quick' ? 15 * 60 : 25 * 60;
+    baseRoom.iqTest = {
+      lengthMode,
+      isTimed,
+      phase: 'lobby',
+      startedAt: 0,
+      totalQuestions,
+      durationSec,
+      submissions: {},
+    };
+  } else {
+    const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === payload?.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
+    baseRoom.escapeRoom = {
+      scenarioId: scenario.id,
+      phase: 'lobby',
+      durationSec: scenario.durationMinutes * 60,
+      startedAt: 0,
+      finishedAt: null,
+      currentStageIndex: 0,
+      controlStates: getDefaultEscapeStageControls(scenario.id, 0),
+      hintsUnlocked: {},
+      solvedStages: [],
+      lastAttemptFeedback: null,
+    };
+  }
+
+  groupGameRooms.set(roomCode, baseRoom);
+  broadcastGroupGameRoom(baseRoom, true);
+  return { room: baseRoom, notice };
+}
+
+function joinGroupGameRoom(
+  payload: any,
+  clientId: string,
+  fallbackName: string,
+  fallbackColor: string
+):
+  | { ok: true; room: ServerGroupGameRoom }
+  | { ok: false; message: string; redirectGameType?: GroupGameType; roomCode?: string } {
+  cleanupExpiredGroupGameRooms();
+  const code = cleanRoomCode(payload?.roomCode);
+  const room = code ? groupGameRooms.get(code) : undefined;
+  if (!room) {
+    return {
+      ok: false,
+      message: `Fant ingen aktivt rom med kode "${code || '?'}". Sjekk at arrangøren har opprettet rommet og at koden er riktig.`,
+    };
+  }
+  if (payload?.expectedGameType && room.gameType !== payload.expectedGameType) {
+    const gameTitleMap: Record<GroupGameType, string> = {
+      hint_quiz: 'Lag-Quiz med Hemmelige Hint',
+      story_twister: 'Historie-Tvister',
+      escape_room: 'Digitalt Escape Room',
+      iq_test: 'Avansert IQ-Test',
+    };
+    return {
+      ok: false,
+      message: `Koden ${code} tilhører "${gameTitleMap[room.gameType]}".`,
+      redirectGameType: room.gameType,
+      roomCode: room.roomCode,
+    };
+  }
+
+  const cleanName = sanitizeMessage(String(payload?.playerName || fallbackName || 'Deltaker')).cleanText || 'Deltaker';
+  const cleanColor = String(payload?.playerColor || fallbackColor || '#06b6d4');
+
+  const existingIdx = room.participants.findIndex((p) => p.id === clientId);
+  if (existingIdx >= 0) {
+    const prev = room.participants[existingIdx];
+    room.participants[existingIdx] = {
+      ...prev,
+      name: cleanName,
+      color: cleanColor,
+      teamId:
+        payload?.teamId && DEFAULT_GROUP_TEAMS.some((t) => t.id === payload.teamId)
+          ? String(payload.teamId)
+          : prev.teamId,
+    };
+  } else {
+    const requestedTeamId =
+      payload?.teamId && DEFAULT_GROUP_TEAMS.some((t) => t.id === payload.teamId)
+        ? String(payload.teamId)
+        : DEFAULT_GROUP_TEAMS[room.participants.length % DEFAULT_GROUP_TEAMS.length].id;
+    const roleIndex =
+      room.gameType === 'hint_quiz'
+        ? pickBalancedGroupRoleIndex(room.participants, requestedTeamId)
+        : pickBalancedGroupRoleIndex(room.participants);
+    room.participants.push({
+      id: clientId,
+      name: cleanName,
+      color: cleanColor,
+      teamId: requestedTeamId,
+      roleIndex,
+      isHost: room.hostId === clientId,
+      joinedAt: Date.now(),
+    });
+  }
+
+  broadcastGroupGameRoom(room, true);
+  return { ok: true, room };
 }
 
 function evaluateEscapeControlsMatch(
@@ -3920,195 +4197,66 @@ wss.on('connection', (ws) => {
 
         // ==================== GROUP EDUCATIONAL GAMES ENGINE ====================
         case 'groupgame:create': {
-          cleanupExpiredGroupGameRooms();
-          const rawType = String(payload?.gameType || 'hint_quiz');
-          const gameType: GroupGameType =
-            rawType === 'story_twister' || rawType === 'escape_room' || rawType === 'iq_test'
-              ? rawType
-              : 'hint_quiz';
-          const requestedCode = cleanRoomCode(payload?.roomCode);
-          const roomCode =
-            requestedCode.length >= 4 && !groupGameRooms.has(requestedCode)
-              ? requestedCode
-              : generateGroupGameRoomCode();
-          const hostName = sanitizeMessage(String(payload?.hostName || currentClient.name || 'Arrangør')).cleanText || 'Arrangør';
-          const hostColor = String(payload?.hostColor || currentClient.color || '#f59e0b');
-          currentClient.name = hostName;
-          currentClient.color = hostColor;
-          currentClient.activeGroupGameRoomCode = roomCode;
-
-          const hostParticipant: GroupGameParticipant = {
-            id: currentClient.id,
-            name: hostName,
-            color: hostColor,
-            teamId: DEFAULT_GROUP_TEAMS[0].id,
-            roleIndex: 0,
-            isHost: true,
-            joinedAt: Date.now(),
-          };
-
-          const baseRoom: GroupGameRoomState & { updatedAt: number } = {
-            roomCode,
-            gameType,
-            hostId: currentClient.id,
-            hostName,
-            participants: [hostParticipant],
-            chat: [],
-            serverNow: Date.now(),
-            updatedAt: Date.now(),
-          };
-
-          if (gameType === 'hint_quiz') {
-            const catRaw = String(payload?.category || 'all') as HintQuizCategory;
-            const validCats: HintQuizCategory[] = ['all', 'klima', 'historie', 'kropp', 'kultur', 'musikk', 'teknologi'];
-            const category: HintQuizCategory = validCats.includes(catRaw) ? catRaw : 'all';
-            const dur = Math.min(180, Math.max(30, Number(payload?.roundDurationSec) || 60));
-            const totalRounds = Math.min(20, Math.max(3, Number(payload?.totalRounds) || 8));
-            baseRoom.hintQuiz = {
-              category,
-              phase: 'lobby',
-              roundNumber: 0,
-              totalRounds,
-              roundDurationSec: dur,
-              roundStartedAt: 0,
-              currentQuestionId: null,
-              teams: DEFAULT_GROUP_TEAMS.map((t) => ({ ...t })),
-              teamScores: {
-                'team-red': 0,
-                'team-blue': 0,
-                'team-emerald': 0,
-                'team-amber': 0,
-              },
-              teamAnswers: {},
-              usedQuestionIds: [],
-            };
-          } else if (gameType === 'story_twister') {
-            const theme = STORY_TWISTER_THEMES.find((t) => t.id === payload?.themeId) || STORY_TWISTER_THEMES[0];
-            const dur = Math.min(180, Math.max(30, Number(payload?.turnDurationSec) || 60));
-            const maxTurns = Math.min(10, Math.max(3, Number(payload?.maxTurns) || 6));
-            baseRoom.storyTwister = {
-              themeId: theme.id,
-              phase: 'lobby',
-              turnDurationSec: dur,
-              turnStartedAt: 0,
-              turnIndex: 0,
-              maxTurns,
-              activePlayerId: currentClient.id,
-              activePlayerName: hostName,
-              activeFactCardId: null,
-              entries: [],
-            };
-          } else if (gameType === 'iq_test') {
-            const lengthMode: 'full' | 'quick' = payload?.lengthMode === 'quick' ? 'quick' : 'full';
-            const isTimed = payload?.isTimed !== false;
-            const totalQuestions = lengthMode === 'quick' ? 10 : 18;
-            const durationSec = lengthMode === 'quick' ? 15 * 60 : 25 * 60;
-            baseRoom.iqTest = {
-              lengthMode,
-              isTimed,
-              phase: 'lobby',
-              startedAt: 0,
-              totalQuestions,
-              durationSec,
-              submissions: {},
-            };
-          } else {
-            const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === payload?.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
-            baseRoom.escapeRoom = {
-              scenarioId: scenario.id,
-              phase: 'lobby',
-              durationSec: scenario.durationMinutes * 60,
-              startedAt: 0,
-              finishedAt: null,
-              currentStageIndex: 0,
-              controlStates: getDefaultEscapeStageControls(scenario.id, 0),
-              hintsUnlocked: {},
-              solvedStages: [],
-              lastAttemptFeedback: null,
-            };
-          }
-
-          groupGameRooms.set(roomCode, baseRoom);
+          if (payload?.clientId) currentClient.id = String(payload.clientId);
+          const { room, notice } = createOrReplaceGroupGameRoom(
+            payload,
+            currentClient.id,
+            currentClient.name,
+            currentClient.color
+          );
+          currentClient.name = room.hostName;
+          currentClient.color = String(payload?.hostColor || currentClient.color || '#f59e0b');
+          currentClient.activeGroupGameRoomCode = room.roomCode;
           ws.send(JSON.stringify({
             type: 'groupgame:state',
-            payload: serializeGroupGameRoomForClient(baseRoom, currentClient.id),
+            payload: serializeGroupGameRoomForClient(room, currentClient.id),
           }));
+          if (notice) {
+            ws.send(JSON.stringify({
+              type: 'groupgame:error',
+              payload: { message: notice },
+            }));
+          }
           break;
         }
 
         case 'groupgame:join': {
-          cleanupExpiredGroupGameRooms();
-          const code = cleanRoomCode(payload?.roomCode);
-          const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room) {
-            ws.send(JSON.stringify({
-              type: 'groupgame:error',
-              payload: { message: `Fant ingen aktivt grupperom med kode "${code || '?'}". Sjekk koden med arrangøren.` },
-            }));
-            break;
-          }
-          if (payload?.expectedGameType && room.gameType !== payload.expectedGameType) {
-            const gameTitleMap: Record<GroupGameType, string> = {
-              hint_quiz: 'Lag-Quiz med Hemmelige Hint',
-              story_twister: 'Historie-Tvister',
-              escape_room: 'Digitalt Escape Room',
-              iq_test: 'Avansert IQ-Test',
-            };
+          if (payload?.clientId) currentClient.id = String(payload.clientId);
+          const result = joinGroupGameRoom(
+            payload,
+            currentClient.id,
+            currentClient.name,
+            currentClient.color
+          );
+          if (!result.ok) {
             ws.send(JSON.stringify({
               type: 'groupgame:error',
               payload: {
-                message: `Koden ${code} tilhører "${gameTitleMap[room.gameType]}".`,
-                redirectGameType: room.gameType,
-                roomCode: room.roomCode,
+                message: result.message,
+                ...(result.redirectGameType ? { redirectGameType: result.redirectGameType } : {}),
+                ...(result.roomCode ? { roomCode: result.roomCode } : {}),
               },
             }));
             break;
           }
-
-          const cleanName = sanitizeMessage(String(payload?.playerName || currentClient.name || 'Deltaker')).cleanText || 'Deltaker';
-          const cleanColor = String(payload?.playerColor || currentClient.color || '#06b6d4');
-          currentClient.name = cleanName;
-          currentClient.color = cleanColor;
-          currentClient.activeGroupGameRoomCode = room.roomCode;
-
-          const existingIdx = room.participants.findIndex((p) => p.id === currentClient.id);
-          if (existingIdx >= 0) {
-            const prev = room.participants[existingIdx];
-            room.participants[existingIdx] = {
-              ...prev,
-              name: cleanName,
-              color: cleanColor,
-              teamId: payload?.teamId ? String(payload.teamId) : prev.teamId,
-            };
-          } else {
-            const requestedTeamId =
-              payload?.teamId && DEFAULT_GROUP_TEAMS.some((t) => t.id === payload.teamId)
-                ? String(payload.teamId)
-                : DEFAULT_GROUP_TEAMS[room.participants.length % DEFAULT_GROUP_TEAMS.length].id;
-            const roleIndex =
-              room.gameType === 'hint_quiz'
-                ? pickBalancedGroupRoleIndex(room.participants, requestedTeamId)
-                : pickBalancedGroupRoleIndex(room.participants);
-            room.participants.push({
-              id: currentClient.id,
-              name: cleanName,
-              color: cleanColor,
-              teamId: requestedTeamId,
-              roleIndex,
-              isHost: room.hostId === currentClient.id,
-              joinedAt: Date.now(),
-            });
-          }
-
-          broadcastGroupGameRoom(room);
+          currentClient.name = sanitizeMessage(String(payload?.playerName || currentClient.name || 'Deltaker')).cleanText || 'Deltaker';
+          currentClient.color = String(payload?.playerColor || currentClient.color || '#06b6d4');
+          currentClient.activeGroupGameRoomCode = result.room.roomCode;
+          ws.send(JSON.stringify({
+            type: 'groupgame:state',
+            payload: serializeGroupGameRoomForClient(result.room, currentClient.id),
+          }));
           break;
         }
 
         case 'groupgame:request_state': {
+          cleanupExpiredGroupGameRooms();
+          if (payload?.clientId) currentClient.id = String(payload.clientId);
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
           if (room) {
             currentClient.activeGroupGameRoomCode = room.roomCode;
+            isGroupGameHost(room, currentClient.id, payload?.hostKey);
             ws.send(JSON.stringify({
               type: 'groupgame:state',
               payload: serializeGroupGameRoomForClient(room, currentClient.id),
@@ -4140,7 +4288,7 @@ wss.on('connection', (ws) => {
           const room = code ? groupGameRooms.get(code) : undefined;
           if (!room) break;
           const targetId = String(payload?.targetUserId || currentClient.id);
-          if (targetId !== currentClient.id && room.hostId !== currentClient.id) break;
+          if (targetId !== currentClient.id && !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const nextTeamId = String(payload?.teamId || '');
           if (!DEFAULT_GROUP_TEAMS.some((t) => t.id === nextTeamId)) break;
           const participant = room.participants.find((p) => p.id === targetId);
@@ -4217,7 +4365,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:hq_configure': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const validCats: HintQuizCategory[] = ['all', 'klima', 'historie', 'kropp', 'kultur', 'musikk', 'teknologi'];
           if (payload?.category && validCats.includes(payload.category)) {
             room.hintQuiz.category = payload.category;
@@ -4235,7 +4383,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:hq_start_round': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const hq = room.hintQuiz;
           const nextRound = hq.roundNumber + 1;
           if (nextRound > hq.totalRounds && !payload?.forceQuestionId) {
@@ -4322,7 +4470,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:hq_reveal': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           room.hintQuiz.phase = 'reveal';
           broadcastGroupGameRoom(room);
           break;
@@ -4331,7 +4479,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:hq_reset': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'hint_quiz' || !room.hintQuiz || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           room.hintQuiz.phase = payload?.finishOnly ? 'finished' : 'lobby';
           if (!payload?.finishOnly) {
             room.hintQuiz.roundNumber = 0;
@@ -4353,7 +4501,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:st_configure': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           if (payload?.themeId && STORY_TWISTER_THEMES.some((t) => t.id === payload.themeId)) {
             room.storyTwister.themeId = payload.themeId;
           }
@@ -4370,7 +4518,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:st_start': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const st = room.storyTwister;
           const first = room.participants[0];
           st.phase = 'writing';
@@ -4462,7 +4610,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:st_reset': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'story_twister' || !room.storyTwister || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           room.storyTwister.phase = payload?.finishOnly ? 'finished' : 'lobby';
           if (!payload?.finishOnly) {
             room.storyTwister.turnIndex = 0;
@@ -4478,7 +4626,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:er_configure': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === payload?.scenarioId);
           if (!scenario) break;
           room.escapeRoom = {
@@ -4500,7 +4648,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:er_start': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === room.escapeRoom!.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
           room.escapeRoom = {
             scenarioId: scenario.id,
@@ -4613,7 +4761,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:er_reset': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'escape_room' || !room.escapeRoom || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           const scenario = ESCAPE_ROOM_SCENARIOS.find((s) => s.id === room.escapeRoom!.scenarioId) || ESCAPE_ROOM_SCENARIOS[0];
           room.escapeRoom = {
             scenarioId: scenario.id,
@@ -4635,7 +4783,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:iq_configure': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'iq_test' || !room.iqTest || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           if (payload?.lengthMode === 'full' || payload?.lengthMode === 'quick') {
             room.iqTest.lengthMode = payload.lengthMode;
             room.iqTest.totalQuestions = payload.lengthMode === 'quick' ? 10 : 18;
@@ -4651,7 +4799,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:iq_start': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'iq_test' || !room.iqTest || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           room.iqTest.phase = 'playing';
           room.iqTest.startedAt = Date.now();
           room.iqTest.submissions = {};
@@ -4686,7 +4834,7 @@ wss.on('connection', (ws) => {
         case 'groupgame:iq_reset': {
           const code = cleanRoomCode(payload?.roomCode || currentClient.activeGroupGameRoomCode);
           const room = code ? groupGameRooms.get(code) : undefined;
-          if (!room || room.gameType !== 'iq_test' || !room.iqTest || room.hostId !== currentClient.id) break;
+          if (!room || room.gameType !== 'iq_test' || !room.iqTest || !isGroupGameHost(room, currentClient.id, payload?.hostKey)) break;
           room.iqTest.phase = 'lobby';
           room.iqTest.startedAt = 0;
           room.iqTest.submissions = {};
@@ -4725,11 +4873,8 @@ wss.on('connection', (ws) => {
       }
 
       if (client.activeGroupGameRoomCode) {
-        const gRoom = groupGameRooms.get(client.activeGroupGameRoomCode);
-        if (gRoom && gRoom.hostId !== client.id) {
-          gRoom.participants = gRoom.participants.filter((p) => p.id !== client.id);
-          broadcastGroupGameRoom(gRoom);
-        }
+        // Keep participants in the group game room across brief mobile disconnects / tab switches.
+        // Explicit leave removes them via 'groupgame:leave'.
       }
 
       broadcastGlobal({
@@ -8876,6 +9021,78 @@ app.get('/api/group-games/lookup/:code', (req, res) => {
     title: titleMap[room.gameType],
     hostName: room.hostName,
     participantCount: room.participants.length,
+  });
+});
+
+app.post('/api/group-games/create', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  try {
+    const body = req.body || {};
+    const clientId = String(body.clientId || `host-${Math.random().toString(36).slice(2, 8)}`).trim();
+    const { room, notice } = createOrReplaceGroupGameRoom(
+      body,
+      clientId,
+      String(body.hostName || 'Arrangør'),
+      String(body.hostColor || '#f59e0b')
+    );
+    return res.json({
+      success: true,
+      roomCode: room.roomCode,
+      state: serializeGroupGameRoomForClient(room, clientId),
+      ...(notice ? { notice } : {}),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      message: err?.message || 'Kunne ikke opprette grupperom akkurat nå.',
+    });
+  }
+});
+
+app.post('/api/group-games/join', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  try {
+    const body = req.body || {};
+    const clientId = String(body.clientId || `guest-${Math.random().toString(36).slice(2, 8)}`).trim();
+    const result = joinGroupGameRoom(
+      body,
+      clientId,
+      String(body.playerName || 'Deltaker'),
+      String(body.playerColor || '#06b6d4')
+    );
+    if (!result.ok) {
+      return res.status(404).json({
+        success: false,
+        message: result.message,
+        ...(result.redirectGameType ? { redirectGameType: result.redirectGameType } : {}),
+        ...(result.roomCode ? { roomCode: result.roomCode } : {}),
+      });
+    }
+    return res.json({
+      success: true,
+      roomCode: result.room.roomCode,
+      state: serializeGroupGameRoomForClient(result.room, clientId),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      message: err?.message || 'Kunne ikke koble til rommet akkurat nå.',
+    });
+  }
+});
+
+app.get('/api/group-games/state/:code', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  cleanupExpiredGroupGameRooms();
+  const code = cleanRoomCode(req.params.code);
+  const viewerId = req.query.viewerId ? String(req.query.viewerId) : undefined;
+  const room = code ? groupGameRooms.get(code) : undefined;
+  if (!room) {
+    return res.status(404).json({ exists: false });
+  }
+  return res.json({
+    exists: true,
+    state: serializeGroupGameRoomForClient(room, viewerId),
   });
 });
 
